@@ -11,4 +11,5 @@ Thumbs.db
 # Runtime swarm state (regenerated at runtime)
 .swarm/sessions/
 .swarm/knowledge/
+.swarm/projects/
 .swarm/memory.json
