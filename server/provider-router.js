@@ -51,7 +51,6 @@ const PROVIDERS = {
     models: {
       'groq/llama-3.3-70b-versatile': { role: 'coder', tier: 2 },
       'groq/llama-3.1-8b-instant': { role: 'general', tier: 0 },
-      'groq/deepseek-r1-distill-llama-70b': { role: 'reasoning', tier: 2 },
     },
     status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
   },
@@ -97,14 +96,19 @@ class ProviderRouter {
   }
 
   async checkAllProviders() {
-    // Only ping premium providers that actually have a key configured.
-    const premium = ['groq', 'gemini', 'hf'].filter(p => this._providerHasKeys(p));
-    const order = ['nvidia', 'openrouter', 'ollama', ...premium];
+    // Premium free-tier providers (Groq/Gemini/HF): DO NOT poll them every minute —
+    // that would burn ~1,440 free requests/day. Mark them healthy on key presence and
+    // let real call failures (429/5xx) drive cooldowns via recordFailure() instead.
+    for (const p of ['groq', 'gemini', 'hf']) {
+      if (!this.providers[p]) continue;
+      this.providers[p].status = this._providerHasKeys(p) ? 'healthy' : 'down';
+    }
+
+    const order = ['nvidia', 'openrouter', 'ollama'];
     const results = await Promise.allSettled([
       this.checkNvidia(),
       this.checkOpenRouter(),
       this.checkOllama(),
-      ...premium.map(p => this.checkOpenAICompat(p)),
     ]);
 
     for (let i = 0; i < results.length; i++) {

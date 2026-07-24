@@ -427,23 +427,22 @@ class KeysManager {
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, code: 408, message: 'Ollama Offline' }); });
         req.end();
       } else if (['groq', 'gemini', 'hf'].includes(keyObj.provider)) {
-        // Generic OpenAI-compatible ping (tiny 1-token completion).
+        // Lightweight GET /models auth check — does NOT consume completion quota, so it's
+        // safe to run on the (user-triggered) sync without eating the free-tier budget.
         const map = {
-          groq:   { hostname: 'api.groq.com',                     path: '/openai/v1/chat/completions',       model: 'llama-3.1-8b-instant' },
-          gemini: { hostname: 'generativelanguage.googleapis.com', path: '/v1beta/openai/chat/completions',  model: 'gemini-2.0-flash' },
-          hf:     { hostname: 'router.huggingface.co',            path: '/v1/chat/completions',              model: keyObj.recommendedModel },
+          groq:   { hostname: 'api.groq.com',                      path: '/openai/v1/models' },
+          gemini: { hostname: 'generativelanguage.googleapis.com', path: '/v1beta/openai/models' },
+          hf:     { hostname: 'router.huggingface.co',             path: '/v1/models' },
         }[keyObj.provider];
-        const body = JSON.stringify({ model: map.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 });
         const req = https.request({
-          hostname: map.hostname, port: 443, path: map.path, method: 'POST',
-          headers: { 'Authorization': `Bearer ${keyObj.key}`, 'Content-Type': 'application/json' }, timeout: 6000,
+          hostname: map.hostname, port: 443, path: map.path, method: 'GET',
+          headers: { 'Authorization': `Bearer ${keyObj.key}` }, timeout: 6000,
         }, (res) => {
           res.on('data', () => {});
           res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, code: res.statusCode, message: res.statusCode < 300 ? 'Active' : `HTTP ${res.statusCode}` }));
         });
         req.on('error', err => resolve({ ok: false, code: 0, message: err.message }));
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, code: 408, message: 'Timeout' }); });
-        req.write(body);
         req.end();
       } else {
         resolve({ ok: !!keyObj.key, code: 200, message: 'Configured' });

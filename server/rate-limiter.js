@@ -40,18 +40,54 @@ class RateLimiter {
       nvidia: new TokenBucket(30, 5, 1000),
       openrouter: new TokenBucket(60, 10, 1000),
       ollama: new TokenBucket(120, 20, 1000),
+      // Free-tier friendly: cap requests-per-minute well under the provider limits so
+      // a burst never trips a 429. Groq free tier is ~30 rpm/model; we allow a burst of
+      // 8 then refill 1 every 3s (~20 rpm). Exhaustion → backoff → fall back to NIM.
+      groq:   new TokenBucket(8, 1, 3000),
+      gemini: new TokenBucket(8, 1, 4500),
+      hf:     new TokenBucket(4, 1, 6000),
     };
     this.perKeyTokens = new Map();
     this.maxRetries = 3;
     this.baseBackoffMs = 1000;
+
+    // Daily request caps (free-tier safety valve). The scarcest Groq model
+    // (70b-versatile) allows ~1000 requests/day — stop well short and fall back to NIM.
+    this.dailyCap = { groq: parseInt(process.env.GROQ_DAILY_CAP, 10) || 900 };
+    this.dailyUsage = {}; // provider -> { day: 'YYYY-MM-DD', count }
+  }
+
+  _underDailyCap(provider) {
+    const cap = this.dailyCap[provider];
+    if (!cap) return true;
+    const day = new Date().toISOString().slice(0, 10);
+    const u = this.dailyUsage[provider];
+    if (!u || u.day !== day) { this.dailyUsage[provider] = { day, count: 0 }; return true; }
+    return u.count < cap;
+  }
+
+  _bumpDaily(provider) {
+    if (!this.dailyCap[provider]) return;
+    const day = new Date().toISOString().slice(0, 10);
+    const u = this.dailyUsage[provider];
+    if (!u || u.day !== day) this.dailyUsage[provider] = { day, count: 1 };
+    else u.count++;
   }
 
   canProceed(provider, keyId) {
+    // Daily cap first — a hard stop that steers the pipeline to a fallback provider.
+    if (!this._underDailyCap(provider)) {
+      logger.warn('Daily request cap reached — falling back off provider', { provider, cap: this.dailyCap[provider] });
+      return false;
+    }
+
     const globalOk = this.buckets.global.tryConsume(1);
     if (!globalOk) return false;
 
     const providerOk = this.buckets[provider]?.tryConsume(1) ?? true;
     if (!providerOk) return false;
+
+    this._bumpDaily(provider);
 
     if (keyId) {
       const keyKey = `${provider}:${keyId}`;
@@ -101,6 +137,12 @@ class RateLimiter {
       };
     }
     stats.perKey = this.perKeyTokens.size;
+    stats.daily = {};
+    for (const [p, cap] of Object.entries(this.dailyCap)) {
+      const u = this.dailyUsage[p];
+      const day = new Date().toISOString().slice(0, 10);
+      stats.daily[p] = { used: (u && u.day === day) ? u.count : 0, cap };
+    }
     return stats;
   }
 
