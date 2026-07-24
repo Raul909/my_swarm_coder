@@ -2,7 +2,11 @@ const { callLLM } = require('./llm-call');
 const moeRouter = require('./moe-router');
 const logger = require('../logger');
 
-const MATH_PROMPT = `You are the MoA Math & Reasoning Agent. Your role is to solve algorithmic, mathematical, and logical problems.
+// "detailed thinking on" enables nemotron-super's chain-of-thought (<think>…</think>),
+// which llm-call routes to the reasoning track for real think-out-loud.
+const MATH_PROMPT = `detailed thinking on
+
+You are the MoA Math & Reasoning Agent. Your role is to solve algorithmic, mathematical, and logical problems.
 
 Given a task description, provide a rigorous solution with reasoning.
 
@@ -38,7 +42,7 @@ class MathAgent {
         signal,
         messages,
         temperature: 0.2,
-        maxTokens: 4096,
+        maxTokens: 3072,
         onChunk: onEvent ? (chunk) => {
           fullText += chunk;
           onEvent({ type: 'math_chunk', taskId: task.id, content: chunk });

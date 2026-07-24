@@ -172,12 +172,23 @@ class MoAOrchestrator {
       }));
     }
 
+    // Latency: for a single, successful task the heavyweight aggregator is pure
+    // overhead (and can lossily rewrite code) — promote the agent output directly.
+    const isErr = (t) => !t || /\b(failed for task|failed:)/i.test(t);
     let finalResult;
-    try {
-      finalResult = await aggregator.aggregate(agentOutputs, reviews, query, plan, onEvent, signal, modelPref);
-    } catch (e) {
-      logger.error('Aggregator failed', { error: e.message });
-      finalResult = agentOutputs.map(o => o.result).join('\n\n---\n\n');
+    if (agentOutputs.length === 1 && !isErr(agentOutputs[0].result)) {
+      finalResult = agentOutputs[0].result;
+      if (onEvent) {
+        onEvent({ type: 'aggregator_start' });
+        onEvent({ type: 'aggregator_done', tokens: finalResult.length, promoted: true });
+      }
+    } else {
+      try {
+        finalResult = await aggregator.aggregate(agentOutputs, reviews, query, plan, onEvent, signal, modelPref);
+      } catch (e) {
+        logger.error('Aggregator failed', { error: e.message });
+        finalResult = agentOutputs.map(o => o.result).join('\n\n---\n\n');
+      }
     }
 
     clearTimeout(timeout);

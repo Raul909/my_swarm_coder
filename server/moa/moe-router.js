@@ -2,20 +2,22 @@ const logger = require('../logger');
 const keysManager = require('../../keys-manager');
 
 const FAST_MODEL = 'meta/llama-3.1-8b-instruct';
+const SMART_MODEL = 'nvidia/llama-3.3-nemotron-super-49b-v1'; // verified available; reasoning-capable
+const BIG_MODEL   = 'meta/llama-3.1-70b-instruct';            // verified available (slower under load)
 
-// Best-in-class FREE NIM models per role, each with an ordered fallback chain
-// (primary → 2nd → 3rd → fast 8B). If every NIM model is exhausted, llm-call
-// falls through to Ollama (local) then OpenRouter automatically.
-//   • nemotron-70b  → strongest instruction-following (planning, synthesis)
-//   • llama-3.3-70b → best general 70B (coding, review)
-//   • deepseek-r1   → explicit chain-of-thought reasoning (math) → real think-out-loud
+// Free NIM models per role — all VERIFIED available on the key pool — each with an
+// ordered fallback chain (primary → 2nd → 3rd → fast 8B). If NIM is exhausted,
+// llm-call falls through to Ollama (local) then OpenRouter automatically.
+//   • nemotron-super-49b → strong + reasoning-capable (emits <think>), faster than 70B
+//   • llama-3.1-70b      → heavy general fallback
+//   • llama-3.1-8b       → fast fallback / fast workers
 const EXPERT_MODELS = {
-  planner:    { provider: 'nvidia', model: 'nvidia/llama-3.1-nemotron-70b-instruct', chain: ['meta/llama-3.3-70b-instruct', 'meta/llama-3.1-70b-instruct', FAST_MODEL], timeoutMs: 35000, reasoning: false },
-  research:   { provider: 'nvidia', model: 'meta/llama-3.1-8b-instruct',            chain: ['meta/llama-3.1-70b-instruct'], timeoutMs: 30000, reasoning: false },
-  coding:     { provider: 'nvidia', model: 'meta/llama-3.3-70b-instruct',            chain: ['meta/llama-3.1-70b-instruct', FAST_MODEL], timeoutMs: 45000, reasoning: false },
-  math:       { provider: 'nvidia', model: 'deepseek-ai/deepseek-r1',                chain: ['nvidia/llama-3.1-nemotron-70b-instruct', 'meta/llama-3.1-70b-instruct', FAST_MODEL], timeoutMs: 55000, reasoning: true },
-  critic:     { provider: 'nvidia', model: 'meta/llama-3.3-70b-instruct',            chain: ['meta/llama-3.1-70b-instruct', FAST_MODEL], timeoutMs: 28000, reasoning: false },
-  aggregator: { provider: 'nvidia', model: 'nvidia/llama-3.1-nemotron-70b-instruct', chain: ['meta/llama-3.3-70b-instruct', 'meta/llama-3.1-70b-instruct', FAST_MODEL], timeoutMs: 45000, reasoning: false },
+  planner:    { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 40000, reasoning: false },
+  research:   { provider: 'nvidia', model: FAST_MODEL,  chain: [SMART_MODEL],            timeoutMs: 30000, reasoning: false },
+  coding:     { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 50000, reasoning: false },
+  math:       { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 55000, reasoning: true },
+  critic:     { provider: 'nvidia', model: FAST_MODEL,  chain: [SMART_MODEL],            timeoutMs: 20000, reasoning: false },
+  aggregator: { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 50000, reasoning: false },
 };
 
 // When the user forces a local Ollama model, the whole pipeline runs on it.
@@ -59,6 +61,15 @@ class MoERouter {
     // 2) User forced a specific NIM/OpenRouter model → use it, then role fallbacks.
     if (override && override.model && override.model !== 'auto') {
       return { provider: override.provider || expert.provider, model: override.model, fallbackModels: expert.chain || [FAST_MODEL], timeoutMs: expert.timeoutMs, reasoning: expert.reasoning };
+    }
+
+    // 2b) Auto-switch: if NIM is degraded (errors / high latency) and local Ollama
+    //     is reachable, run this role locally instead. NIM stays as a fallback.
+    const providerHealth = require('../provider-health');
+    if (providerHealth.preferredProvider() === 'ollama') {
+      const chain = localChain();
+      const localModel = chain[0] || FAST_MODEL;
+      return { provider: 'ollama', model: localModel, fallbackModels: [...chain.slice(1), expert.model], timeoutMs: 90000, reasoning: /r1|reason|think|qwq/i.test(localModel), switched: true };
     }
 
     // 3) Auto: best free NIM model for this role, if a NIM key is healthy.
