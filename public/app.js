@@ -338,6 +338,224 @@ document.addEventListener('DOMContentLoaded', () => {
     updateCacheAndSessionStats();
   }
 
+  // ── 3a2. Workspace / Projects (Antigravity-style local folders + multi-chat) ──
+  let activeProjectId = localStorage.getItem('swarm_project_id') || '';
+  let activeChatId = localStorage.getItem('swarm_chat_id') || '';
+  let projectPollTimer = null;
+  let globalBackup = null;   // saved global-session histories while inside a project
+
+  const projectSelect = document.getElementById('project-select');
+  const newProjectForm = document.getElementById('new-project-form');
+  const npPath = document.getElementById('np-path');
+  const npName = document.getElementById('np-name');
+  const npError = document.getElementById('np-error');
+  const projIndexStatus = document.getElementById('project-index-status');
+  const chatsBlock = document.getElementById('chats-block');
+  const chatsList = document.getElementById('chats-list');
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // Route requests to the right backing store: a project chat, else the global session.
+  function convoHeaders() {
+    const h = {};
+    if (activeProjectId && activeChatId) {
+      h['x-project-id'] = activeProjectId;
+      h['x-chat-id'] = activeChatId;
+    } else if (sessionId) {
+      h['x-session-id'] = sessionId;
+    }
+    return h;
+  }
+
+  async function loadProjects(selectAfter) {
+    if (!projectSelect) return [];
+    try {
+      const res = await fetch('/api/projects');
+      const data = await res.json();
+      if (!data.success) return [];
+      const projects = data.projects || [];
+      projectSelect.innerHTML = '<option value="">No workspace · global session</option>' +
+        projects.map(p => `<option value="${p.id}">${escapeHtml(p.name)}${p.index && p.index.status === 'indexing' ? ' · indexing…' : ''}</option>`).join('');
+      const wanted = selectAfter || activeProjectId;
+      if (wanted && projects.some(p => p.id === wanted)) {
+        projectSelect.value = wanted;
+        renderProjectStatus(projects.find(p => p.id === wanted));
+      } else if (activeProjectId && !projects.some(p => p.id === activeProjectId)) {
+        await selectProject('');
+      }
+      return projects;
+    } catch (e) { return []; }
+  }
+
+  function renderProjectStatus(proj) {
+    if (!proj) { projIndexStatus.style.display = 'none'; return; }
+    const ix = proj.index || {};
+    const st = ix.status || 'unknown';
+    const dot = st === 'ready' ? 'ready' : st === 'indexing' ? 'indexing' : st === 'pending' ? 'pending' : 'error';
+    const label = st === 'ready' ? `Indexed · ${ix.files || 0} files · ${ix.chunks || 0} chunks`
+      : st === 'indexing' ? `Indexing… ${ix.files || 0} files · ${ix.chunks || 0} chunks`
+      : st === 'pending' ? 'Queued for indexing…' : 'Index status unknown';
+    projIndexStatus.style.display = 'flex';
+    projIndexStatus.innerHTML = `<span class="pi-dot ${dot}"></span><span>${label}</span>` +
+      `<button class="btn-mini pi-reindex" id="pi-reindex" title="Re-scan folder"><i class="fa-solid fa-arrows-rotate"></i></button>`;
+    const rb = document.getElementById('pi-reindex');
+    if (rb) rb.onclick = async () => { await fetch(`/api/projects/${proj.id}/reindex`, { method: 'POST' }); startProjectPoll(); };
+  }
+
+  function startProjectPoll() {
+    stopProjectPoll();
+    projectPollTimer = setInterval(async () => {
+      if (!activeProjectId) return stopProjectPoll();
+      try {
+        const res = await fetch(`/api/projects/${activeProjectId}`);
+        const data = await res.json();
+        if (data.success) {
+          renderProjectStatus(data.project);
+          if (data.project.index && data.project.index.status === 'ready') { stopProjectPoll(); loadProjects(); }
+        }
+      } catch (e) {}
+    }, 2500);
+  }
+  function stopProjectPoll() { if (projectPollTimer) { clearInterval(projectPollTimer); projectPollTimer = null; } }
+
+  async function selectProject(id) {
+    if (isGenerating) return;
+    activeProjectId = id || '';
+    localStorage.setItem('swarm_project_id', activeProjectId);
+    if (projectSelect) projectSelect.value = activeProjectId;
+
+    if (!activeProjectId) {
+      activeChatId = '';
+      localStorage.removeItem('swarm_chat_id');
+      chatsBlock.style.display = 'none';
+      projIndexStatus.style.display = 'none';
+      stopProjectPoll();
+      if (globalBackup) { modeHistories.simple = globalBackup.simple; modeHistories.moa = globalBackup.moa; globalBackup = null; }
+      renderChatViewport();
+      return;
+    }
+
+    if (!globalBackup) globalBackup = { simple: modeHistories.simple, moa: modeHistories.moa };
+    chatsBlock.style.display = '';
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}`);
+      const data = await res.json();
+      if (data.success) { renderProjectStatus(data.project); if (!(data.project.index && data.project.index.status === 'ready')) startProjectPoll(); }
+    } catch (e) {}
+    await loadChats(true);
+  }
+
+  async function loadChats(autoSelect) {
+    if (!activeProjectId) return;
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}/chats`);
+      const data = await res.json();
+      if (!data.success) return;
+      let chats = data.chats || [];
+      if (chats.length === 0 && autoSelect) {
+        const created = await createChat(false);
+        chats = created ? [created] : [];
+      }
+      renderChats(chats);
+      if (autoSelect) {
+        const wanted = (activeChatId && chats.some(c => c.id === activeChatId)) ? activeChatId : (chats[0] && chats[0].id);
+        if (wanted) await selectChat(wanted);
+      }
+    } catch (e) {}
+  }
+
+  function renderChats(chats) {
+    chatsList.innerHTML = (chats || []).map(c => `
+      <div class="chat-row ${c.id === activeChatId ? 'active' : ''}" data-id="${c.id}">
+        <i class="fa-solid fa-comment-dots chat-ico"></i>
+        <span class="chat-title" title="${escapeHtml(c.title)}">${escapeHtml(c.title || 'New chat')}</span>
+        <span class="chat-count">${c.messageCount || 0}</span>
+        <button class="chat-del" title="Delete chat"><i class="fa-solid fa-trash-can"></i></button>
+      </div>`).join('') || `<div style="font-size:0.72rem;color:var(--text-dim);padding:4px;">No chats yet</div>`;
+    chatsList.querySelectorAll('.chat-row').forEach(row => {
+      const id = row.dataset.id;
+      row.addEventListener('click', (e) => { if (e.target.closest('.chat-del')) return; selectChat(id); });
+      const del = row.querySelector('.chat-del');
+      if (del) del.addEventListener('click', async (e) => { e.stopPropagation(); await deleteChat(id); });
+    });
+  }
+
+  async function selectChat(chatId) {
+    if (isGenerating) return;
+    activeChatId = chatId;
+    localStorage.setItem('swarm_chat_id', chatId);
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}/chats/${chatId}`);
+      const data = await res.json();
+      const hist = (data.success && data.chat.history) ? data.chat.history : [];
+      const thread = hist.filter(m => m.role === 'user' || m.role === 'assistant')
+        .map(m => ({ role: m.role, content: m.content, meta: '' }));
+      // A project chat is one thread — share it across simple & moa views.
+      modeHistories.simple = thread;
+      modeHistories.moa = thread;
+    } catch (e) {
+      modeHistories.simple = [];
+      modeHistories.moa = modeHistories.simple;
+    }
+    chatsList.querySelectorAll('.chat-row').forEach(r => r.classList.toggle('active', r.dataset.id === chatId));
+    renderChatViewport();
+  }
+
+  async function createChat(select = true) {
+    if (!activeProjectId) return null;
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}/chats`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      const data = await res.json();
+      if (!data.success) return null;
+      await loadChats(false);
+      if (select) await selectChat(data.chat.id);
+      return data.chat;
+    } catch (e) { return null; }
+  }
+
+  async function deleteChat(chatId) {
+    if (!activeProjectId) return;
+    await fetch(`/api/projects/${activeProjectId}/chats/${chatId}`, { method: 'DELETE' });
+    if (chatId === activeChatId) { activeChatId = ''; localStorage.removeItem('swarm_chat_id'); }
+    await loadChats(true);
+  }
+
+  async function createProjectFromForm() {
+    const folderPath = npPath.value.trim();
+    npError.style.display = 'none';
+    if (!folderPath) { npError.textContent = 'Enter an absolute folder path.'; npError.style.display = 'block'; return; }
+    const btn = document.getElementById('np-create');
+    const orig = btn.innerHTML; btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Creating…';
+    try {
+      const res = await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folderPath, name: npName.value.trim() }) });
+      const data = await res.json();
+      if (!data.success) { npError.textContent = data.error || 'Failed to create project.'; npError.style.display = 'block'; return; }
+      newProjectForm.style.display = 'none';
+      npPath.value = ''; npName.value = '';
+      activeChatId = ''; localStorage.removeItem('swarm_chat_id');
+      await loadProjects(data.project.id);
+      await selectProject(data.project.id);
+    } catch (e) {
+      npError.textContent = e.message; npError.style.display = 'block';
+    } finally { btn.disabled = false; btn.innerHTML = orig; }
+  }
+
+  function initWorkspace() {
+    if (!projectSelect) return;
+    document.getElementById('btn-new-project').addEventListener('click', () => {
+      newProjectForm.style.display = newProjectForm.style.display === 'none' ? 'flex' : 'none';
+      if (newProjectForm.style.display === 'flex') npPath.focus();
+    });
+    document.getElementById('np-cancel').addEventListener('click', () => { newProjectForm.style.display = 'none'; npError.style.display = 'none'; });
+    document.getElementById('np-create').addEventListener('click', createProjectFromForm);
+    npPath.addEventListener('keydown', (e) => { if (e.key === 'Enter') createProjectFromForm(); });
+    document.getElementById('btn-new-chat').addEventListener('click', () => createChat(true));
+    projectSelect.addEventListener('change', () => selectProject(projectSelect.value));
+    loadProjects().then(() => { if (activeProjectId) selectProject(activeProjectId); });
+  }
+
   // 3b. Cache & Session Stats Polling
   async function updateCacheAndSessionStats() {
     try {
@@ -526,6 +744,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const welcome = document.createElement('div');
       welcome.className = 'welcome-banner';
       const modeTitles = {
+        simple: 'Simple Execute (Fast Agentic Coder)',
+        moa: 'MoA Pipeline (Multi-Agent Orchestration)',
         plan: 'Plan Mode (Tier 2 Architect)',
         build: 'Build Mode (Tier 1 Fast Code)',
         swarm: 'Dual Swarm Mode (Auto Plan + Build)'
@@ -710,8 +930,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     try {
-      const headers = { 'Content-Type': 'application/json' };
-      if (sessionId) headers['x-session-id'] = sessionId;
+      const headers = { 'Content-Type': 'application/json', ...convoHeaders() };
 
       const body = {
         message: text,
@@ -875,6 +1094,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // 9b. MoA Pipeline SSE Streaming — live "think out loud" multi-agent view
   const AGENT_META = {
     planner:    { icon: 'fa-sitemap',            label: 'Planner',    color: '#8b5cf6' },
+    knowledge:  { icon: 'fa-database',           label: 'Knowledge',  color: '#22d3ee' },
     research:   { icon: 'fa-magnifying-glass',   label: 'Research',   color: '#38bdf8' },
     coding:     { icon: 'fa-code',               label: 'Coding',     color: '#10b981' },
     math:       { icon: 'fa-calculator',         label: 'Reasoning',  color: '#f59e0b' },
@@ -991,7 +1211,7 @@ document.addEventListener('DOMContentLoaded', () => {
         : (selModel && selModel !== 'auto') ? 'nvidia' : undefined;
       const response = await fetch('/api/moa/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...convoHeaders() },
         body: JSON.stringify({ message: text, history, model: selModel, provider: selProvider }),
       });
 
@@ -1018,7 +1238,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (data.type === 'moa_status') {
               const stage = data.stage;
               document.getElementById('moa-stage').textContent = stage.charAt(0).toUpperCase() + stage.slice(1);
-              const stageMap = { planning: 'planner', research: 'research', coding: 'coding', math: 'math', critic: 'critic', aggregating: 'aggregator' };
+              const stageMap = { planning: 'planner', knowledge: 'knowledge', research: 'research', coding: 'coding', math: 'math', critic: 'critic', aggregating: 'aggregator' };
               if (stageMap[stage]) setMoaStage(stageMap[stage]);
 
               if (data.message) setRail(data.message);
@@ -1057,6 +1277,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 plannerPanel.panel.classList.remove('thinking-live');
               }
               markMoaStepDone('planner');
+            } else if (data.type === 'moa_knowledge') {
+              // Knowledge Retrieval (RAG) stage — show what was pulled from the codebase/KB.
+              markMoaStepDone('planner');
+              if (data.count > 0) {
+                const kp = createAgentPanel(liveHost, 'knowledge', `Retrieved ${data.count} relevant snippet${data.count === 1 ? '' : 's'} (RAG)`);
+                const lines = (data.sources || []).map(s => {
+                  const tag = s.scope === 'code' ? '📄 ' + (s.label || 'code') : '📚 ' + (s.label || 'kb');
+                  return `${tag}${s.score != null ? `  ·  ${s.score}` : ''}`;
+                }).join('\n');
+                kp.stream.textContent = lines || 'No indexed context matched this query.';
+                kp.done(`<i class="fa-solid fa-check"></i> ${data.count} source${data.count === 1 ? '' : 's'}`);
+              }
+              markMoaStepDone('knowledge');
             } else if (data.type === 'moa_chunk') {
               // The heart of "think out loud": stream each agent's tokens live.
               const p = panels[data.taskId];
@@ -1111,10 +1344,15 @@ document.addEventListener('DOMContentLoaded', () => {
               // Collapse the live rail into a compact "completed" summary.
               const secs = ((data.elapsedMs || (Date.now() - startedAt)) / 1000).toFixed(1);
               liveHost.classList.add('finished');
-              rail.innerHTML = `<span class="moa-orbit done" aria-hidden="true"></span><span class="moa-rail-text">Pipeline complete · ${data.taskCount} agent${data.taskCount === 1 ? '' : 's'}</span><span class="moa-elapsed">${secs}s</span>`;
+              const railLabel = data.cached
+                ? `⚡ Instant replay from cache · ${secs}s`
+                : `Pipeline complete · ${data.taskCount} agent${data.taskCount === 1 ? '' : 's'}`;
+              rail.innerHTML = `<span class="moa-orbit done" aria-hidden="true"></span><span class="moa-rail-text">${railLabel}</span><span class="moa-elapsed">${secs}s</span>`;
               const st = data.stats || {};
               const tokTxt = st.totalTokens ? ` • ${st.totalTokens.toLocaleString()} tok • ${st.tps} TPS` : '';
-              msgMeta.innerHTML = `<i class="fa-solid fa-diagram-project" style="color:var(--nvidia-green);"></i> MoA Pipeline • ${data.taskCount} agents • ${secs}s${tokTxt}`;
+              msgMeta.innerHTML = data.cached
+                ? `<i class="fa-solid fa-bolt" style="color:var(--nvidia-green);"></i> MoA Pipeline • ⚡ cached • ${secs}s`
+                : `<i class="fa-solid fa-diagram-project" style="color:var(--nvidia-green);"></i> MoA Pipeline • ${data.taskCount} agents • ${secs}s${tokTxt}`;
               // Reflect this run in the top HUD immediately.
               if (st.tps != null && typeof hudTps !== 'undefined') hudTps.textContent = st.tps;
               if (st.ttftMs != null && typeof hudTtft !== 'undefined') hudTtft.textContent = `${st.ttftMs}ms`;
@@ -1193,7 +1431,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const outputLine = appendTermLine(``, `#d1fae5`);
     try {
       const response = await fetch('/api/chat/stream', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...convoHeaders() },
         body: JSON.stringify({ message: promptText, mode, model: modelSelect.value, history: modeHistories[mode] || [] })
       });
       const reader = response.body.getReader();
@@ -1225,7 +1463,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let finalText = '';
     try {
       const response = await fetch('/api/moa/stream', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...convoHeaders() },
         body: JSON.stringify({ message: promptText, history: [], model: modelSelect.value })
       });
       const reader = response.body.getReader();
@@ -1428,7 +1666,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Initial Load & Interval Polling
   loadOllamaModels();
   loadKeysStatus();
-  initSession().then(() => updateMemoryAndTokenStats());
+  initSession().then(() => { updateMemoryAndTokenStats(); initWorkspace(); });
   updateCacheAndSessionStats();
   setInterval(updateMemoryAndTokenStats, 4000);
   setInterval(updateCacheAndSessionStats, 10000);

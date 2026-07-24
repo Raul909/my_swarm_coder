@@ -72,6 +72,42 @@
     <div class="main-layout">
       <!-- Sidebar Control Panel -->
       <aside class="sidebar">
+        <!-- Workspace / Projects (Antigravity-style local folders + multi-chat) -->
+        <div class="sidebar-section" id="workspace-section">
+          <div class="section-title" style="display:flex; justify-content:space-between; align-items:center;">
+            <span><i class="fa-solid fa-folder-tree"></i> Workspace</span>
+            <button class="btn-mini" id="btn-new-project" title="Add a local project folder"><i class="fa-solid fa-plus"></i></button>
+          </div>
+
+          <select id="project-select" class="custom-select" style="margin-bottom:8px;">
+            <option value="">No workspace · global session</option>
+          </select>
+
+          <!-- New project inline form -->
+          <div id="new-project-form" class="np-form" style="display:none;">
+            <input type="text" id="np-path" class="np-input" placeholder="/Users/you/path/to/project" autocomplete="off" spellcheck="false" />
+            <input type="text" id="np-name" class="np-input" placeholder="Project name (optional)" autocomplete="off" />
+            <div class="np-actions">
+              <button class="btn-mini primary" id="np-create"><i class="fa-solid fa-folder-plus"></i> Index folder</button>
+              <button class="btn-mini" id="np-cancel">Cancel</button>
+            </div>
+            <div class="np-hint">The server reads this local path and indexes its code/text files into a private per-project vector store for RAG.</div>
+            <div class="np-error" id="np-error" style="display:none;"></div>
+          </div>
+
+          <!-- Active project index status -->
+          <div id="project-index-status" class="proj-index" style="display:none;"></div>
+
+          <!-- Chats within the active project -->
+          <div id="chats-block" style="display:none;">
+            <div class="chats-head">
+              <span><i class="fa-solid fa-comments"></i> Chats</span>
+              <button class="btn-mini" id="btn-new-chat" title="New chat in this project"><i class="fa-solid fa-plus"></i> New</button>
+            </div>
+            <div id="chats-list" class="chats-list"></div>
+          </div>
+        </div>
+
         <!-- Agent Mode Selector -->
         <div class="sidebar-section">
           <div class="section-title"><i class="fa-solid fa-cubes"></i> Execution Mode <span class="mode-hint-kbd">⇧⇥ to switch</span></div>
@@ -170,6 +206,8 @@
           <div id="moa-pipeline-vis" style="display:none; margin-top:8px;">
             <div class="moa-pipeline">
               <div class="moa-step" data-step="planner"><i class="fa-solid fa-sitemap"></i> Planner</div>
+              <div class="moa-arrow">→</div>
+              <div class="moa-step" data-step="knowledge"><i class="fa-solid fa-database"></i> Knowledge</div>
               <div class="moa-arrow">→</div>
               <div class="moa-step" data-step="research"><i class="fa-solid fa-magnifying-glass"></i> Research</div>
               <div class="moa-arrow">→</div>
