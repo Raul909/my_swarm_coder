@@ -1283,3 +1283,30 @@ body {
 .term-input { caret-color: var(--nvidia-green); }
 .term-prompt { text-shadow: 0 0 8px rgba(118, 185, 0, 0.4); }
 .terminal-body::-webkit-scrollbar-thumb { background: rgba(118,185,0,0.25); }
+
+/* ── Code execution output (Run) ──────────────────────────────────────────── */
+.preview-output {
+  width: 100%; height: 100%;
+  overflow-y: auto;
+  padding: 16px;
+  background: #0b1120;
+  color: #e2e8f0;
+  font-size: 0.82rem;
+}
+.exec-status { display: flex; align-items: center; gap: 10px; color: var(--nvidia-green); font-weight: 600; padding: 8px 0; }
+.exec-ok { color: var(--nvidia-green); font-weight: 600; margin-bottom: 10px; display: flex; align-items: center; gap: 7px; }
+.exec-label { font-family: var(--font-mono); font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); margin: 12px 0 4px; }
+.exec-block {
+  font-family: var(--font-mono); font-size: 0.76rem; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word;
+  background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 8px; padding: 10px 12px; margin: 0;
+}
+.exec-err { color: #fca5a5; border-color: rgba(239,68,68,0.3); background: rgba(239,68,68,0.08); display:flex; gap:7px; align-items:flex-start; }
+.exec-warn { color: #fcd34d; border-color: rgba(245,158,11,0.3); background: rgba(245,158,11,0.08); }
+.exec-stderr { color: #fbbf24; }
+.exec-images { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.exec-images img {
+  max-width: 100%; border-radius: 10px; background: #fff;
+  border: 1px solid rgba(255,255,255,0.1); box-shadow: 0 4px 16px rgba(0,0,0,0.35);
+}

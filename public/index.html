@@ -305,12 +305,14 @@
       <div class="preview-title"><i class="fa-solid fa-eye"></i> <span id="preview-title-text">Live Preview</span></div>
       <div class="preview-actions">
         <button class="preview-tab-btn active" id="preview-tab-render" title="Rendered result"><i class="fa-solid fa-display"></i> Preview</button>
+        <button class="preview-tab-btn" id="preview-tab-output" title="Execution output" style="display:none;"><i class="fa-solid fa-terminal"></i> Output</button>
         <button class="preview-tab-btn" id="preview-tab-code" title="Source code"><i class="fa-solid fa-code"></i> Code</button>
         <button class="preview-close" id="preview-close" title="Close preview"><i class="fa-solid fa-xmark"></i></button>
       </div>
     </div>
     <div class="preview-body">
       <iframe id="preview-frame" class="preview-frame" sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer"></iframe>
+      <div class="preview-output" id="preview-output" style="display:none;"></div>
       <pre class="preview-code" id="preview-code" style="display:none;"><code class="language-html"></code></pre>
     </div>
   </div>

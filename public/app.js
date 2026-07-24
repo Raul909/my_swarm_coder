@@ -128,10 +128,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (codeEl) { codeEl.textContent = code; try { hljs.highlightElement(codeEl); } catch (e) {} }
     previewPanel.style.display = 'flex';
     document.body.classList.add('preview-open');
-    // default to rendered tab
-    document.getElementById('preview-tab-render').classList.add('active');
-    document.getElementById('preview-tab-code').classList.remove('active');
-    frame.style.display = ''; document.getElementById('preview-code').style.display = 'none';
+    document.getElementById('preview-tab-output').style.display = 'none';  // HTML preview, no exec output
+    showPreviewTab('render');
   }
 
   function closePreview() {
@@ -155,10 +153,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const bar = document.createElement('div');
       bar.className = 'code-toolbar';
       const previewable = isPreviewable(lang, code);
+      const runnable = isRunnable(lang);
       bar.innerHTML = `
         ${lang ? `<span class="code-lang">${lang}</span>` : '<span class="code-lang">code</span>'}
         <span class="code-actions">
           ${previewable ? `<button class="code-btn code-preview-btn"><i class="fa-solid fa-eye"></i> Preview</button>` : ''}
+          ${runnable ? `<button class="code-btn code-run-btn"><i class="fa-solid fa-play"></i> Run</button>` : ''}
           <button class="code-btn code-copy-btn"><i class="fa-regular fa-copy"></i> Copy</button>
         </span>`;
       pre.style.position = 'relative';
@@ -172,23 +172,75 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       const pv = bar.querySelector('.code-preview-btn');
       if (pv) pv.addEventListener('click', () => openPreview(code, lang, 'Live Preview'));
+      const rn = bar.querySelector('.code-run-btn');
+      if (rn) rn.addEventListener('click', () => runCode(code, lang));
     });
+  }
+
+  function isRunnable(lang) {
+    return /^(python|py|javascript|js|node)$/.test((lang || '').toLowerCase());
+  }
+
+  // Execute code server-side and show stdout/stderr + rendered images in the panel.
+  async function runCode(code, lang) {
+    if (!previewPanel) return;
+    const langName = /^(py|python)$/i.test(lang) ? 'Python' : 'JavaScript';
+    document.getElementById('preview-title-text').textContent = `Run · ${langName}`;
+    document.getElementById('preview-tab-output').style.display = '';
+    previewPanel.style.display = 'flex';
+    document.body.classList.add('preview-open');
+    showPreviewTab('output');
+    const out = document.getElementById('preview-output');
+    out.innerHTML = `<div class="exec-status"><span class="moa-orbit" style="width:14px;height:14px;"></span> Executing ${langName}…</div>`;
+    try {
+      const res = await fetch('/api/execute', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ language: lang, code }),
+      });
+      const data = await res.json();
+      renderExecOutput(data.result || { error: data.error || 'Execution failed' });
+    } catch (e) {
+      out.innerHTML = `<div class="exec-block exec-err">Request failed: ${e.message}</div>`;
+    }
+  }
+
+  function renderExecOutput(r) {
+    const out = document.getElementById('preview-output');
+    if (!out) return;
+    const esc = (s) => (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    let html = '';
+    if (r.unsupported) html += `<div class="exec-block exec-warn">${esc(r.error)}</div>`;
+    if (r.images && r.images.length) {
+      html += `<div class="exec-images">` + r.images.map(src => `<img src="${src}" alt="figure" />`).join('') + `</div>`;
+    }
+    if (r.stdout && r.stdout.trim()) html += `<div class="exec-label">stdout</div><pre class="exec-block">${esc(r.stdout)}</pre>`;
+    if (r.error) html += `<div class="exec-block exec-err"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(r.error)}</div>`;
+    if (r.stderr && r.stderr.trim()) html += `<div class="exec-label">stderr</div><pre class="exec-block exec-stderr">${esc(r.stderr)}</pre>`;
+    if (!html) html = `<div class="exec-block">(no output)</div>`;
+    if (r.ok && r.images && r.images.length) html = `<div class="exec-ok"><i class="fa-solid fa-circle-check"></i> Ran successfully · ${r.images.length} figure${r.images.length > 1 ? 's' : ''}</div>` + html;
+    out.innerHTML = html;
+  }
+
+  // Single source of truth for which preview view is shown.
+  function showPreviewTab(name) {
+    const frame = document.getElementById('preview-frame');
+    const code = document.getElementById('preview-code');
+    const output = document.getElementById('preview-output');
+    const tabs = { render: 'preview-tab-render', code: 'preview-tab-code', output: 'preview-tab-output' };
+    Object.entries(tabs).forEach(([k, id]) => {
+      const btn = document.getElementById(id);
+      if (btn) btn.classList.toggle('active', k === name);
+    });
+    if (frame) frame.style.display = name === 'render' ? '' : 'none';
+    if (code) code.style.display = name === 'code' ? 'block' : 'none';
+    if (output) output.style.display = name === 'output' ? 'block' : 'none';
   }
 
   if (previewPanel) {
     document.getElementById('preview-close').addEventListener('click', closePreview);
-    document.getElementById('preview-tab-render').addEventListener('click', () => {
-      document.getElementById('preview-tab-render').classList.add('active');
-      document.getElementById('preview-tab-code').classList.remove('active');
-      document.getElementById('preview-frame').style.display = '';
-      document.getElementById('preview-code').style.display = 'none';
-    });
-    document.getElementById('preview-tab-code').addEventListener('click', () => {
-      document.getElementById('preview-tab-code').classList.add('active');
-      document.getElementById('preview-tab-render').classList.remove('active');
-      document.getElementById('preview-frame').style.display = 'none';
-      document.getElementById('preview-code').style.display = 'block';
-    });
+    document.getElementById('preview-tab-render').addEventListener('click', () => showPreviewTab('render'));
+    document.getElementById('preview-tab-code').addEventListener('click', () => showPreviewTab('code'));
+    document.getElementById('preview-tab-output').addEventListener('click', () => showPreviewTab('output'));
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePreview(); });
   }
 
