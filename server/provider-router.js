@@ -44,6 +44,37 @@ const PROVIDERS = {
     lastError: null,
     consecutiveFailures: 0,
   },
+  groq: {
+    name: 'Groq LPU',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    health: { hostname: 'api.groq.com', path: '/openai/v1/models' },
+    models: {
+      'groq/llama-3.3-70b-versatile': { role: 'coder', tier: 2 },
+      'groq/llama-3.1-8b-instant': { role: 'general', tier: 0 },
+      'groq/deepseek-r1-distill-llama-70b': { role: 'reasoning', tier: 2 },
+    },
+    status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
+  },
+  gemini: {
+    name: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    health: { hostname: 'generativelanguage.googleapis.com', path: '/v1beta/openai/models' },
+    models: {
+      'gemini-2.0-flash': { role: 'general', tier: 1 },
+      'gemini-2.5-flash': { role: 'orchestrator', tier: 2 },
+    },
+    status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
+  },
+  hf: {
+    name: 'HuggingFace',
+    baseUrl: 'https://router.huggingface.co/v1',
+    health: { hostname: 'router.huggingface.co', path: '/v1/models' },
+    models: {
+      'meta-llama/Llama-3.3-70B-Instruct': { role: 'orchestrator', tier: 2 },
+      'Qwen/Qwen2.5-Coder-32B-Instruct': { role: 'coder', tier: 1 },
+    },
+    status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
+  },
 };
 
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -53,7 +84,8 @@ const FAILURE_WINDOW_MS = 300000;
 class ProviderRouter {
   constructor() {
     this.providers = JSON.parse(JSON.stringify(PROVIDERS));
-    this.failureHistory = { nvidia: [], openrouter: [], ollama: [] };
+    this.failureHistory = {};
+    for (const name of Object.keys(this.providers)) this.failureHistory[name] = [];
     this.roleCache = {};
     this.startHealthCheck();
   }
@@ -65,14 +97,18 @@ class ProviderRouter {
   }
 
   async checkAllProviders() {
+    // Only ping premium providers that actually have a key configured.
+    const premium = ['groq', 'gemini', 'hf'].filter(p => this._providerHasKeys(p));
+    const order = ['nvidia', 'openrouter', 'ollama', ...premium];
     const results = await Promise.allSettled([
       this.checkNvidia(),
       this.checkOpenRouter(),
       this.checkOllama(),
+      ...premium.map(p => this.checkOpenAICompat(p)),
     ]);
 
     for (let i = 0; i < results.length; i++) {
-      const provider = ['nvidia', 'openrouter', 'ollama'][i];
+      const provider = order[i];
       const result = results[i];
       if (result.status === 'fulfilled') {
         this.providers[provider].status = result.value.ok ? 'healthy' : 'degraded';
@@ -181,6 +217,32 @@ class ProviderRouter {
           resolve({ ok: res.statusCode === 200, latencyMs: latency, error: res.statusCode !== 200 ? `HTTP ${res.statusCode}` : null });
         });
         req.on('error', () => resolve({ ok: false, latencyMs: Date.now() - start, error: 'Ollama offline' }));
+        req.on('timeout', () => { req.destroy(); resolve({ ok: false, latencyMs: Date.now() - start, error: 'Timeout' }); });
+        req.end();
+      });
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - start, error: e.message };
+    }
+  }
+
+  // Generic health check for OpenAI-compatible premium providers (Groq/Gemini/HF):
+  // a cheap GET /models with the key.
+  async checkOpenAICompat(providerName) {
+    const start = Date.now();
+    try {
+      const key = require('../keys-manager').keys.find(k => k.provider === providerName && k.status !== 'error');
+      if (!key) return { ok: false, latencyMs: 0, error: `No ${providerName} key` };
+      const cfg = this.providers[providerName].health;
+      const https = require('https');
+      return new Promise(resolve => {
+        const req = https.request({
+          hostname: cfg.hostname, port: 443, path: cfg.path, method: 'GET',
+          headers: { 'Authorization': `Bearer ${key.key}` }, timeout: 5000,
+        }, res => {
+          res.on('data', () => {});
+          res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, latencyMs: Date.now() - start, error: res.statusCode < 300 ? null : `HTTP ${res.statusCode}` }));
+        });
+        req.on('error', e => resolve({ ok: false, latencyMs: Date.now() - start, error: e.message }));
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, latencyMs: Date.now() - start, error: 'Timeout' }); });
         req.end();
       });

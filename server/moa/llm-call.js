@@ -4,6 +4,10 @@ const PROVIDER_CONFIG = {
   nvidia:    { hostname: 'integrate.api.nvidia.com',   port: 443,   path: '/v1/chat/completions',            timeout: 45000, model: 'meta/llama-3.1-70b-instruct' },
   // 127.0.0.1 (not 'localhost') avoids Node's IPv6/IPv4 race that surfaces as AggregateError.
   ollama:    { hostname: '127.0.0.1',                   port: 11434, path: '/v1/chat/completions',            timeout: 90000, model: 'gemma4:12b' },
+  // Premium free-tier providers, all OpenAI-compatible. Groq (LPU) is by far the fastest.
+  groq:      { hostname: 'api.groq.com',                port: 443,   path: '/openai/v1/chat/completions',      timeout: 30000, model: 'llama-3.3-70b-versatile' },
+  gemini:    { hostname: 'generativelanguage.googleapis.com', port: 443, path: '/v1beta/openai/chat/completions', timeout: 35000, model: 'gemini-2.0-flash' },
+  hf:        { hostname: 'router.huggingface.co',       port: 443,   path: '/v1/chat/completions',             timeout: 45000, model: 'meta-llama/Llama-3.3-70B-Instruct' },
   openrouter:{ hostname: 'openrouter.ai',               port: 443,   path: '/api/v1/chat/completions',        timeout: 30000, model: 'meta/llama-3.1-70b-instruct' },
 };
 
@@ -37,7 +41,8 @@ async function callLLM({
   const tried = new Set();
   const providerOrder = [];
   if (provider) providerOrder.push(provider);
-  for (const p of ['nvidia', 'ollama', 'openrouter']) providerOrder.push(p);
+  // Fallback chain: prefer fast premium providers, then NIM, then local, then the rest.
+  for (const p of ['groq', 'gemini', 'nvidia', 'ollama', 'hf', 'openrouter']) providerOrder.push(p);
 
   for (const p of providerOrder) {
     if (tried.has(p)) continue;
@@ -105,6 +110,8 @@ async function callLLM({
 }
 
 function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics = {}) {
+  // Groq model IDs carry no vendor prefix; strip a UI-supplied "groq/".
+  if (provider === 'groq' && typeof model === 'string') model = model.replace(/^groq\//, '');
   const startAt = Date.now();
   return new Promise((resolve, reject) => {
     let settled = false;

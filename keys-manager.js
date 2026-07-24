@@ -156,6 +156,50 @@ class KeysManager {
       }
     }
 
+    // 2b. Premium fast providers (Groq LPU / Google Gemini / HuggingFace).
+    //     Read from env vars OR any key file (.nim_keys/.env). Gated purely on presence,
+    //     so the pipeline keeps working unchanged until a key is supplied.
+    const fileVals = {};
+    for (const f of [KEYS_FILE, ENV_FILE]) {
+      if (!fs.existsSync(f)) continue;
+      for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
+        const t = line.trim();
+        if (!t || t.startsWith('#')) continue;
+        const m = t.match(/^([A-Z0-9_]+)\s*=\s*(.+)$/);
+        if (m) fileVals[m[1]] = m[2].trim();
+      }
+    }
+    const mask = (v) => (v && v.length > 12) ? `${v.substring(0, 8)}...${v.substring(v.length - 4)}` : '***';
+    const PREMIUM = [
+      { provider: 'groq',   envs: ['GROQ_API_KEY', 'GROQ_API_KEY_1', 'GROQ_API_KEY_2', 'GROQ_API_KEY_3'], name: 'Groq LPU (ultra-fast)', model: 'llama-3.3-70b-versatile', capability: 'Ultra-low-latency LPU inference (planner/coder/reasoner)', role: 'coder' },
+      { provider: 'gemini', envs: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY_1'],               name: 'Google Gemini Flash',  model: 'gemini-2.0-flash',        capability: 'Fast reasoning & synthesis (free tier)',           role: 'general' },
+      { provider: 'hf',     envs: ['HF_TOKEN', 'HUGGINGFACE_API_KEY', 'HUGGINGFACEHUB_API_TOKEN'],         name: 'HuggingFace Inference', model: 'meta-llama/Llama-3.3-70B-Instruct', capability: 'Serverless open models (fallback tier)',    role: 'general' },
+    ];
+    for (const spec of PREMIUM) {
+      const vals = [];
+      for (const e of spec.envs) {
+        if (process.env[e]) vals.push(process.env[e].trim());
+        if (fileVals[e]) vals.push(fileVals[e]);
+      }
+      let n = 0;
+      for (const val of [...new Set(vals)]) {
+        if (!val || val.includes('replace-with') || this.keys.some(k => k.key === val)) continue;
+        n++;
+        this.keys.push({
+          id: `${spec.provider.toUpperCase()}_KEY_${n}`,
+          name: spec.name,
+          recommendedModel: spec.model,
+          capability: spec.capability,
+          role: spec.role,
+          provider: spec.provider,
+          key: val,
+          masked: mask(val),
+          status: 'healthy',
+          latencyMs: 0, calls: 0, errors: 0, cooldownUntil: 0,
+        });
+      }
+    }
+
     // 3. Include Local Ollama Provider slot
     this.keys.push({
       id: 'OLLAMA_LOCAL',
@@ -173,7 +217,9 @@ class KeysManager {
       cooldownUntil: 0
     });
 
-    console.log(`[KeysManager] Loaded ${this.keys.length} key(s) across NVIDIA NIM (${this.keys.filter(k=>k.provider==='nvidia').length}), OpenRouter (${this.keys.filter(k=>k.provider==='openrouter').length}), and Ollama (${this.keys.filter(k=>k.provider==='ollama').length}).`);
+    const cnt = (p) => this.keys.filter(k => k.provider === p).length;
+    const premiumBits = [['groq', 'Groq'], ['gemini', 'Gemini'], ['hf', 'HF']].filter(([p]) => cnt(p)).map(([p, n]) => `${n} (${cnt(p)})`);
+    console.log(`[KeysManager] Loaded ${this.keys.length} key(s): NIM (${cnt('nvidia')}), OpenRouter (${cnt('openrouter')}), Ollama (${cnt('ollama')})${premiumBits.length ? ', ' + premiumBits.join(', ') : ''}.`);
   }
 
   // Smart Ultra-Fast Key Selector (Sorts by lowest ping latency & excludes slow keys)
@@ -380,6 +426,27 @@ class KeysManager {
         req.on('error', () => resolve({ ok: false, code: 0, message: 'Ollama Offline' }));
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, code: 408, message: 'Ollama Offline' }); });
         req.end();
+      } else if (['groq', 'gemini', 'hf'].includes(keyObj.provider)) {
+        // Generic OpenAI-compatible ping (tiny 1-token completion).
+        const map = {
+          groq:   { hostname: 'api.groq.com',                     path: '/openai/v1/chat/completions',       model: 'llama-3.1-8b-instant' },
+          gemini: { hostname: 'generativelanguage.googleapis.com', path: '/v1beta/openai/chat/completions',  model: 'gemini-2.0-flash' },
+          hf:     { hostname: 'router.huggingface.co',            path: '/v1/chat/completions',              model: keyObj.recommendedModel },
+        }[keyObj.provider];
+        const body = JSON.stringify({ model: map.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 });
+        const req = https.request({
+          hostname: map.hostname, port: 443, path: map.path, method: 'POST',
+          headers: { 'Authorization': `Bearer ${keyObj.key}`, 'Content-Type': 'application/json' }, timeout: 6000,
+        }, (res) => {
+          res.on('data', () => {});
+          res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, code: res.statusCode, message: res.statusCode < 300 ? 'Active' : `HTTP ${res.statusCode}` }));
+        });
+        req.on('error', err => resolve({ ok: false, code: 0, message: err.message }));
+        req.on('timeout', () => { req.destroy(); resolve({ ok: false, code: 408, message: 'Timeout' }); });
+        req.write(body);
+        req.end();
+      } else {
+        resolve({ ok: !!keyObj.key, code: 200, message: 'Configured' });
       }
     });
   }
