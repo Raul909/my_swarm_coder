@@ -14,7 +14,38 @@ const PROVIDER_CONFIG = {
 // Errors worth a second attempt (transient network / upstream capacity), not auth/4xx.
 const RETRYABLE = /timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|HTTP 5\d\d|HTTP 429/i;
 
+// Per-request budgets for free-tier providers, so a big MoA prompt never trips a 413
+// (payload too large) or blows the token-per-minute allowance. chars ≈ tokens * 4.
+const PROVIDER_LIMITS = {
+  groq:   { inputChars: 14000, maxTokens: 3000 },
+  gemini: { inputChars: 60000, maxTokens: 4096 },
+  hf:     { inputChars: 16000, maxTokens: 2048 },
+};
+
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Trim the longest non-system messages until the request fits the budget. Keeps the
+// system prompt and the most-recent instruction intact; truncates bulky context first.
+function clampMessages(messages, budgetChars) {
+  let total = messages.reduce((n, m) => n + ((m.content || '').length), 0);
+  if (total <= budgetChars) return messages;
+  const out = messages.map(m => ({ ...m }));
+  const MIN = 300;
+  let guard = 0;
+  while (total > budgetChars && guard++ < 50) {
+    let idx = -1, max = 0;
+    for (let i = 0; i < out.length; i++) {
+      const len = (out[i].content || '').length;
+      if (out[i].role !== 'system' && len > max) { max = len; idx = i; }
+    }
+    if (idx === -1 || max <= MIN) break;
+    const over = total - budgetChars;
+    const cut = Math.min(over + 200, max - MIN);
+    out[idx].content = out[idx].content.slice(0, max - cut) + '\n…[truncated to fit free-tier request size]';
+    total = out.reduce((n, m) => n + ((m.content || '').length), 0);
+  }
+  return out;
+}
 
 /**
  * Call an LLM with layered resilience:
@@ -112,6 +143,12 @@ async function callLLM({
 function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics = {}) {
   // Groq model IDs carry no vendor prefix; strip a UI-supplied "groq/".
   if (provider === 'groq' && typeof model === 'string') model = model.replace(/^groq\//, '');
+  // Keep free-tier requests within size limits so they don't 413 / blow the token budget.
+  const lim = PROVIDER_LIMITS[provider];
+  if (lim) {
+    messages = clampMessages(messages, lim.inputChars);
+    maxTokens = Math.min(maxTokens, lim.maxTokens);
+  }
   const startAt = Date.now();
   return new Promise((resolve, reject) => {
     let settled = false;

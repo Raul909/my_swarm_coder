@@ -26,7 +26,10 @@ const EXPERT_MODELS = {
 // Groq LPU is the fastest option by a wide margin; Gemini Flash is the free-tier
 // fallback. Heterogeneous role routing = the "Mixture of Agents" done right: each
 // role runs on the model that's genuinely best for it, and it's still fast.
-const GROQ = { fast: 'llama-3.1-8b-instant', strong: 'llama-3.3-70b-versatile', reason: 'deepseek-r1-distill-llama-70b' };
+// Only stable, always-available Groq models — the distilled-R1 reasoning model 400s
+// intermittently on the free tier, so we route math to the reliable 70B instead
+// (fewer wasted calls, no fallback thrash).
+const GROQ = { fast: 'llama-3.1-8b-instant', strong: 'llama-3.3-70b-versatile' };
 const GEMINI_FAST = 'gemini-2.0-flash';
 
 function hasProvider(p) {
@@ -40,7 +43,7 @@ function premiumExpert(role) {
       planner:    { model: GROQ.fast,   fallbackModels: [GROQ.strong], timeoutMs: 18000, reasoning: false },
       research:   { model: GROQ.fast,   fallbackModels: [GROQ.strong], timeoutMs: 18000, reasoning: false },
       coding:     { model: GROQ.strong, fallbackModels: [GROQ.fast],   timeoutMs: 28000, reasoning: false },
-      math:       { model: GROQ.reason, fallbackModels: [GROQ.strong], timeoutMs: 32000, reasoning: true  },
+      math:       { model: GROQ.strong, fallbackModels: [GROQ.fast],   timeoutMs: 30000, reasoning: false },
       critic:     { model: GROQ.fast,   fallbackModels: [GROQ.strong], timeoutMs: 15000, reasoning: false },
       aggregator: { model: GROQ.strong, fallbackModels: [GROQ.fast],   timeoutMs: 28000, reasoning: false },
     }[role] || { model: GROQ.strong, fallbackModels: [GROQ.fast], timeoutMs: 28000, reasoning: false };
