@@ -12,7 +12,9 @@ const BIG_MODEL   = 'meta/llama-3.1-70b-instruct';            // verified availa
 //   • llama-3.1-70b      → heavy general fallback
 //   • llama-3.1-8b       → fast fallback / fast workers
 const EXPERT_MODELS = {
-  planner:    { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 40000, reasoning: false },
+  // Planner emits structured JSON — the fast 8B handles it well and shaves ~5-15s off
+  // every run vs. the 49B (which also burns time on <think> tokens). SMART stays as fallback.
+  planner:    { provider: 'nvidia', model: FAST_MODEL,  chain: [SMART_MODEL],            timeoutMs: 22000, reasoning: false },
   research:   { provider: 'nvidia', model: FAST_MODEL,  chain: [SMART_MODEL],            timeoutMs: 30000, reasoning: false },
   coding:     { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 50000, reasoning: false },
   math:       { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 55000, reasoning: true },

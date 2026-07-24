@@ -25,10 +25,11 @@ class ResearchAgent {
     const expert = moeRouter.selectExpert('research', task.description, modelPref);
     if (onEvent) onEvent({ type: 'research_start', taskId: task.id, description: task.description, model: expert.model, provider: expert.provider });
 
-    const allResearch = await this._gatherIntel(task.description, query, onEvent);
+    const allResearch = await this._gatherIntel(task.description, query, onEvent, task.id);
 
     const otherContext = contextFromOtherTasks && contextFromOtherTasks.length > 0
-      ? '\n\nFindings from related research tasks:\n' + contextFromOtherTasks.join('\n---\n')
+      ? '\n\nAdditional context (retrieved knowledge & related findings):\n' +
+        (Array.isArray(contextFromOtherTasks) ? contextFromOtherTasks.join('\n---\n') : contextFromOtherTasks)
       : '';
 
     const messages = [
@@ -72,7 +73,7 @@ class ResearchAgent {
     }
   }
 
-  async _gatherIntel(description, query, onEvent) {
+  async _gatherIntel(description, query, onEvent, taskId = null) {
     const sections = [];
 
     const searchResults = await leadScraper.search(description, ['web', 'knowledge']);
@@ -86,13 +87,13 @@ class ResearchAgent {
           sections.push(`[${result.source.toUpperCase()} SEARCH RESULTS]\n${items}`);
 
           const topUrls = result.searchResults
-            .slice(0, 3)
+            .slice(0, 2)
             .map(r => r.url)
             .filter(Boolean);
 
           if (topUrls.length > 0) {
-            if (onEvent) onEvent({ type: 'research_web', taskId: null, urls: topUrls });
-            const pages = await leadScraper.scrapeMultiple(topUrls, { timeout: 10000 });
+            if (onEvent) onEvent({ type: 'research_web', taskId, urls: topUrls });
+            const pages = await leadScraper.scrapeMultiple(topUrls, { timeout: 6000 });
             for (const page of pages) {
               if (page.success && page.text) {
                 sections.push(`[PAGE: ${page.title || page.url}]\n${page.text.substring(0, 3000)}`);

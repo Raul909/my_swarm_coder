@@ -29,13 +29,17 @@ Rules:
 - Output ONLY valid JSON, no markdown, no explanation`;
 
 class PlannerAgent {
-  async plan(query, history = [], onEvent, signal, modelPref) {
+  async plan(query, history = [], onEvent, signal, modelPref, memoryContext = '') {
     const expert = moeRouter.selectExpert('planner', query, modelPref);
 
     if (onEvent) onEvent({ type: 'planner_start', model: expert.model, provider: expert.provider });
 
+    const systemContent = memoryContext
+      ? `${PLANNER_PROMPT}\n\n[SESSION MEMORY — use to keep the plan consistent with prior context; do not restate it]\n${memoryContext.substring(0, 1200)}`
+      : PLANNER_PROMPT;
+
     const messages = [
-      { role: 'system', content: PLANNER_PROMPT },
+      { role: 'system', content: systemContent },
       ...history.slice(-4).map(h => ({ role: h.role, content: h.content })),
       { role: 'user', content: query },
     ];

@@ -14,7 +14,7 @@ Given the original query, the agent outputs, and reviews from the critic, produc
 Output the final response as a well-formatted, complete answer. No meta-commentary.`;
 
 class AggregatorAgent {
-  async aggregate(agentOutputs, reviews, originalQuery, plan, onEvent, signal, modelPref) {
+  async aggregate(agentOutputs, reviews, originalQuery, plan, onEvent, signal, modelPref, retrievedContext = '') {
     if (onEvent) onEvent({ type: 'aggregator_start' });
 
     const expert = moeRouter.selectExpert('aggregator', originalQuery, modelPref);
@@ -32,9 +32,10 @@ class AggregatorAgent {
       { role: 'system', content: AGGREGATOR_PROMPT },
       { role: 'user', content: [
         `Original Query: ${originalQuery}`,
+        retrievedContext ? `\n${retrievedContext.substring(0, 3000)}` : '',
         `\nAgent Outputs:\n${outputsText}`,
         reviewsText ? `\nCritic Reviews:\n${reviewsText}` : '',
-        '\nProduce the final integrated response:',
+        '\nProduce the final integrated response. Ground it in the retrieved codebase/knowledge context where relevant:',
       ].join('\n') },
     ];
 
