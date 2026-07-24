@@ -5,11 +5,11 @@ const PROVIDERS = {
     name: 'NVIDIA NIM',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     models: {
+      // Verified-available on the NIM key pool (nemotron-70b / deepseek-r1 return 404).
+      'nvidia/llama-3.3-nemotron-super-49b-v1': { role: 'coder', tier: 1 },
       'meta/llama-3.1-70b-instruct': { role: 'orchestrator', tier: 2 },
-      'meta/llama-3.3-70b-instruct': { role: 'orchestrator', tier: 2 },
-      'deepseek-ai/deepseek-r1': { role: 'reasoning', tier: 1 },
-      'nvidia/llama-3.1-nemotron-70b-instruct': { role: 'coder', tier: 1 },
-      'mistralai/mistral-large': { role: 'orchestrator', tier: 2 },
+      'meta/llama-3.3-70b-instruct': { role: 'reasoning', tier: 2 },
+      'meta/llama-3.1-8b-instruct': { role: 'general', tier: 0 },
     },
     status: 'unknown',
     latencyMs: 0,
@@ -221,9 +221,11 @@ class ProviderRouter {
 
   routeByModel(model, task) {
     for (const [providerName, provider] of Object.entries(this.providers)) {
+      if (!this._providerHasKeys(providerName)) continue;   // skip keyless providers
       for (const [modelName, info] of Object.entries(provider.models)) {
         if (model === modelName || model.endsWith(modelName.split('/').pop())) {
-          return this._selectKey(providerName, provider, task);
+          const route = this._selectKey(providerName, provider, task);
+          if (route) { route.model = model; return route; }  // honor the requested model
         }
       }
     }
@@ -231,8 +233,14 @@ class ProviderRouter {
     return this.routeByTask(task);
   }
 
+  _providerHasKeys(providerName) {
+    const keysManager = require('../keys-manager');
+    return keysManager.keys.some(k => k.provider === providerName && k.status !== 'error');
+  }
+
   routeByTask(task) {
     const available = Object.entries(this.providers)
+      .filter(([name, _]) => this._providerHasKeys(name))   // never route to a keyless provider
       .filter(([_, p]) => p.status === 'healthy' || p.status === 'unknown')
       .filter(([_, p]) => p.consecutiveFailures < MAX_CONSECUTIVE_FAILURES)
       .sort((a, b) => {
@@ -246,7 +254,8 @@ class ProviderRouter {
     if (available.length === 0) {
       Object.values(this.providers).forEach(p => p.consecutiveFailures = 0);
       const fallback = Object.entries(this.providers)
-        .sort((a, b) => b[1].latencyMs - a[1].latencyMs)[0];
+        .filter(([name, _]) => this._providerHasKeys(name))
+        .sort((a, b) => (b[1].latencyMs || 0) - (a[1].latencyMs || 0))[0];
       if (fallback) return this._selectKey(fallback[0], fallback[1], task);
       return null;
     }

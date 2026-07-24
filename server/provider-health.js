@@ -1,0 +1,128 @@
+const https = require('https');
+const http = require('http');
+const logger = require('./logger');
+
+/**
+ * Tracks NVIDIA NIM health + latency (passively from real calls, plus a light
+ * active probe when idle) and decides when to auto-switch the swarm to local
+ * Ollama. Ollama reachability is probed too, so we only switch when there's a
+ * healthy local fallback to switch TO.
+ *
+ * NIM status: 'healthy' | 'slow' | 'down'
+ *   - down : recent failure rate too high, or active probe failed
+ *   - slow : rolling avg latency above threshold (endpoint under heavy load)
+ */
+class ProviderHealth {
+  constructor() {
+    this.WINDOW = 8;                 // rolling samples per provider
+    this.SLOW_MS = 12000;            // avg latency above this ⇒ "slow"
+    this.DOWN_FAIL_RATE = 0.6;       // ≥60% failures ⇒ "down"
+    this.PROBE_EVERY_MS = 25000;
+    this.PROBE_IDLE_MS = 20000;      // only actively probe if no real sample recently
+
+    this.nim = { samples: [], status: 'healthy', lastSampleAt: 0, avgLatency: 0, failRate: 0 };
+    this.ollama = { reachable: false, models: 0, lastCheck: 0 };
+    this._timer = null;
+  }
+
+  /** Record the outcome of a real provider call (from llm-call / streamLLM). */
+  record(provider, ok, latencyMs) {
+    if (provider !== 'nvidia') return;
+    const s = this.nim;
+    s.samples.push({ ok: !!ok, latencyMs: latencyMs || 0, at: Date.now() });
+    if (s.samples.length > this.WINDOW) s.samples.shift();
+    s.lastSampleAt = Date.now();
+    this._recompute();
+  }
+
+  _recompute() {
+    const s = this.nim;
+    if (s.samples.length === 0) return;
+    const fails = s.samples.filter(x => !x.ok).length;
+    const oks = s.samples.filter(x => x.ok);
+    s.failRate = fails / s.samples.length;
+    s.avgLatency = oks.length ? Math.round(oks.reduce((a, b) => a + b.latencyMs, 0) / oks.length) : 0;
+
+    let status = 'healthy';
+    if (s.failRate >= this.DOWN_FAIL_RATE) status = 'down';
+    else if (s.avgLatency > this.SLOW_MS) status = 'slow';
+    if (status !== s.status) {
+      logger.warn('NIM health changed', { from: s.status, to: status, failRate: s.failRate, avgLatency: s.avgLatency });
+    }
+    s.status = status;
+  }
+
+  isNimDegraded() { return this.nim.status !== 'healthy'; }
+
+  /**
+   * The provider the swarm should prefer right now. Switches to local Ollama
+   * only when NIM is degraded AND Ollama is actually reachable with models.
+   */
+  preferredProvider() {
+    if (this.isNimDegraded() && this.ollama.reachable && this.ollama.models > 0) return 'ollama';
+    return 'nvidia';
+  }
+
+  getStatus() {
+    return {
+      nim: { status: this.nim.status, avgLatencyMs: this.nim.avgLatency, failRate: Number(this.nim.failRate.toFixed(2)), samples: this.nim.samples.length },
+      ollama: { reachable: this.ollama.reachable, models: this.ollama.models },
+      preferred: this.preferredProvider(),
+      switched: this.preferredProvider() === 'ollama',
+    };
+  }
+
+  startMonitor() {
+    if (this._timer) return;
+    this.probe().catch(() => {});
+    this._timer = setInterval(() => this.probe().catch(() => {}), this.PROBE_EVERY_MS);
+    if (this._timer.unref) this._timer.unref();
+  }
+
+  async probe() {
+    await this._probeOllama();
+    // Only actively hit NIM when there's been no recent real traffic (avoid noise/cost).
+    if (Date.now() - this.nim.lastSampleAt > this.PROBE_IDLE_MS) {
+      await this._probeNim();
+    }
+  }
+
+  _probeOllama() {
+    return new Promise((resolve) => {
+      const req = http.request({ hostname: 'localhost', port: 11434, path: '/api/tags', method: 'GET', timeout: 3000 }, (res) => {
+        let b = '';
+        res.on('data', c => b += c);
+        res.on('end', () => {
+          try { const j = JSON.parse(b); this.ollama = { reachable: true, models: (j.models || []).length, lastCheck: Date.now() }; }
+          catch (e) { this.ollama = { reachable: false, models: 0, lastCheck: Date.now() }; }
+          resolve();
+        });
+      });
+      req.on('error', () => { this.ollama = { reachable: false, models: 0, lastCheck: Date.now() }; resolve(); });
+      req.on('timeout', () => { req.destroy(); this.ollama = { reachable: false, models: 0, lastCheck: Date.now() }; resolve(); });
+      req.end();
+    });
+  }
+
+  _probeNim() {
+    const keysManager = require('../keys-manager');
+    const key = keysManager.keys.find(k => k.provider === 'nvidia' && k.status !== 'error');
+    if (!key) { this.record('nvidia', false, 0); return Promise.resolve(); }
+    return new Promise((resolve) => {
+      const body = JSON.stringify({ model: 'meta/llama-3.1-8b-instruct', messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 });
+      const t0 = Date.now();
+      const req = https.request({
+        hostname: 'integrate.api.nvidia.com', port: 443, path: '/v1/chat/completions', method: 'POST', timeout: 15000,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), 'Authorization': `Bearer ${key.key}` },
+      }, (res) => {
+        res.on('data', () => {});
+        res.on('end', () => { this.record('nvidia', res.statusCode === 200, Date.now() - t0); resolve(); });
+      });
+      req.on('error', () => { this.record('nvidia', false, Date.now() - t0); resolve(); });
+      req.on('timeout', () => { req.destroy(); this.record('nvidia', false, Date.now() - t0); resolve(); });
+      req.write(body); req.end();
+    });
+  }
+}
+
+module.exports = new ProviderHealth();
