@@ -95,9 +95,12 @@ function resolveModel(mode, model, prompt) {
   if (model && model !== 'auto') return { model, temperature: mode === 'build' ? 0.1 : 0.2 };
 
   if (model === 'auto') {
-    // Prefer Groq (LPU, fastest) for auto when a key is present — huge latency win.
+    // Prefer Groq (LPU, fastest) for auto when a key is USABLE — huge latency win.
+    // Skip a key that's errored OR still cooling down from a 429, so free-tier rate
+    // limits route us straight to the next provider instead of burning a doomed call.
     const keys = require('./keys-manager').keys;
-    if (keys.some(k => k.provider === 'groq' && k.status !== 'error')) {
+    const now = Date.now();
+    if (keys.some(k => k.provider === 'groq' && k.status !== 'error' && (k.cooldownUntil || 0) < now)) {
       const t = providerRouter.classifyTask(mode, prompt);
       const groqModel = (t.role === 'coder' || t.role === 'reasoning' || t.role === 'orchestrator')
         ? 'groq/llama-3.3-70b-versatile'
@@ -169,6 +172,7 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
   let reasoningText = '';
   let thinkingActive = false;
   let aborted = false;
+  let settled = false;   // onEnd/onError fire at most once — no double-failover storms.
 
   const headers = {
     'Content-Type': 'application/json',
@@ -254,7 +258,8 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     });
 
     res.on('end', () => {
-      if (aborted) return;
+      if (aborted || settled) return;
+      settled = true;
       clearTimeout(fastCutoffTimer);
       const durationMs = Date.now() - startTime;
       keysManager.reportKeyResult(keyObj, true, 200, durationMs);
@@ -319,29 +324,15 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     }
   }, TTFT_CUTOFF_MS);
 
+  // Single-shot: this call tries exactly one (key, model). On any failure it hands the
+  // error to onError ONCE and lets the endpoint pick the next provider with a model that
+  // actually belongs to it. (The old in-here cascade reused the primary model on the wrong
+  // provider — e.g. a "groq/*" model on NVIDIA — which 404'd and looped forever.)
   function triggerFallback(err) {
-    if (retryCount >= 4) {
-      if (onError) onError(err);
-      return;
-    }
-    try {
-      const fallbackKey = keysManager.selectBestKey('build', messages[messages.length - 1]?.content || '', model);
-      logger.warn('Failover', { attempt: retryCount + 1, fallbackKey: fallbackKey.id, error: err.message });
-      streamLLM({
-        keyObj: fallbackKey,
-        model,
-        messages,
-        temperature,
-        onChunk,
-        onReasoning,
-        onThinkingEnd,
-        onError,
-        onEnd,
-        retryCount: retryCount + 1
-      });
-    } catch (fallbackErr) {
-      if (onError) onError(err);
-    }
+    if (settled) return;
+    settled = true;
+    clearTimeout(fastCutoffTimer);
+    if (onError) onError(err);
   }
 
   req.on('error', (err) => {
@@ -704,12 +695,76 @@ app.post('/api/chat/stream', async (req, res) => {
     return;
   }
 
-  const { keyObj, providerName, task, model: routedModel } = route;
+  // Mutable current route — failover reassigns these in place so the retry uses the new
+  // provider AND a model that belongs to it.
+  let { keyObj, providerName, task, model: routedModel } = route;
   // Keep the explicitly resolved model (verified-available). Only adopt the router's
   // model if we somehow don't have one.
   if (!resolvedModel || resolvedModel === 'auto') resolvedModel = routedModel;
-  const rl = resolvedModel.toLowerCase();
-  const supportsReasoning = rl.includes('deepseek-r1') || rl.includes('deepseek-reasoner') || rl.includes('nemotron-super');
+
+  // ── Coordinated, bounded failover ────────────────────────────────────────
+  // Single authority: on any upstream failure, move to the next UNTRIED key and a model
+  // that provider actually serves. Bounded by MAX_FAILOVERS and the tried-key set, so a
+  // failing provider can never loop forever (this was the "Failover storm" root cause).
+  const triedKeyIds = new Set([keyObj.id]);
+  const MAX_FAILOVERS = 5;
+  let failovers = 0;
+
+  // Safe per-provider defaults, mirroring llm-call's PROVIDER_CONFIG — used only when the
+  // router can't supply a provider-correct model for a scanned fallback key.
+  const DEFAULT_MODEL = {
+    groq: 'groq/llama-3.3-70b-versatile',
+    gemini: 'gemini-2.0-flash',
+    nvidia: 'meta/llama-3.1-70b-instruct',
+    ollama: 'ollama/llama3.1',
+    hf: 'meta-llama/Llama-3.3-70B-Instruct',
+    openrouter: 'meta-llama/llama-3.1-70b-instruct',
+  };
+
+  const computeSupportsReasoning = (m) => {
+    const s = (m || '').toLowerCase();
+    return s.includes('deepseek-r1') || s.includes('deepseek-reasoner') || s.includes('nemotron-super');
+  };
+
+  // Guarantee the model string belongs to the chosen provider (never a groq/* id on NVIDIA).
+  const reconcileModel = (r) => {
+    if (r.providerName === 'ollama') {
+      const best = (providerHealth.bestOllamaModel && providerHealth.bestOllamaModel('coder')) || 'llama3.1';
+      return 'ollama/' + String(r.model || best).replace(/^ollama\//, '');
+    }
+    return r.model || DEFAULT_MODEL[r.providerName];
+  };
+
+  // Next untried, non-errored route. Prefer the router's health-aware pick; else scan
+  // providers in resilience order.
+  const pickNextRoute = () => {
+    const r = providerRouter.selectProvider(mode, message, rawModel);
+    if (r && r.keyObj && !triedKeyIds.has(r.keyObj.id)) return r;
+    for (const p of ['groq', 'gemini', 'nvidia', 'ollama', 'hf', 'openrouter']) {
+      const k = keysManager.keys.find(x => x.provider === p && x.status !== 'error' && !triedKeyIds.has(x.id));
+      if (k) return { keyObj: k, providerName: p, task, model: DEFAULT_MODEL[p] || k.recommendedModel };
+    }
+    return null;
+  };
+
+  const sendMeta = () => {
+    res.write(`data: ${JSON.stringify({
+      type: 'meta',
+      keyId: keyObj.id,
+      keyName: keyObj.name,
+      capability: keyObj.capability || task.label,
+      provider: providerName,
+      maskedKey: keyObj.masked,
+      model: resolvedModel,
+      sessionId: convo.id,
+      projectId: convo.projectId,
+      chatId: convo.chatId,
+      supportsReasoning: computeSupportsReasoning(resolvedModel),
+      autoMode: isAutoMode,
+      taskType: task.label,
+    })}\n\n`);
+    if (res.flush) res.flush();
+  };
 
   // ── Rate Limit Check ─────────────────────────────────────────────────────
   if (!rateLimiter.canProceed(providerName, keyObj.id)) {
@@ -722,22 +777,7 @@ app.post('/api/chat/stream', async (req, res) => {
   }
 
   // ── Send Metadata Event ──────────────────────────────────────────────────
-  res.write(`data: ${JSON.stringify({
-    type: 'meta',
-    keyId: keyObj.id,
-    keyName: keyObj.name,
-    capability: keyObj.capability || task.label,
-    provider: providerName,
-    maskedKey: keyObj.masked,
-    model: resolvedModel,
-    sessionId: convo.id,
-    projectId: convo.projectId,
-    chatId: convo.chatId,
-    supportsReasoning,
-    autoMode: isAutoMode,
-    taskType: task.label,
-  })}\n\n`);
-  if (res.flush) res.flush();
+  sendMeta();
 
   // ── Stream LLM with Rate Limiting & Auto-Failover ────────────────────────
   let fullResponseText = '';
@@ -777,17 +817,33 @@ app.post('/api/chat/stream', async (req, res) => {
         rateLimiter.recordFailure(providerName, keyObj.id);
         providerRouter.recordFailure(providerName);
 
-        const fallbackRoute = providerRouter.selectProvider(mode, message, rawModel);
-        if (fallbackRoute && fallbackRoute.keyObj && fallbackRoute.keyObj.id !== keyObj?.id) {
-          logger.warn('Auto-failover', { from: keyObj?.id, to: fallbackRoute.keyObj.id, provider: fallbackRoute.providerName, error: err.message });
-          const fb = fallbackRoute;
-          res.write(`data: ${JSON.stringify({ type: 'info', message: `Failover: ${fallbackRoute.providerName} ${fallbackRoute.keyObj.id}` })}\n\n`);
+        // Already streamed part of an answer? Never restart — that duplicates/garbles the
+        // reply. End cleanly with whatever we have.
+        if (fullResponseText || reasoningStarted) {
+          logger.warn('Upstream error mid-stream; finishing with partial answer', { provider: providerName, error: (err.message || '').slice(0, 80) });
+          if (fullResponseText) convo.append('assistant', fullResponseText, { mode, partial: true });
+          res.write(`data: ${JSON.stringify({ type: 'done', stats: { partial: true }, provider: providerName })}\n\n`);
           if (res.flush) res.flush();
-          Object.assign(route, fallbackRoute);
+          return res.end();
+        }
+
+        const next = failovers < MAX_FAILOVERS ? pickNextRoute() : null;
+        if (next) {
+          failovers++;
+          triedKeyIds.add(next.keyObj.id);
+          keyObj = next.keyObj;
+          providerName = next.providerName;
+          task = next.task || task;
+          resolvedModel = reconcileModel(next);
+          logger.warn('Auto-failover', { to: keyObj.id, provider: providerName, model: resolvedModel, attempt: failovers, error: (err.message || '').slice(0, 80) });
+          res.write(`data: ${JSON.stringify({ type: 'info', message: `Failover → ${providerName} (${resolvedModel})` })}\n\n`);
+          if (res.flush) res.flush();
+          sendMeta();          // update the UI badge to the provider actually answering
           attemptStream();
         } else {
-          logger.error('Stream error (no fallback)', { error: err.message, sessionId: session?.id });
-          res.write(`data: ${JSON.stringify({ error: err.message })}\n\n`);
+          logger.error('All providers failed', { tried: [...triedKeyIds], failovers, error: err.message, sessionId: session?.id });
+          res.write(`data: ${JSON.stringify({ error: `All providers unavailable after ${failovers} failover attempt(s). Last error: ${err.message}` })}\n\n`);
+          if (res.flush) res.flush();
           res.end();
         }
       },
