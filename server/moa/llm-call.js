@@ -28,6 +28,7 @@ async function callLLM({
 }) {
   const keysManager = require('../../keys-manager');
   const rateLimiter = require('../rate-limiter');
+  const providerHealth = require('../provider-health');
 
   if (signal?.aborted) throw new Error('Aborted');
 
@@ -57,17 +58,22 @@ async function callLLM({
 
       for (let attempt = 0; attempt <= retries; attempt++) {
         if (signal?.aborted) throw new Error('Aborted');
+        const metrics = {};
+        const t0 = Date.now();
         try {
           if (!rateLimiter.canProceed(p, keyObj.id)) {
             await rateLimiter.waitAndRetry(p, keyObj.id, async () => true, 1);
           }
-          return await _doSingleCall(
+          const out = await _doSingleCall(
             p, keyObj, useModel, messages, temperature, maxTokens,
-            onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning
+            onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics
           );
+          try { providerHealth.record(p, true, metrics.ttft || (Date.now() - t0)); } catch (e) {}
+          return out;
         } catch (err) {
           const msg = (err && err.message) || String(err);
           if (msg === 'Aborted') throw err;
+          try { providerHealth.record(p, false, metrics.ttft || (Date.now() - t0)); } catch (e) {}
 
           errors.push(`${p}/${useModel}#${attempt}: ${msg.substring(0, 60)}`);
           try { rateLimiter.recordFailure(p, keyObj.id); } catch (e) {}
@@ -86,9 +92,11 @@ async function callLLM({
   throw new Error(`All failed: ${errors.join('; ')}`);
 }
 
-function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning) {
+function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics = {}) {
+  const startAt = Date.now();
   return new Promise((resolve, reject) => {
     let settled = false;
+    const markTtft = () => { if (metrics.ttft == null) metrics.ttft = Date.now() - startAt; };
     const done = (fn, arg) => {
       if (settled) return;
       settled = true;
@@ -120,8 +128,33 @@ function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens
 
       if (onChunk) {
         let buf = '', full = '';
+        // Split reasoning models' <think>…</think> chain-of-thought out of the
+        // visible answer and route it to onReasoning. `carry` holds a possible
+        // partial tag straddling two SSE chunks.
+        let inThink = false, carry = '';
+        const TAGS = ['<think>', '</think>'];
+        const maybePartialTag = (s) => TAGS.some(tag => { for (let i = 1; i < tag.length; i++) if (s.endsWith(tag.slice(0, i))) return true; return false; });
+        const routeContent = (text) => {
+          let s = carry + text; carry = '';
+          // Hold back a trailing partial tag so we don't split it.
+          if (maybePartialTag(s)) { const keep = Math.min(8, s.length); carry = s.slice(-keep); s = s.slice(0, -keep); }
+          while (s.length) {
+            if (!inThink) {
+              const i = s.indexOf('<think>');
+              if (i === -1) { full += s; onChunk(s); break; }
+              const before = s.slice(0, i); if (before) { full += before; onChunk(before); }
+              inThink = true; s = s.slice(i + 7);
+            } else {
+              const j = s.indexOf('</think>');
+              if (j === -1) { if (onReasoning) onReasoning(s); break; }
+              const think = s.slice(0, j); if (think && onReasoning) onReasoning(think);
+              inThink = false; s = s.slice(j + 8);
+            }
+          }
+        };
         res.on('data', chunk => {
           if (settled) return;
+          markTtft();
           buf += chunk.toString();
           const lines = buf.split('\n');
           buf = lines.pop();
@@ -133,11 +166,11 @@ function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens
             try {
               const parsed = JSON.parse(d);
               const delta = parsed.choices?.[0]?.delta || {};
-              // Chain-of-thought tokens (deepseek-r1 etc.) → real "think out loud".
+              // Some providers expose a dedicated reasoning field.
               const r = delta.reasoning_content || delta.reasoning || '';
               if (r && onReasoning) onReasoning(r);
               const c = delta.content || '';
-              if (c) { full += c; onChunk(c); }
+              if (c) routeContent(c);
             } catch (e) {}
           }
         });
@@ -148,7 +181,7 @@ function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens
         });
       } else {
         let body = '';
-        res.on('data', c => body += c);
+        res.on('data', c => { markTtft(); body += c; });
         res.on('end', () => {
           try {
             const parsed = JSON.parse(body);
