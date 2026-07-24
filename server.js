@@ -11,6 +11,7 @@ const sessionManager = require('./server/session-manager');
 const responseCache = require('./server/upstash-cache');
 const providerRouter = require('./server/provider-router');
 const rateLimiter = require('./server/rate-limiter');
+const providerHealth = require('./server/provider-health');
 const moa = require('./server/moa');
 
 const app = express();
@@ -77,20 +78,27 @@ Behave like a senior pair-programmer:
 };
 
 // ─── Auto Mode Model Mapper ────────────────────────────────────────────────
+// Verified-available NIM models only (nemotron-70b / deepseek-r1 return 404 on this pool).
 const AUTO_MODE_MODELS = {
-  plan: { model: 'meta/llama-3.1-70b-instruct', temperature: 0.2 },
-  build: { model: 'nvidia/llama-3.1-nemotron-70b-instruct', temperature: 0.1 },
-  reasoning: { model: 'deepseek-ai/deepseek-r1', temperature: 0.2 },
+  plan: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.2 },
+  build: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.1 },
+  reasoning: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.2 },
   chat: { model: 'meta/llama-3.1-8b-instruct', temperature: 0.3 },
-  swarm: { model: 'nvidia/llama-3.1-nemotron-70b-instruct', temperature: 0.15 },
-  simple: { model: 'nvidia/llama-3.1-nemotron-70b-instruct', temperature: 0.2 },
-  general: { model: 'meta/llama-3.3-70b-instruct', temperature: 0.3 },
+  swarm: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.15 },
+  simple: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.2 },
+  general: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.3 },
 };
 
 function resolveModel(mode, model, prompt) {
   if (model && model !== 'auto') return { model, temperature: mode === 'build' ? 0.1 : 0.2 };
 
   if (model === 'auto') {
+    // Auto-switch: if NIM is degraded and local Ollama is up, run locally.
+    if (providerHealth.preferredProvider() === 'ollama') {
+      const local = providerHealth.ollama;
+      const localModel = 'ollama/' + (require('./keys-manager').keys.find(k => k.provider === 'ollama')?.recommendedModel || 'qwen3.5:9b');
+      return { model: localModel, temperature: 0.2, switched: true };
+    }
     const task = providerRouter.classifyTask(mode, prompt);
     const autoKey = task.label;
     const autoConfig = AUTO_MODE_MODELS[autoKey] || AUTO_MODE_MODELS[mode] || AUTO_MODE_MODELS.plan;
@@ -160,7 +168,7 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     path,
     method: 'POST',
     headers,
-    timeout: 10000
+    timeout: isOllama ? 90000 : 30000
   };
 
   const req = requestModule.request(options, (res) => {
@@ -173,6 +181,7 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
         if (aborted) return;
         const latencyMs = Date.now() - startTime;
         keysManager.reportKeyResult(keyObj, false, res.statusCode, latencyMs);
+        try { providerHealth.record(keyObj.provider, false, latencyMs); } catch (e) {}
         triggerFallback(new Error(`API returned HTTP ${res.statusCode}: ${errBody}`));
       });
       return;
@@ -189,6 +198,7 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
         clearTimeout(fastCutoffTimer);
         ttftMs = Date.now() - startTime;
         tokenStats.lastTtftMs = ttftMs;
+        try { providerHealth.record(keyObj.provider, true, ttftMs); } catch (e) {}
       }
 
       buffer += chunk.toString();
@@ -279,15 +289,19 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     });
   });
 
+  // TTFT cutoff: fail over to another key if no first token in time. Kept generous
+  // enough that strong 49B/70B models under load aren't killed prematurely.
+  const TTFT_CUTOFF_MS = 9000;
   const fastCutoffTimer = setTimeout(() => {
     if (!ttftRecorded && !aborted) {
       logger.warn('TTFT cutoff', { keyId: keyObj.id, provider: keyObj.provider });
       aborted = true;
       try { req.destroy(); } catch (e) {}
-      keysManager.reportKeyResult(keyObj, false, 408, 2500);
-      triggerFallback(new Error(`Key ${keyObj.id} delayed TTFT (>2.5s)`));
+      keysManager.reportKeyResult(keyObj, false, 408, TTFT_CUTOFF_MS);
+      try { providerHealth.record(keyObj.provider, false, TTFT_CUTOFF_MS); } catch (e) {}
+      triggerFallback(new Error(`Key ${keyObj.id} delayed TTFT (>${TTFT_CUTOFF_MS}ms)`));
     }
-  }, 2500);
+  }, TTFT_CUTOFF_MS);
 
   function triggerFallback(err) {
     if (retryCount >= 4) {
@@ -434,6 +448,11 @@ app.get('/api/cache/stats', (req, res) => {
 // 10. Provider Router Status
 app.get('/api/providers', (req, res) => {
   res.json({ success: true, providers: providerRouter.getRouteStats() });
+});
+
+// Provider health + auto-switch status (NIM latency/errors → local Ollama)
+app.get('/api/health/switch', (req, res) => {
+  res.json({ success: true, health: providerHealth.getStatus() });
 });
 
 // 11. Rate Limiter Stats
@@ -600,8 +619,11 @@ app.post('/api/chat/stream', async (req, res) => {
   }
 
   const { keyObj, providerName, task, model: routedModel } = route;
-  if (routedModel) resolvedModel = routedModel;
-  const supportsReasoning = resolvedModel.toLowerCase().includes('deepseek-r1') || resolvedModel.toLowerCase().includes('deepseek-reasoner');
+  // Keep the explicitly resolved model (verified-available). Only adopt the router's
+  // model if we somehow don't have one.
+  if (!resolvedModel || resolvedModel === 'auto') resolvedModel = routedModel;
+  const rl = resolvedModel.toLowerCase();
+  const supportsReasoning = rl.includes('deepseek-r1') || rl.includes('deepseek-reasoner') || rl.includes('nemotron-super');
 
   // ── Rate Limit Check ─────────────────────────────────────────────────────
   if (!rateLimiter.canProceed(providerName, keyObj.id)) {
@@ -879,4 +901,5 @@ app.listen(PORT, () => {
   console.log(`  Sessions enabled | Cache active | Thinking trace`);
   console.log(`==================================================\n`);
   logger.info('Server started', { port: PORT, cwd: __dirname });
+  providerHealth.startMonitor();   // begin NIM latency/error monitoring + auto-switch
 });
