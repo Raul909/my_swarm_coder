@@ -12,6 +12,7 @@ const responseCache = require('./server/upstash-cache');
 const providerRouter = require('./server/provider-router');
 const rateLimiter = require('./server/rate-limiter');
 const providerHealth = require('./server/provider-health');
+const codeExecutor = require('./server/code-executor');
 const moa = require('./server/moa');
 
 const app = express();
@@ -453,6 +454,19 @@ app.get('/api/providers', (req, res) => {
 // Provider health + auto-switch status (NIM latency/errors → local Ollama)
 app.get('/api/health/switch', (req, res) => {
   res.json({ success: true, health: providerHealth.getStatus() });
+});
+
+// Execute a code snippet and return stdout/stderr + rendered images (matplotlib etc.)
+app.post('/api/execute', async (req, res) => {
+  const { language, code } = req.body || {};
+  if (!code || !code.trim()) return res.status(400).json({ error: 'code is required' });
+  try {
+    const result = await codeExecutor.execute(language, code);
+    res.json({ success: true, result });
+  } catch (e) {
+    logger.error('execute failed', { error: e.message });
+    res.json({ success: false, error: e.message });
+  }
 });
 
 // 11. Rate Limiter Stats
