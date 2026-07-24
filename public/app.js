@@ -662,6 +662,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const vis = document.getElementById('moa-pipeline-vis');
     if (vis) vis.style.display = activeMode === 'moa' ? 'block' : 'none';
+    const fastRow = document.getElementById('fast-toggle-row');
+    if (fastRow) fastRow.style.display = activeMode === 'moa' ? 'block' : 'none';
 
     renderChatViewport();
   }
@@ -1207,12 +1209,15 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const selModel = modelSelect.value;
       const selProvider = selModel && selModel.startsWith('ollama/') ? 'ollama'
+        : (selModel && selModel.startsWith('groq/')) ? 'groq'
+        : (selModel && selModel.startsWith('gemini')) ? 'gemini'
         : (selModel && selModel.startsWith('openrouter/')) ? 'openrouter'
         : (selModel && selModel !== 'auto') ? 'nvidia' : undefined;
+      const fastMode = !!(document.getElementById('fast-mode-toggle') && document.getElementById('fast-mode-toggle').checked);
       const response = await fetch('/api/moa/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...convoHeaders() },
-        body: JSON.stringify({ message: text, history, model: selModel, provider: selProvider }),
+        body: JSON.stringify({ message: text, history, model: selModel, provider: selProvider, speed: fastMode ? 'fast' : 'quality' }),
       });
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1462,9 +1467,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const out = appendTermLine(``, `#d1fae5`);
     let finalText = '';
     try {
+      const fastMode = !!(document.getElementById('fast-mode-toggle') && document.getElementById('fast-mode-toggle').checked);
       const response = await fetch('/api/moa/stream', {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...convoHeaders() },
-        body: JSON.stringify({ message: promptText, history: [], model: modelSelect.value })
+        body: JSON.stringify({ message: promptText, history: [], model: modelSelect.value, speed: fastMode ? 'fast' : 'quality' })
       });
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
