@@ -20,14 +20,18 @@ const EXPERT_MODELS = {
   aggregator: { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 50000, reasoning: false },
 };
 
-// When the user forces a local Ollama model, the whole pipeline runs on it.
-// A sensible local fallback chain (best local models first) is applied.
-function localChain() {
+// Local Ollama fallback chain — built from the models actually installed
+// (best-for-role first), falling back to sensible defaults if the probe is cold.
+function localChain(role = 'coder') {
+  const providerHealth = require('../provider-health');
+  const names = providerHealth.ollama && providerHealth.ollama.names ? providerHealth.ollama.names : [];
+  if (names.length) {
+    const best = providerHealth.bestOllamaModel(role);
+    return [...new Set([best, ...names].filter(Boolean))];
+  }
   const ollamaKey = keysManager.keys.find(k => k.provider === 'ollama' && k.status !== 'error');
   const preferred = ollamaKey && ollamaKey.recommendedModel ? ollamaKey.recommendedModel : null;
-  const known = ['qwen3.5:9b', 'gemma4:12b', 'ornith:9b'];
-  const chain = [...new Set([preferred, ...known].filter(Boolean))];
-  return chain;
+  return [...new Set([preferred, 'qwen3.5:9b', 'gemma4:12b'].filter(Boolean))];
 }
 
 const AGENT_ROLE_MAP = {

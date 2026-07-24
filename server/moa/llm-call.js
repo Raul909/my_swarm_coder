@@ -2,7 +2,8 @@ const logger = require('../logger');
 
 const PROVIDER_CONFIG = {
   nvidia:    { hostname: 'integrate.api.nvidia.com',   port: 443,   path: '/v1/chat/completions',            timeout: 45000, model: 'meta/llama-3.1-70b-instruct' },
-  ollama:    { hostname: 'localhost',                   port: 11434, path: '/v1/chat/completions',            timeout: 90000, model: 'gemma4:12b' },
+  // 127.0.0.1 (not 'localhost') avoids Node's IPv6/IPv4 race that surfaces as AggregateError.
+  ollama:    { hostname: '127.0.0.1',                   port: 11434, path: '/v1/chat/completions',            timeout: 90000, model: 'gemma4:12b' },
   openrouter:{ hostname: 'openrouter.ai',               port: 443,   path: '/api/v1/chat/completions',        timeout: 30000, model: 'meta/llama-3.1-70b-instruct' },
 };
 
@@ -48,10 +49,21 @@ async function callLLM({
     const keyObj = keysManager.keys.find(k => k.provider === p && k.status !== 'error');
     if (!keyObj) { errors.push(`${p}: no key`); continue; }
 
-    // On the primary provider, walk [requested model, ...fallbacks]; elsewhere use the default.
-    const candidateModels = p === provider
-      ? [...new Set([model, ...fallbackModels].filter(Boolean))]
-      : [cfg.model];
+    // Build the model list to try for this provider.
+    let candidateModels;
+    if (p === 'ollama') {
+      // Resolve to models actually installed locally (best coder → best general → default).
+      const names = providerHealth.ollama.names || [];
+      const wanted = (p === provider && model) ? String(model).replace(/^ollama\//, '') : null;
+      const primary = (wanted && names.includes(wanted)) ? wanted
+        : (providerHealth.bestOllamaModel('coder') || cfg.model);
+      candidateModels = [...new Set([primary, providerHealth.bestOllamaModel('general'), cfg.model].filter(Boolean))];
+    } else if (p === provider) {
+      // On the primary provider, walk [requested model, ...fallbacks].
+      candidateModels = [...new Set([model, ...fallbackModels].filter(Boolean))];
+    } else {
+      candidateModels = [cfg.model];
+    }
 
     for (const useModel of candidateModels) {
       const httpMod = p === 'ollama' ? require('http') : require('https');

@@ -21,8 +21,28 @@ class ProviderHealth {
     this.PROBE_IDLE_MS = 20000;      // only actively probe if no real sample recently
 
     this.nim = { samples: [], status: 'healthy', lastSampleAt: 0, avgLatency: 0, failRate: 0 };
-    this.ollama = { reachable: false, models: 0, lastCheck: 0 };
+    this.ollama = { reachable: false, models: 0, names: [], lastCheck: 0 };
     this._timer = null;
+    // Preference order for picking the best local model by role. Prefer models that
+    // reliably return content via the OpenAI-compat endpoint (gemma/llama/codellama);
+    // some thinking models (e.g. qwen3.5) return empty content, so they rank last.
+    this.OLLAMA_PREF = {
+      coder:     [/qwen.*cod/i, /codellama/i, /gemma/i, /llama/i, /deepseek/i, /qwen/i],
+      reasoning: [/gemma/i, /llama/i, /deepseek/i, /r1/i, /qwq/i, /qwen/i],
+      general:   [/gemma/i, /llama/i, /qwen/i],
+    };
+  }
+
+  /** Best installed Ollama model for a role, from the live list. */
+  bestOllamaModel(role = 'general') {
+    const names = this.ollama.names || [];
+    if (names.length === 0) return null;
+    const prefs = this.OLLAMA_PREF[role] || this.OLLAMA_PREF.general;
+    for (const rx of prefs) {
+      const hit = names.find(n => rx.test(n));
+      if (hit) return hit;
+    }
+    return names[0];
   }
 
   /** Record the outcome of a real provider call (from llm-call / streamLLM). */
@@ -89,17 +109,18 @@ class ProviderHealth {
 
   _probeOllama() {
     return new Promise((resolve) => {
-      const req = http.request({ hostname: 'localhost', port: 11434, path: '/api/tags', method: 'GET', timeout: 3000 }, (res) => {
+      // Use 127.0.0.1 (not 'localhost') to avoid Node's IPv6/IPv4 race → AggregateError.
+      const req = http.request({ hostname: '127.0.0.1', port: 11434, path: '/api/tags', method: 'GET', timeout: 3000 }, (res) => {
         let b = '';
         res.on('data', c => b += c);
         res.on('end', () => {
-          try { const j = JSON.parse(b); this.ollama = { reachable: true, models: (j.models || []).length, lastCheck: Date.now() }; }
-          catch (e) { this.ollama = { reachable: false, models: 0, lastCheck: Date.now() }; }
+          try { const j = JSON.parse(b); const names = (j.models || []).map(m => m.name); this.ollama = { reachable: true, models: names.length, names, lastCheck: Date.now() }; }
+          catch (e) { this.ollama = { reachable: false, models: 0, names: [], lastCheck: Date.now() }; }
           resolve();
         });
       });
-      req.on('error', () => { this.ollama = { reachable: false, models: 0, lastCheck: Date.now() }; resolve(); });
-      req.on('timeout', () => { req.destroy(); this.ollama = { reachable: false, models: 0, lastCheck: Date.now() }; resolve(); });
+      req.on('error', () => { this.ollama = { reachable: false, models: 0, names: [], lastCheck: Date.now() }; resolve(); });
+      req.on('timeout', () => { req.destroy(); this.ollama = { reachable: false, models: 0, names: [], lastCheck: Date.now() }; resolve(); });
       req.end();
     });
   }
