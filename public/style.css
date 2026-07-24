@@ -1122,3 +1122,164 @@ body {
   font-family: var(--font-mono);
   font-weight: 600;
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   v3 — reasoning track · agent badge · code preview · 2-mode selector · CLI
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* Mode selector: 2 modes + shift-tab hint */
+.mode-hint-kbd {
+  float: right;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--text-dim);
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.mode-selector-2 .mode-btn { min-height: 52px; }
+.moa-mode-btn { border-color: rgba(139,92,246,0.3) !important; }
+.moa-mode-btn i { color: #8b5cf6; }
+.moa-mode-btn.active { background: rgba(139,92,246,0.12) !important; border-color: rgba(139,92,246,0.5) !important; }
+
+/* Agent model badge in the MoA panel header */
+.moa-agent-badge {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--agent-color, #8b5cf6);
+  background: color-mix(in srgb, var(--agent-color, #8b5cf6) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agent-color, #8b5cf6) 30%, transparent);
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+/* Chain-of-thought reasoning track (deepseek-r1) inside an agent panel */
+.moa-agent-reason {
+  margin: 2px 12px 8px;
+  padding: 7px 10px;
+  border-left: 2px solid rgba(148, 163, 184, 0.35);
+  background: rgba(148, 163, 184, 0.06);
+  border-radius: 0 6px 6px 0;
+  max-height: 150px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: #93a3b8;
+  font-style: italic;
+}
+.moa-reason-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-style: normal;
+  font-weight: 600;
+  font-size: 0.64rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #94a3b8;
+  margin-right: 6px;
+  opacity: 0.85;
+}
+.moa-reason-tag i { animation: thinkingPulse 1.3s ease-in-out infinite; }
+.moa-reason-text { white-space: pre-wrap; word-break: break-word; }
+
+/* Code block toolbar (copy + preview) */
+.chat-msg pre, .moa-final pre { position: relative; padding-top: 34px !important; }
+.code-toolbar {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  background: rgba(0, 0, 0, 0.35);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px 8px 0 0;
+}
+.code-lang {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.code-actions { display: flex; gap: 6px; }
+.code-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: var(--transition);
+}
+.code-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.code-preview-btn {
+  color: var(--nvidia-green);
+  border-color: rgba(118, 185, 0, 0.35);
+  background: rgba(118, 185, 0, 0.1);
+}
+.code-preview-btn:hover { background: rgba(118, 185, 0, 0.2); }
+
+/* ── Live Code Preview drawer (Claude-artifacts style) ─────────────────────── */
+.preview-panel {
+  position: fixed;
+  top: 0; right: 0;
+  width: min(48vw, 720px);
+  height: 100vh;
+  background: #0b1120;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.45);
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  animation: previewSlide 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes previewSlide { from { transform: translateX(30px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+.preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: #0f172a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.preview-title { font-size: 0.85rem; font-weight: 600; color: #e2e8f0; display: flex; align-items: center; gap: 8px; }
+.preview-title i { color: var(--nvidia-green); }
+.preview-actions { display: flex; align-items: center; gap: 6px; }
+.preview-tab-btn {
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.1);
+  color: #cbd5e1;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.preview-tab-btn.active { background: rgba(118,185,0,0.15); border-color: rgba(118,185,0,0.4); color: var(--nvidia-green); }
+.preview-close {
+  background: transparent; border: none; color: #94a3b8; font-size: 1rem;
+  cursor: pointer; padding: 4px 8px; border-radius: 6px;
+}
+.preview-close:hover { background: rgba(255,255,255,0.08); color: #fff; }
+.preview-body { flex: 1; overflow: hidden; position: relative; }
+.preview-frame { width: 100%; height: 100%; border: none; background: #fff; }
+.preview-code { width: 100%; height: 100%; margin: 0; overflow: auto; background: #0d1117; padding: 14px; }
+.preview-code code { font-family: var(--font-mono); font-size: 0.78rem; }
+@media (max-width: 900px) { .preview-panel { width: 100vw; } }
+
+/* Terminal green identity — prompt + input glow */
+.term-input { caret-color: var(--nvidia-green); }
+.term-prompt { text-shadow: 0 0 8px rgba(118, 185, 0, 0.4); }
+.terminal-body::-webkit-scrollbar-thumb { background: rgba(118,185,0,0.25); }

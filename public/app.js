@@ -210,21 +210,30 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // 2. Fetch Installed Ollama Local Models dynamically
-  async function loadOllamaModels() {
+  // 2. Fetch ALL installed Ollama models dynamically (with retry — Ollama may
+  //    start after the page loads). Shows every model when up, an honest
+  //    "offline" note otherwise (instead of misleading hardcoded placeholders).
+  async function loadOllamaModels(attempt = 0) {
+    const group = Array.from(modelSelect.querySelectorAll('optgroup')).find(g => g.label.includes('Ollama'));
+    if (!group) return;
     try {
       const res = await fetch('/api/ollama/models');
       const data = await res.json();
       if (data.success && data.models && data.models.length > 0) {
-        let ollamaOptGroup = Array.from(modelSelect.querySelectorAll('optgroup')).find(g => g.label.includes('Ollama'));
-        if (ollamaOptGroup) {
-          ollamaOptGroup.innerHTML = data.models.map(m => 
-            `<option value="${m.value}">Ollama: ${m.name} (${(m.size / (1024*1024*1024)).toFixed(1)}GB Local)</option>`
-          ).join('');
-        }
+        group.label = `Ollama Local (${data.models.length} installed)`;
+        group.innerHTML = data.models.map(m =>
+          `<option value="${m.value}">Ollama: ${m.name}${m.size ? ` (${(m.size / (1024*1024*1024)).toFixed(1)}GB)` : ''}</option>`
+        ).join('');
+        return;
       }
+      // Offline / no models — be honest, and keep retrying a few times.
+      group.label = 'Ollama Local (offline)';
+      group.innerHTML = `<option value="" disabled>Ollama offline — run "ollama serve"</option>`;
+      if (attempt < 4) setTimeout(() => loadOllamaModels(attempt + 1), 4000);
     } catch (e) {
-      console.warn("Could not load dynamic Ollama models:", e);
+      group.label = 'Ollama Local (unreachable)';
+      group.innerHTML = `<option value="" disabled>Ollama unreachable</option>`;
+      if (attempt < 4) setTimeout(() => loadOllamaModels(attempt + 1), 4000);
     }
   }
 
@@ -291,6 +300,24 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // 3b2. Provider Status Polling
+  // Reflect the NIM→Ollama auto-switch state in the UI.
+  async function updateSwitchStatus() {
+    const el = document.getElementById('active-provider');
+    if (!el) return;
+    try {
+      const res = await fetch('/api/health/switch');
+      const data = await res.json();
+      if (!data.success) return;
+      const h = data.health;
+      if (h.switched) {
+        el.innerHTML = `<span style="color:var(--ollama-teal, #14b8a6);">⚡ Local</span> <span style="color:var(--text-dim);font-size:0.85em;">(NIM ${h.nim.status})</span>`;
+      } else {
+        const c = h.nim.status === 'healthy' ? 'var(--nvidia-green)' : h.nim.status === 'slow' ? 'var(--yellow-accent)' : 'var(--danger-accent)';
+        el.innerHTML = `<span style="color:${c};">NIM</span>${h.nim.avgLatencyMs ? ` <span style="color:var(--text-dim);font-size:0.85em;">${h.nim.avgLatencyMs}ms</span>` : ''}`;
+      }
+    } catch (e) {}
+  }
+
   async function updateProviderStatus() {
     const list = document.getElementById('provider-status-list');
     if (!list) return;
@@ -679,12 +706,13 @@ document.addEventListener('DOMContentLoaded', () => {
                   const taskBadge = data.taskType ? `<span style="color:#38bdf8;font-size:0.85em;">[${data.taskType}]</span> ` : '';
                   currentKeyName.textContent = `${modeBadge}${taskBadge}${data.keyId} (${data.keyName || data.keyId})`;
                 }
-                if (data.supportsReasoning && !isCachedResponse) {
-                  thinkingUI = createThinkingPanel(assistantBubble);
-                  assistantBubble.querySelector('.msg-content').style.display = 'none';
-                }
+                // NOTE: do NOT hide the answer here. A model that *can* reason may
+                // not actually emit reasoning (e.g. nemotron-super without "detailed
+                // thinking on"), which would leave the answer invisible. We hide the
+                // content only once reasoning actually starts (below).
               } else if (data.type === 'reasoning_start') {
                 if (!thinkingUI) thinkingUI = createThinkingPanel(assistantBubble);
+                assistantBubble.querySelector('.msg-content').style.display = 'none';
                 thinkingUI.panel.classList.remove('collapsed');
                 thinkingUI.label.textContent = 'Reasoning...';
                 reasoningActive = true;
@@ -1019,6 +1047,9 @@ document.addEventListener('DOMContentLoaded', () => {
               if (!finalText) finalText = data.finalResult || '';
               markMoaStepDone('aggregator');
               clearInterval(elapsedTimer);
+              // Dim the working panels so the final answer is the focus (covers the
+              // single-task fast path where the aggregator is skipped / not streamed).
+              liveHost.classList.add('done');
               finalHost.classList.remove('moa-streaming');
               finalHost.innerHTML = safeRenderMarkdown(finalText);
               finalHost.querySelectorAll('pre code').forEach(el => {
@@ -1199,14 +1230,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (mainCmd === 'help') {
-      appendTermLine(`<span style="color:#38bdf8; font-weight:600;">OpenCode Agent CLI Communicator — Command Reference:</span>`);
-      appendTermLine(`  <span style="color:#10b981;">swarm status</span>           Show token stats, speed, TTFT, and credit savings`);
-      appendTermLine(`  <span style="color:#10b981;">swarm sync</span>             Ping test & benchmark all 9 API keys across providers`);
-      appendTermLine(`  <span style="color:#10b981;">swarm models</span>           List available NVIDIA NIM, OpenRouter & Ollama models`);
-      appendTermLine(`  <span style="color:#10b981;">swarm memory</span>           Inspect active session memory context & cached plan`);
-      appendTermLine(`  <span style="color:#10b981;">swarm plan &lt;query&gt;</span>     Run Tier 2 Architect Plan Mode directly in terminal`);
-      appendTermLine(`  <span style="color:#10b981;">swarm build &lt;query&gt;</span>    Run Tier 1 Fast Coder Build Mode directly in terminal`);
-      appendTermLine(`  <span style="color:#10b981;">clear</span>                  Clear terminal screen\n`);
+      appendTermLine(`<span style="color:${T.head}; font-weight:600;">Swarm CLI — commands (the 'swarm' prefix is optional):</span>`);
+      appendTermLine(`  <span style="color:${T.cmd};">run &lt;query&gt;</span>     Fast agentic answer (Simple mode)`);
+      appendTermLine(`  <span style="color:${T.cmd};">moa &lt;query&gt;</span>     Full multi-agent MoA pipeline`);
+      appendTermLine(`  <span style="color:${T.cmd};">plan &lt;query&gt;</span>    Architect / plan mode`);
+      appendTermLine(`  <span style="color:${T.cmd};">build &lt;query&gt;</span>   Fast coder / build mode`);
+      appendTermLine(`  <span style="color:${T.cmd};">models</span>          List NIM · OpenRouter · Ollama models`);
+      appendTermLine(`  <span style="color:${T.cmd};">status</span>          Tokens · speed · TTFT · credits saved`);
+      appendTermLine(`  <span style="color:${T.cmd};">sync</span>            Health-check all API keys`);
+      appendTermLine(`  <span style="color:${T.cmd};">memory</span>          Inspect session memory &amp; cached plan`);
+      appendTermLine(`  <span style="color:${T.cmd};">clear</span>           Clear the screen`);
+      appendTermLine(`  <span style="color:${T.dim};">tip:</span> just type any prompt to run it · <span style="color:${T.cmd};">Shift+Tab</span> toggles plan/build\n`);
       return;
     }
 
@@ -1248,7 +1282,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const res = await fetch('/api/ollama/models');
         const data = await res.json();
         appendTermLine(`<span style="color:${T.head}; font-weight:600;">LLM Providers &amp; Models:</span>`);
-        appendTermLine(`  <span style="color:${T.cmd};">[NIM]</span>       nemotron-70b · llama-3.3-70b · llama-3.1-70b/8b · deepseek-r1`);
+        appendTermLine(`  <span style="color:${T.cmd};">[NIM]</span>       nemotron-super-49b · llama-3.1-70b · llama-3.1-8b`);
         appendTermLine(`  <span style="color:${T.cmd};">[OpenRouter]</span> openrouter/auto · deepseek-coder · claude-3.5-sonnet`);
         if (data.success && data.models && data.models.length) {
           appendTermLine(`  <span style="color:${T.cmd};">[Ollama]</span>    ${data.models.map(m => m.name).join(' · ')}`);
@@ -1294,61 +1328,19 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // (legacy streaming block retained below is unreachable; kept minimal)
-    if (false) {
-      {
-        const promptText = arg;
-        const mode = subCmd;
-        try {
-          const response = await fetch('/api/chat/stream', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: promptText, mode, model: modelSelect.value })
-          });
-          const reader = response.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-          let streamText = '';
-          const outputLine = appendTermLine(``, `#e2e8f0`);
-
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop();
-
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (trimmed.startsWith('data: ')) {
-                try {
-                  const data = JSON.parse(trimmed.substring(6));
-                  if (data.type === 'meta') {
-                    appendTermLine(`✔ Key Assigned: ${data.keyId} (${data.keyName})`, `#10b981`);
-                  } else if (data.type === 'chunk') {
-                    streamText += data.content;
-                    outputLine.innerHTML = safeRenderMarkdown(streamText);
-                    terminalBody.scrollTop = terminalBody.scrollHeight;
-                  } else if (data.type === 'done') {
-                    appendTermLine(`✔ Complete! TTFT: ${data.stats.ttftMs}ms | Speed: ${data.stats.tps} TPS`, `#10b981`);
-                  }
-                } catch (e) {}
-              }
-            }
-          }
-        } catch (err) {
-          appendTermLine(`Stream Error: ${err.message}`, `#ef4444`);
-        }
-        return;
-      }
-    }
-
-    appendTermLine(`Command not recognized: '${input}'. Type 'help' for supported commands.`, `#f59e0b`);
+    appendTermLine(`Unknown command: '${input.replace(/</g,'&lt;')}'. Type 'help'.`, T.warn);
   }
 
   if (termInput) {
     termInput.addEventListener('keydown', (e) => {
+      // Shift+Tab toggles plan/build in the terminal (like Claude Code).
+      if (e.shiftKey && e.key === 'Tab') {
+        e.preventDefault();
+        termMode = termMode === 'build' ? 'plan' : 'build';
+        updateTermPrompt();
+        appendTermLine(`<span style="color:${T.dim};">mode → </span><span style="color:${T.cmd};">${termMode}</span>`);
+        return;
+      }
       if (e.key === 'Enter') {
         e.preventDefault();
         const val = termInput.value;
@@ -1389,4 +1381,6 @@ document.addEventListener('DOMContentLoaded', () => {
   setInterval(updateMemoryAndTokenStats, 4000);
   setInterval(updateCacheAndSessionStats, 10000);
   setInterval(updateProviderStatus, 15000);
+  updateSwitchStatus();
+  setInterval(updateSwitchStatus, 8000);
 });
