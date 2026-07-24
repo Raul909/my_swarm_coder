@@ -1,0 +1,185 @@
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const logger = require('./logger');
+
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_HISTORY = 100;
+const SESSIONS_DIR = path.join(__dirname, '..', '.swarm', 'sessions');
+
+class SessionManager {
+  constructor() {
+    this.sessions = new Map();
+    this._ensureDir();
+    this._loadFromDisk();
+    this._startCleanup();
+  }
+
+  _ensureDir() {
+    if (!fs.existsSync(SESSIONS_DIR)) {
+      fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+    }
+  }
+
+  _sessionPath(id) {
+    return path.join(SESSIONS_DIR, `${id}.json`);
+  }
+
+  getOrCreate(id, mode, model) {
+    if (id && this.sessions.has(id)) {
+      const session = this.sessions.get(id);
+      if (Date.now() - session.updatedAt > SESSION_TTL_MS) {
+        this.delete(id);
+        return this._create(mode, model);
+      }
+      session.updatedAt = Date.now();
+      return session;
+    }
+    return this._create(mode, model);
+  }
+
+  _create(mode, model) {
+    const id = crypto.randomUUID();
+    const session = {
+      id,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      mode: mode || 'plan',
+      model: model || 'meta/llama-3.1-70b-instruct',
+      history: [],
+      thinkingTokenCounts: [],
+      lastCachedPlan: null,
+    };
+    this.sessions.set(id, session);
+    this._saveToDisk(id, session);
+    logger.info('Session created', { sessionId: id, mode: session.mode, model: session.model });
+    return session;
+  }
+
+  get(id) {
+    if (!id) return null;
+    const session = this.sessions.get(id);
+    if (!session) return null;
+    if (Date.now() - session.updatedAt > SESSION_TTL_MS) {
+      this.delete(id);
+      return null;
+    }
+    return session;
+  }
+
+  appendMessage(id, role, content, meta = {}) {
+    const session = this.get(id);
+    if (!session) return null;
+    const entry = { role, content, ...meta, timestamp: Date.now() };
+    session.history.push(entry);
+    if (session.history.length > MAX_HISTORY) {
+      session.history = session.history.slice(-MAX_HISTORY);
+    }
+    session.updatedAt = Date.now();
+    this._saveToDisk(id, session);
+    return entry;
+  }
+
+  setCachedPlan(id, planText) {
+    const session = this.get(id);
+    if (!session) return;
+    session.lastCachedPlan = { timestamp: new Date().toISOString(), planText };
+    session.updatedAt = Date.now();
+    this._saveToDisk(id, session);
+  }
+
+  getModeHistory(id, mode) {
+    const session = this.get(id);
+    if (!session) return [];
+    return session.history.filter(h => h.mode === mode || !h.mode);
+  }
+
+  delete(id) {
+    this.sessions.delete(id);
+    try { fs.unlinkSync(this._sessionPath(id)); } catch (e) {}
+    logger.info('Session deleted', { sessionId: id });
+  }
+
+  clear(id) {
+    const session = this.get(id);
+    if (session) {
+      session.history = [];
+      session.lastCachedPlan = null;
+      session.updatedAt = Date.now();
+      this._saveToDisk(id, session);
+    }
+  }
+
+  _saveToDisk(id, session) {
+    try {
+      const data = {
+        id: session.id,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+        mode: session.mode,
+        model: session.model,
+        history: session.history.slice(-MAX_HISTORY),
+        lastCachedPlan: session.lastCachedPlan,
+        thinkingTokenCounts: session.thinkingTokenCounts || [],
+      };
+      fs.writeFileSync(this._sessionPath(id), JSON.stringify(data), 'utf8');
+    } catch (e) {
+      logger.error('Failed to save session', { sessionId: id, error: e.message });
+    }
+  }
+
+  _loadFromDisk() {
+    try {
+      if (!fs.existsSync(SESSIONS_DIR)) return;
+      const files = fs.readdirSync(SESSIONS_DIR);
+      let loaded = 0;
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue;
+        try {
+          const data = JSON.parse(fs.readFileSync(path.join(SESSIONS_DIR, file), 'utf8'));
+          if (Date.now() - data.updatedAt > SESSION_TTL_MS) {
+            fs.unlinkSync(path.join(SESSIONS_DIR, file));
+            continue;
+          }
+          this.sessions.set(data.id, data);
+          loaded++;
+        } catch (e) {}
+      }
+      if (loaded > 0) logger.info(`Loaded ${loaded} sessions from disk`);
+    } catch (e) {
+      logger.error('Failed to load sessions', { error: e.message });
+    }
+  }
+
+  _startCleanup() {
+    setInterval(() => {
+      const now = Date.now();
+      for (const [id, session] of this.sessions) {
+        if (now - session.updatedAt > SESSION_TTL_MS) {
+          this.delete(id);
+        }
+      }
+    }, 300000);
+  }
+
+  getStats() {
+    let totalMessages = 0;
+    let totalThinkingTokens = 0;
+    this.sessions.forEach(s => {
+      totalMessages += s.history.length;
+      if (s.thinkingTokenCounts) {
+        totalThinkingTokens += s.thinkingTokenCounts.reduce((a, b) => a + b, 0);
+      }
+    });
+    return {
+      activeSessions: this.sessions.size,
+      totalMessages,
+      totalThinkingTokens,
+      oldestSession: this.sessions.size > 0
+        ? Math.min(...Array.from(this.sessions.values()).map(s => s.createdAt))
+        : null,
+    };
+  }
+}
+
+module.exports = new SessionManager();

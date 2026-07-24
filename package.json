@@ -1,0 +1,18 @@
+{
+  "name": "opencode-nim-openrouter-swarm",
+  "version": "1.0.0",
+  "description": "High-performance Orchestrator & Coder with NIM & OpenRouter key pool, memory pipeline, and low-latency SSE streaming UI",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "health-check": "node -e 'require(\"./keys-manager.js\").syncAndCheckKeys().then(console.log)'"
+  },
+  "dependencies": {
+    "@xenova/transformers": "^2.17.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "playwright": "^1.61.1"
+  }
+}

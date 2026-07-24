@@ -1,0 +1,9 @@
+# NIM Key Pool — NEVER commit API keys
+.nim_keys
+
+# OS garbage
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // ──────────────────────────────────────────────────────────────────────────
+  // NIM Swarm — Provider Configuration
+  // ──────────────────────────────────────────────────────────────────────────
+  // The NVIDIA provider connects to build.nvidia.com's OpenAI-compatible API.
+  // Keys are supplied via the orchestrator (which exports NVIDIA_API_KEY).
+  // Run `swarm-orchestrator.sh spawn` to launch opencode with a round-robin key.
+  "provider": {
+    "nvidia": {
+      "options": {
+        "baseURL": "https://integrate.api.nvidia.com/v1"
+      }
+    }
+  },
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // Default Model
+  // ──────────────────────────────────────────────────────────────────────────
+  // Run `/models` inside opencode after connecting your key to see the
+  // exact model IDs available from your NIM account. Then update below.
+  // Example: nvidia/nvidia/llama-3.1-nemotron-70b-instruct
+  "model": "nvidia/nvidia/llama-3.1-nemotron-70b-instruct",
+
+  // Fallback for lightweight tasks (title gen, compaction, etc.)
+  "small_model": "nvidia/nvidia/llama-3.1-nemotron-70b-instruct",
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // Agent Definitions
+  // ──────────────────────────────────────────────────────────────────────────
+  // nim-coordinator:   Primary agent — orchestrates work across interns.
+  // nim-intern-cli:    Subagent — runs in terminal/CLI context.
+  // nim-intern-gui:    Subagent — runs in desktop GUI context.
+  "agent": {
+    "nim-coordinator": {
+      "mode": "primary",
+      "model": "nvidia/nvidia/llama-3.1-nemotron-70b-instruct",
+      "temperature": 0.2,
+      "color": "#76b900",
+      "prompt": "{file:.opencode/agents/nim-coordinator.md}",
+      "permission": {
+        "read": "allow",
+        "edit": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": "allow",
+        "task": {
+          "*": "deny",
+          "nim-intern-cli": "allow",
+          "nim-intern-gui": "allow"
+        },
+        "todowrite": "allow",
+        "webfetch": "allow",
+        "websearch": "allow",
+        "skill": "allow"
+      }
+    },
+    "nim-intern-cli": {
+      "mode": "subagent",
+      "model": "nvidia/nvidia/llama-3.1-nemotron-70b-instruct",
+      "temperature": 0.1,
+      "color": "#76b900",
+      "prompt": "{file:.opencode/agents/nim-intern-cli.md}",
+      "permission": {
+        "read": "allow",
+        "edit": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": "allow",
+        "todowrite": "allow",
+        "webfetch": "allow",
+        "websearch": "allow",
+        "skill": "allow"
+      }
+    },
+    "nim-intern-gui": {
+      "mode": "subagent",
+      "model": "nvidia/nvidia/llama-3.1-nemotron-70b-instruct",
+      "temperature": 0.15,
+      "color": "#76b900",
+      "prompt": "{file:.opencode/agents/nim-intern-gui.md}",
+      "permission": {
+        "read": "allow",
+        "edit": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": "allow",
+        "todowrite": "allow",
+        "webfetch": "allow",
+        "websearch": "allow",
+        "skill": "allow"
+      }
+    }
+  },
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // MCP Servers (optional — add NIM-specific tools here)
+  // ──────────────────────────────────────────────────────────────────────────
+  "mcp": {}
+}

@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Swarm AI — Orchestrator & Coder (NIM · OpenRouter · Ollama)</title>
+  <!-- Google Fonts: Outfit, Inter & Fira Code -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <!-- Highlight.js for Syntax Highlighting -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+  <!-- Marked for Markdown Parsing -->
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Minimalist Topbar HUD -->
+    <header class="topbar-hud">
+      <div class="brand">
+        <div class="logo-icon"><i class="fa-solid fa-bolt"></i></div>
+        <div class="brand-text">
+          <span class="title">Swarm AI Engine</span>
+          <span class="subtitle">NVIDIA NIM · OpenRouter · Ollama</span>
+        </div>
+      </div>
+
+      <!-- Real-Time Token & Latency Speedometer HUD -->
+      <div class="token-hud">
+        <div class="hud-item" title="Tokens Per Second during generation">
+          <i class="fa-solid fa-gauge-high icon-green"></i>
+          <div class="hud-data">
+            <span class="hud-val" id="hud-tps">0</span>
+            <span class="hud-lbl">TPS Speed</span>
+          </div>
+        </div>
+
+        <div class="hud-item" title="Time To First Token">
+          <i class="fa-solid fa-stopwatch icon-yellow"></i>
+          <div class="hud-data">
+            <span class="hud-val" id="hud-ttft">0ms</span>
+            <span class="hud-lbl">TTFT Latency</span>
+          </div>
+        </div>
+
+        <div class="hud-item" title="Total Tokens Processed">
+          <i class="fa-solid fa-coins icon-indigo"></i>
+          <div class="hud-data">
+            <span class="hud-val" id="hud-total-tokens">0</span>
+            <span class="hud-lbl">Total Tokens</span>
+          </div>
+        </div>
+
+        <div class="hud-item" title="Estimated Savings from NIM & Ollama Free Tiers">
+          <i class="fa-solid fa-piggy-bank icon-emerald"></i>
+          <div class="hud-data">
+            <span class="hud-val" id="hud-savings">$0.00</span>
+            <span class="hud-lbl">Free Credits Saved</span>
+          </div>
+        </div>
+
+        <button class="btn-sync" id="btn-sync-keys" title="Verify & Sync All API Keys across NIM, OpenRouter & Ollama">
+          <i class="fa-solid fa-arrows-rotate"></i>
+          <span>Sync Keys</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="main-layout">
+      <!-- Sidebar Control Panel -->
+      <aside class="sidebar">
+        <!-- Agent Mode Selector -->
+        <div class="sidebar-section">
+          <div class="section-title"><i class="fa-solid fa-cubes"></i> Execution Mode <span class="mode-hint-kbd">⇧⇥ to switch</span></div>
+          <div class="mode-selector mode-selector-2">
+            <button class="mode-btn active" data-mode="simple">
+              <i class="fa-solid fa-bolt"></i>
+              <div class="mode-info">
+                <span class="mode-name">Simple Execute</span>
+                <span class="mode-desc">Fast agentic coder · streams &amp; thinks out loud</span>
+              </div>
+            </button>
+
+            <button class="mode-btn moa-mode-btn" data-mode="moa">
+              <i class="fa-solid fa-diagram-project"></i>
+              <div class="mode-info">
+                <span class="mode-name">MoA Pipeline</span>
+                <span class="mode-desc">Multi-agent · planner → experts → critic → synth</span>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Model Selector -->
+        <div class="sidebar-section">
+          <div class="section-title"><i class="fa-solid fa-microchip"></i> AI Provider & Model</div>
+          <select id="model-select" class="custom-select">
+            <optgroup label="🔄 Auto Mode (Recommended)">
+              <option value="auto" selected>Auto: Smart Model Selection</option>
+            </optgroup>
+            <optgroup label="NVIDIA NIM (Free Credits Pool)">
+              <option value="meta/llama-3.1-70b-instruct">NIM: Llama 3.1 70B Instruct</option>
+              <option value="meta/llama-3.3-70b-instruct">NIM: Llama 3.3 70B Instruct</option>
+              <option value="nvidia/llama-3.1-nemotron-70b-instruct">NIM: Llama 3.1 Nemotron 70B</option>
+              <option value="deepseek-ai/deepseek-r1">NIM: DeepSeek R1 Reasoning</option>
+            </optgroup>
+            <optgroup label="Ollama (Local Offline Engine)">
+              <option value="ollama/llama3.1">Ollama: Llama 3.1 (Local)</option>
+              <option value="ollama/qwen2.5-coder">Ollama: Qwen 2.5 Coder (Local)</option>
+              <option value="ollama/deepseek-r1">Ollama: DeepSeek R1 (Local)</option>
+            </optgroup>
+            <optgroup label="OpenRouter (Multi-Model Pool)">
+              <option value="openrouter/auto">OpenRouter: Auto Router</option>
+              <option value="deepseek/deepseek-coder">OpenRouter: DeepSeek Coder V2</option>
+              <option value="anthropic/claude-3.5-sonnet">OpenRouter: Claude 3.5 Sonnet</option>
+            </optgroup>
+          </select>
+        </div>
+
+        <!-- Key & Provider Pool Inspector -->
+        <div class="sidebar-section">
+          <div class="section-title">
+            <span><i class="fa-solid fa-key"></i> Key & Provider Pool</span>
+            <span class="badge" id="key-count-badge">9 Instances</span>
+          </div>
+          <div class="key-pool-list" id="key-pool-list">
+            <!-- Populated via JavaScript -->
+            <div class="key-item-skeleton">Loading keys...</div>
+          </div>
+        </div>
+
+        <!-- Memory Pipeline Stats & Session Reset -->
+        <div class="sidebar-section">
+          <div class="section-title" style="display:flex; justify-content:space-between; align-items:center;">
+            <span><i class="fa-solid fa-brain"></i> Memory Pipeline</span>
+            <button class="btn-clear-session" id="btn-clear-session" title="Clear chat session and cached plan memory" style="background:rgba(239,68,68,0.15); border:1px solid rgba(239,68,68,0.3); color:#fca5a5; padding:3px 8px; border-radius:4px; font-size:0.7em; cursor:pointer; display:flex; align-items:center; gap:4px;">
+              <i class="fa-solid fa-trash-can"></i> Reset
+            </button>
+          </div>
+          <div class="memory-card">
+            <div class="mem-stat"><span class="lbl">Plan Cache:</span> <span class="val" id="mem-plan-status" style="color:var(--text-dim);">No Plan Cached</span></div>
+            <div class="mem-stat"><span class="lbl">Conventions:</span> <span class="val" id="mem-rules">4 Active Rules</span></div>
+            <div class="mem-stat"><span class="lbl">Tasks Logged:</span> <span class="val" id="mem-tasks">0</span></div>
+          </div>
+        </div>
+
+        <!-- Session & Cache Stats -->
+        <div class="sidebar-section">
+          <div class="section-title"><i class="fa-solid fa-database"></i> Session & Cache</div>
+          <div class="memory-card">
+            <div class="mem-stat"><span class="lbl">Session:</span> <span class="val" id="session-status" style="font-size:0.7em;">Initializing...</span></div>
+            <div class="mem-stat"><span class="lbl">Cache:</span> <span class="val" id="cache-status" style="color:var(--text-dim);">--</span></div>
+            <div class="mem-stat"><span class="lbl">Hit Rate:</span> <span class="val" id="cache-hitrate" style="color:var(--text-dim);">--</span></div>
+          </div>
+        </div>
+
+        <!-- MoA Pipeline Status -->
+        <div class="sidebar-section">
+          <div class="section-title"><i class="fa-solid fa-diagram-project"></i> MoA Pipeline</div>
+          <div class="memory-card" id="moa-status-card">
+            <div class="mem-stat"><span class="lbl">Status:</span> <span class="val" id="moa-status">Idle</span></div>
+            <div class="mem-stat"><span class="lbl">Agents:</span> <span class="val" id="moa-agents">0</span></div>
+            <div class="mem-stat"><span class="lbl">Stage:</span> <span class="val" id="moa-stage">--</span></div>
+            <div class="mem-stat"><span class="lbl">Knowledge:</span> <span class="val" id="moa-kb-docs" style="color:var(--text-dim);">0</span></div>
+          </div>
+          <div id="moa-pipeline-vis" style="display:none; margin-top:8px;">
+            <div class="moa-pipeline">
+              <div class="moa-step" data-step="planner"><i class="fa-solid fa-sitemap"></i> Planner</div>
+              <div class="moa-arrow">→</div>
+              <div class="moa-step" data-step="research"><i class="fa-solid fa-magnifying-glass"></i> Research</div>
+              <div class="moa-arrow">→</div>
+              <div class="moa-step" data-step="coding"><i class="fa-solid fa-code"></i> Coding</div>
+              <div class="moa-arrow">→</div>
+              <div class="moa-step" data-step="math"><i class="fa-solid fa-calculator"></i> Math</div>
+              <div class="moa-arrow">→</div>
+              <div class="moa-step" data-step="critic"><i class="fa-solid fa-clipboard-check"></i> Critic</div>
+              <div class="moa-arrow">→</div>
+              <div class="moa-step" data-step="aggregator"><i class="fa-solid fa-merge"></i> Aggregate</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Provider Status -->
+        <div class="sidebar-section">
+          <div class="section-title"><i class="fa-solid fa-server"></i> Provider Health</div>
+          <div class="key-pool-list" id="provider-status-list">
+            <div class="key-item-skeleton">Loading providers...</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Chat & Terminal Area -->
+      <main class="chat-viewport">
+        <!-- Header Bar with Viewport Tabs -->
+        <div class="chat-header">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <div class="active-agent-badge">
+              <span class="dot pulse"></span>
+              <span id="active-agent-label">Plan Mode (Tier 2 Architect)</span>
+            </div>
+            <div class="viewport-tabs">
+              <button class="tab-btn active" id="tab-chat"><i class="fa-solid fa-comments"></i> Chat Canvas</button>
+              <button class="tab-btn" id="tab-terminal"><i class="fa-solid fa-terminal"></i> Agent CLI Terminal</button>
+            </div>
+          </div>
+          <div class="live-stream-stats" id="live-stream-stats" style="display: none;">
+            <span class="stat"><i class="fa-solid fa-bolt"></i> Active Key: <strong id="current-key-name">NIM_KEY_1</strong></span>
+            <span class="stat"><i class="fa-solid fa-stopwatch"></i> TTFT: <strong id="current-ttft">--</strong></span>
+            <span class="stat"><i class="fa-solid fa-gauge-high"></i> Speed: <strong id="current-tps">--</strong></span>
+          </div>
+        </div>
+
+        <!-- Chat Viewport Container -->
+        <div id="chat-viewport-container" style="display:flex; flex-direction:column; flex:1; height:calc(100% - 60px);">
+          <!-- Messages History -->
+          <div class="messages-container" id="messages-container">
+            <div class="welcome-banner">
+              <div class="welcome-icon"><i class="fa-solid fa-layer-group"></i></div>
+              <h2>State-of-the-Art Swarm AI System</h2>
+              <p>Integrated NVIDIA NIM keys, OpenRouter, and Ollama Local for ultra-fast streaming & multi-agent execution.</p>
+              <div class="quick-prompts">
+                <button class="prompt-chip" data-prompt="Plan a resilient microservices architecture with JWT, OAuth2, and circuit breaker patterns.">
+                  <i class="fa-solid fa-sitemap"></i> Plan Microservice Architecture
+                </button>
+                <button class="prompt-chip" data-prompt="Write a high-performance Node.js Express SSE streaming server with token tracking and rate limiting.">
+                  <i class="fa-solid fa-code"></i> Write Express SSE Server
+                </button>
+                <button class="prompt-chip" data-prompt="Implement a fast lock-free queue in C++ with atomic memory ordering.">
+                  <i class="fa-solid fa-microchip"></i> Fast C++ Lock-Free Queue
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Input Bar -->
+          <div class="chat-input-bar">
+            <div class="input-wrapper">
+              <textarea id="user-input" placeholder="Enter request for Plan Mode or Build Mode... (Cmd+Enter to send)" rows="1"></textarea>
+              <button id="send-btn" class="send-btn" title="Send message">
+                <i class="fa-solid fa-paper-plane"></i>
+              </button>
+            </div>
+            <div class="input-footer">
+              <span class="input-hint"><i class="fa-regular fa-keyboard"></i> <strong>Shift+Enter</strong> for newline • <strong>Cmd/Ctrl+Enter</strong> to send</span>
+              <span class="status-indicator" id="status-indicator"><i class="fa-solid fa-circle-check"></i> System Ready</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Claude Code / Command Code Interactive Terminal Viewport -->
+        <div class="terminal-viewport" id="terminal-viewport" style="display:none; flex-direction:column; flex:1; height:calc(100% - 60px); background:#080c14; border-radius:12px; border:1px solid rgba(255,255,255,0.08); overflow:hidden; font-family:'Fira Code', monospace;">
+          <div class="terminal-header" style="background:#0f172a; padding:10px 16px; border-bottom:1px solid rgba(255,255,255,0.08); display:flex; align-items:center; justify-content:space-between;">
+            <div class="window-dots" style="display:flex; gap:6px;">
+              <span class="dot red" style="width:10px; height:10px; border-radius:50%; background:#ef4444;"></span>
+              <span class="dot yellow" style="width:10px; height:10px; border-radius:50%; background:#f59e0b;"></span>
+              <span class="dot green" style="width:10px; height:10px; border-radius:50%; background:#10b981;"></span>
+            </div>
+            <div class="terminal-title" style="font-size:0.8em; color:#9ca3af; font-weight:500;">opencode-swarm@local: ~ (zsh cli)</div>
+            <div style="font-size:0.75em; color:var(--nvidia-green); font-weight:600;"><i class="fa-solid fa-terminal"></i> CLI Active</div>
+          </div>
+          <div class="terminal-body" id="terminal-body" style="flex:1; padding:16px; overflow-y:auto; font-size:0.85em; line-height:1.6; color:#e2e8f0; display:flex; flex-direction:column; gap:8px;">
+            <div class="term-line" style="color:var(--nvidia-green); font-weight:600; white-space:pre;">
+   ____                    ____          _       ____                          
+  / __ \____  ___  ____   / __ \____  __| |___  / __/      ______ __________ __
+ / / / / __ \/ _ \/ __ \ / / / / __ \/ _  / _ \/ /_/ | /| / / __ `/ ___/ __ `__ \
+/ /_/ / /_/ /  __/ / / // /_/ / /_/ / /_/ /  __/ __/| |/ |/ / /_/ / /  / / / / / /
+\____/ .___/\___/_/ /_(_)____/\____/\__,_/\___/_/   |__/|__/\__,_/_/  /_/ /_/ /_/ 
+    /_/                                                                            
+            </div>
+            <div class="term-line" style="color:#9ca3af;">Type <span style="color:#38bdf8; font-weight:600;">help</span> or <span style="color:#38bdf8; font-weight:600;">swarm sync</span> to begin CLI communications.</div>
+            <div class="term-line" style="color:#64748b;">Supported commands: <span style="color:#10b981;">swarm status</span>, <span style="color:#10b981;">swarm sync</span>, <span style="color:#10b981;">swarm plan &lt;query&gt;</span>, <span style="color:#10b981;">swarm build &lt;query&gt;</span>, <span style="color:#10b981;">swarm memory</span>, <span style="color:#10b981;">clear</span>.</div>
+          </div>
+          <div class="terminal-input-row" style="padding:12px 16px; background:#0b1120; border-top:1px solid rgba(255,255,255,0.08); display:flex; align-items:center; gap:10px;">
+            <span class="term-prompt" style="color:var(--nvidia-green); font-weight:600; white-space:nowrap;">opencode-swarm ❯</span>
+            <input type="text" id="term-input" class="term-input" placeholder="Type CLI command... (e.g. swarm sync, swarm status, swarm plan Write API)" style="flex:1; background:transparent; border:none; outline:none; color:#fff; font-family:'Fira Code', monospace; font-size:0.9em;" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Key Health Drawer Modal -->
+  <div class="modal-overlay" id="key-modal" style="display: none;">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-shield-halved"></i> Key & Provider Health Inspector</h3>
+        <button class="close-modal" id="close-modal"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">All keys from NVIDIA NIM, OpenRouter, and Ollama Local are verified in parallel for response latency and authorization status.</p>
+        <div class="sync-results-table" id="sync-results-table">
+          <!-- Populated by JS -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Code Preview Panel (Claude-artifacts style) -->
+  <div class="preview-panel" id="preview-panel" style="display:none;">
+    <div class="preview-header">
+      <div class="preview-title"><i class="fa-solid fa-eye"></i> <span id="preview-title-text">Live Preview</span></div>
+      <div class="preview-actions">
+        <button class="preview-tab-btn active" id="preview-tab-render" title="Rendered result"><i class="fa-solid fa-display"></i> Preview</button>
+        <button class="preview-tab-btn" id="preview-tab-code" title="Source code"><i class="fa-solid fa-code"></i> Code</button>
+        <button class="preview-close" id="preview-close" title="Close preview"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+    </div>
+    <div class="preview-body">
+      <iframe id="preview-frame" class="preview-frame" sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer"></iframe>
+      <pre class="preview-code" id="preview-code" style="display:none;"><code class="language-html"></code></pre>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

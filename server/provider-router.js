@@ -1,0 +1,324 @@
+const logger = require('./logger');
+
+const PROVIDERS = {
+  nvidia: {
+    name: 'NVIDIA NIM',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    models: {
+      'meta/llama-3.1-70b-instruct': { role: 'orchestrator', tier: 2 },
+      'meta/llama-3.3-70b-instruct': { role: 'orchestrator', tier: 2 },
+      'deepseek-ai/deepseek-r1': { role: 'reasoning', tier: 1 },
+      'nvidia/llama-3.1-nemotron-70b-instruct': { role: 'coder', tier: 1 },
+      'mistralai/mistral-large': { role: 'orchestrator', tier: 2 },
+    },
+    status: 'unknown',
+    latencyMs: 0,
+    lastError: null,
+    consecutiveFailures: 0,
+  },
+  openrouter: {
+    name: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    models: {
+      'openrouter/auto': { role: 'auto', tier: 0 },
+      'deepseek/deepseek-coder': { role: 'coder', tier: 1 },
+      'anthropic/claude-3.5-sonnet': { role: 'orchestrator', tier: 2 },
+      'meta-llama/llama-3.1-70b-instruct': { role: 'orchestrator', tier: 2 },
+      'google/gemini-2.0-flash-exp:free': { role: 'general', tier: 0 },
+    },
+    status: 'unknown',
+    latencyMs: 0,
+    lastError: null,
+    consecutiveFailures: 0,
+  },
+  ollama: {
+    name: 'Ollama Local',
+    baseUrl: 'http://localhost:11434/v1',
+    models: {
+      'llama3.1': { role: 'general', tier: 0 },
+      'qwen2.5-coder': { role: 'coder', tier: 1 },
+      'deepseek-r1': { role: 'reasoning', tier: 1 },
+    },
+    status: 'unknown',
+    latencyMs: 0,
+    lastError: null,
+    consecutiveFailures: 0,
+  },
+};
+
+const MAX_CONSECUTIVE_FAILURES = 3;
+const COOLDOWN_MS = 60000;
+const FAILURE_WINDOW_MS = 300000;
+
+class ProviderRouter {
+  constructor() {
+    this.providers = JSON.parse(JSON.stringify(PROVIDERS));
+    this.failureHistory = { nvidia: [], openrouter: [], ollama: [] };
+    this.roleCache = {};
+    this.startHealthCheck();
+  }
+
+  startHealthCheck() {
+    const check = () => this.checkAllProviders();
+    check();
+    setInterval(check, 60000);
+  }
+
+  async checkAllProviders() {
+    const results = await Promise.allSettled([
+      this.checkNvidia(),
+      this.checkOpenRouter(),
+      this.checkOllama(),
+    ]);
+
+    for (let i = 0; i < results.length; i++) {
+      const provider = ['nvidia', 'openrouter', 'ollama'][i];
+      const result = results[i];
+      if (result.status === 'fulfilled') {
+        this.providers[provider].status = result.value.ok ? 'healthy' : 'degraded';
+        this.providers[provider].latencyMs = result.value.latencyMs;
+        this.providers[provider].lastError = result.value.ok ? null : result.value.error;
+        if (!result.value.ok) {
+          this.recordFailure(provider);
+        } else {
+          this.providers[provider].consecutiveFailures = 0;
+        }
+      } else {
+        this.providers[provider].status = 'down';
+        this.providers[provider].lastError = result.reason?.message;
+        this.recordFailure(provider);
+      }
+    }
+
+    const statuses = Object.entries(this.providers).map(([k, v]) => `${k}=${v.status}`);
+    logger.info('Provider health check', { providers: statuses.join(', ') });
+  }
+
+  recordFailure(provider) {
+    const now = Date.now();
+    this.failureHistory[provider].push(now);
+    this.providers[provider].consecutiveFailures++;
+    this.failureHistory[provider] = this.failureHistory[provider].filter(t => now - t < FAILURE_WINDOW_MS);
+  }
+
+  async checkNvidia() {
+    const start = Date.now();
+    try {
+      const key = require('../keys-manager').keys.find(k => k.provider === 'nvidia');
+      if (!key) return { ok: false, latencyMs: Date.now() - start, error: 'No NVIDIA key' };
+
+      const https = require('https');
+      return new Promise(resolve => {
+        const req = https.request({
+          hostname: 'integrate.api.nvidia.com',
+          port: 443,
+          path: '/v1/models',
+          method: 'GET',
+          headers: { 'Authorization': `Bearer ${key.key}` },
+          timeout: 5000,
+        }, res => {
+          let data = '';
+          res.on('data', c => data += c);
+          res.on('end', () => {
+            const latency = Date.now() - start;
+            if (res.statusCode === 200) {
+              resolve({ ok: true, latencyMs: latency, data: JSON.parse(data) });
+            } else {
+              resolve({ ok: false, latencyMs: latency, error: `NVIDIA models HTTP ${res.statusCode}` });
+            }
+          });
+        });
+        req.on('error', e => resolve({ ok: false, latencyMs: Date.now() - start, error: e.message }));
+        req.on('timeout', () => { req.destroy(); resolve({ ok: false, latencyMs: Date.now() - start, error: 'Timeout' }); });
+        req.end();
+      });
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - start, error: e.message };
+    }
+  }
+
+  async checkOpenRouter() {
+    const start = Date.now();
+    try {
+      const key = require('../keys-manager').keys.find(k => k.provider === 'openrouter');
+      if (!key) return { ok: true, latencyMs: 0, data: null };
+
+      const https = require('https');
+      return new Promise(resolve => {
+        const req = https.request({
+          hostname: 'openrouter.ai',
+          port: 443,
+          path: '/api/v1/auth/key',
+          method: 'GET',
+          headers: { 'Authorization': `Bearer ${key.key}` },
+          timeout: 5000,
+        }, res => {
+          const latency = Date.now() - start;
+          resolve({ ok: res.statusCode === 200, latencyMs: latency, error: res.statusCode !== 200 ? `HTTP ${res.statusCode}` : null });
+        });
+        req.on('error', e => resolve({ ok: false, latencyMs: Date.now() - start, error: e.message }));
+        req.on('timeout', () => { req.destroy(); resolve({ ok: false, latencyMs: Date.now() - start, error: 'Timeout' }); });
+        req.end();
+      });
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - start, error: e.message };
+    }
+  }
+
+  async checkOllama() {
+    const start = Date.now();
+    try {
+      const http = require('http');
+      return new Promise(resolve => {
+        const req = http.request({
+          hostname: 'localhost',
+          port: 11434,
+          path: '/api/tags',
+          method: 'GET',
+          timeout: 2000,
+        }, res => {
+          const latency = Date.now() - start;
+          resolve({ ok: res.statusCode === 200, latencyMs: latency, error: res.statusCode !== 200 ? `HTTP ${res.statusCode}` : null });
+        });
+        req.on('error', () => resolve({ ok: false, latencyMs: Date.now() - start, error: 'Ollama offline' }));
+        req.on('timeout', () => { req.destroy(); resolve({ ok: false, latencyMs: Date.now() - start, error: 'Timeout' }); });
+        req.end();
+      });
+    } catch (e) {
+      return { ok: false, latencyMs: Date.now() - start, error: e.message };
+    }
+  }
+
+  classifyTask(mode, prompt) {
+    const lower = (prompt || '').toLowerCase();
+
+    if (mode === 'build') return { role: 'coder', tier: 1, label: 'code' };
+    if (mode === 'plan') return { role: 'orchestrator', tier: 2, label: 'plan' };
+    if (mode === 'swarm') return { role: 'auto', tier: 0, label: 'swarm' };
+
+    if (lower.includes('code') || lower.includes('implement') || lower.includes('write') || lower.includes('function') || lower.includes('class')) {
+      return { role: 'coder', tier: 1, label: 'code' };
+    }
+    if (lower.includes('plan') || lower.includes('architect') || lower.includes('design') || lower.includes('system')) {
+      return { role: 'orchestrator', tier: 2, label: 'plan' };
+    }
+    if (lower.includes('algorithm') || lower.includes('math') || lower.includes('reason') || lower.includes('explain')) {
+      return { role: 'reasoning', tier: 1, label: 'reasoning' };
+    }
+
+    return { role: 'general', tier: 0, label: 'general' };
+  }
+
+  selectProvider(mode, prompt, preferredModel) {
+    const task = this.classifyTask(mode, prompt);
+
+    if (preferredModel && preferredModel !== 'auto') {
+      return this.routeByModel(preferredModel, task);
+    }
+
+    return this.routeByTask(task);
+  }
+
+  routeByModel(model, task) {
+    for (const [providerName, provider] of Object.entries(this.providers)) {
+      for (const [modelName, info] of Object.entries(provider.models)) {
+        if (model === modelName || model.endsWith(modelName.split('/').pop())) {
+          return this._selectKey(providerName, provider, task);
+        }
+      }
+    }
+
+    return this.routeByTask(task);
+  }
+
+  routeByTask(task) {
+    const available = Object.entries(this.providers)
+      .filter(([_, p]) => p.status === 'healthy' || p.status === 'unknown')
+      .filter(([_, p]) => p.consecutiveFailures < MAX_CONSECUTIVE_FAILURES)
+      .sort((a, b) => {
+        const aMatch = Object.values(a[1].models).some(m => m.role === task.role);
+        const bMatch = Object.values(b[1].models).some(m => m.role === task.role);
+        if (aMatch && !bMatch) return -1;
+        if (!aMatch && bMatch) return 1;
+        return (a[1].latencyMs || 500) - (b[1].latencyMs || 500);
+      });
+
+    if (available.length === 0) {
+      Object.values(this.providers).forEach(p => p.consecutiveFailures = 0);
+      const fallback = Object.entries(this.providers)
+        .sort((a, b) => b[1].latencyMs - a[1].latencyMs)[0];
+      if (fallback) return this._selectKey(fallback[0], fallback[1], task);
+      return null;
+    }
+
+    const [providerName, provider] = available[0];
+    return this._selectKey(providerName, provider, task);
+  }
+
+  _selectKey(providerName, provider, task) {
+    const keysManager = require('../keys-manager');
+    const keys = keysManager.keys.filter(k =>
+      k.provider === providerName && k.status !== 'error'
+    );
+
+    if (keys.length === 0) return null;
+
+    const now = Date.now();
+    const healthyKeys = keys.filter(k => k.cooldownUntil < now);
+
+    if (healthyKeys.length === 0) {
+      keys.forEach(k => k.cooldownUntil = 0);
+      return keys[0];
+    }
+
+    const roleMatched = healthyKeys.filter(k => {
+      const cap = require('../keys-manager').KEY_CAPABILITIES?.[k.id];
+      return cap && cap.role === task.role;
+    });
+
+    const pool = roleMatched.length > 0 ? roleMatched : healthyKeys;
+    pool.sort((a, b) => (a.latencyMs || 500) - (b.latencyMs || 500));
+
+    const selected = pool[Math.floor(Math.random() * Math.min(pool.length, 3))];
+    selected.calls = (selected.calls || 0) + 1;
+
+    const modelMap = provider.models || {};
+    const modelKeys = Object.keys(modelMap);
+    const matchedModel = modelKeys.find(m => {
+      const info = modelMap[m];
+      return info.role === task.role || info.role === 'general';
+    }) || modelKeys[0];
+
+    return {
+      keyObj: selected,
+      model: matchedModel || selected.recommendedModel,
+      providerName: selected.provider,
+      task,
+    };
+  }
+
+  getProviderStatus() {
+    const statuses = {};
+    for (const [name, provider] of Object.entries(this.providers)) {
+      statuses[name] = {
+        status: provider.status,
+        latencyMs: provider.latencyMs,
+        consecutiveFailures: provider.consecutiveFailures,
+        lastError: provider.lastError,
+        models: Object.keys(provider.models),
+      };
+    }
+    return statuses;
+  }
+
+  getRouteStats() {
+    return {
+      providers: this.getProviderStatus(),
+      failureHistory: Object.fromEntries(
+        Object.entries(this.failureHistory).map(([k, v]) => [k, v.length])
+      ),
+    };
+  }
+}
+
+module.exports = new ProviderRouter();
