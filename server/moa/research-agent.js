@@ -25,7 +25,8 @@ class ResearchAgent {
     const expert = moeRouter.selectExpert('research', task.description, modelPref);
     if (onEvent) onEvent({ type: 'research_start', taskId: task.id, description: task.description, model: expert.model, provider: expert.provider });
 
-    const allResearch = await this._gatherIntel(task.description, query, onEvent, task.id);
+    const fast = modelPref && modelPref.speed === 'fast';
+    const allResearch = await this._gatherIntel(task.description, query, onEvent, task.id, fast);
 
     const otherContext = contextFromOtherTasks && contextFromOtherTasks.length > 0
       ? '\n\nAdditional context (retrieved knowledge & related findings):\n' +
@@ -73,10 +74,12 @@ class ResearchAgent {
     }
   }
 
-  async _gatherIntel(description, query, onEvent, taskId = null) {
+  async _gatherIntel(description, query, onEvent, taskId = null, fast = false) {
     const sections = [];
 
-    const searchResults = await leadScraper.search(description, ['web', 'knowledge']);
+    // Fast mode: skip the slow web search + page scraping (10-20s) and rely on the
+    // already-retrieved RAG context + knowledge base only.
+    const searchResults = await leadScraper.search(description, fast ? ['knowledge'] : ['web', 'knowledge']);
 
     for (const result of searchResults) {
       if (result.source === 'google' || result.source === 'duckduckgo') {

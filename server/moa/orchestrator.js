@@ -17,7 +17,11 @@ class MoAOrchestrator {
   }
 
   async execute(query, history = [], onEvent, modelPref, options = {}) {
-    const { projectId = null, memoryContext = '' } = options || {};
+    const { projectId = null, memoryContext = '', speed = 'quality' } = options || {};
+    const fast = speed === 'fast';
+    // Carry the speed flag on modelPref so every agent's selectExpert routes accordingly,
+    // even though agents receive modelPref (not options).
+    const effModelPref = (modelPref && typeof modelPref === 'object') ? { ...modelPref, speed } : { speed };
     const pipelineId = `pipeline_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const startTime = Date.now();
     this.activePipelines.set(pipelineId, { status: 'running', startTime });
@@ -75,7 +79,7 @@ class MoAOrchestrator {
     let plan, retrievedSources;
     try {
       [plan, retrievedSources] = await Promise.all([
-        planner.plan(query, history, onEvent, signal, modelPref, memoryContext),
+        planner.plan(query, history, onEvent, signal, effModelPref, memoryContext),
         retrieveContext(),
       ]);
     } catch (e) {
@@ -137,13 +141,13 @@ class MoAOrchestrator {
 
       let result;
       if (task.agent === 'research') {
-        result = await research.execute(task, query, taskContext, onEvent, signal, modelPref);
+        result = await research.execute(task, query, taskContext, onEvent, signal, effModelPref);
       } else if (task.agent === 'coding') {
-        result = await coding.execute(task, query, taskContext, onEvent, signal, modelPref);
+        result = await coding.execute(task, query, taskContext, onEvent, signal, effModelPref);
       } else if (task.agent === 'math') {
-        result = await math.execute(task, query, taskContext, onEvent, signal, modelPref);
+        result = await math.execute(task, query, taskContext, onEvent, signal, effModelPref);
       } else {
-        result = await research.execute(task, query, taskContext, onEvent, signal, modelPref);
+        result = await research.execute(task, query, taskContext, onEvent, signal, effModelPref);
       }
 
       agentOutputs.push({ taskId: task.id, agent: task.agent, result });
@@ -194,8 +198,10 @@ class MoAOrchestrator {
     const isErrEarly = (t) => !t || /\b(failed for task|failed:)/i.test(t);
     const singleTaskFastPath = agentOutputs.length === 1 && !isErrEarly(agentOutputs[0].result);
 
-    // If we already blew the budget (or it's the single-task fast path), skip review.
-    const reviews = (timedOut || singleTaskFastPath) ? [] : await critic.review(agentOutputs, query, tasks, onEvent, signal, modelPref);
+    // Skip review when: budget blown, single-task fast path, or the user asked for
+    // Fast mode (which trades the critic round-trip for speed).
+    const skipCritic = timedOut || singleTaskFastPath || fast;
+    const reviews = skipCritic ? [] : await critic.review(agentOutputs, query, tasks, onEvent, signal, effModelPref);
     let needsRevision = !timedOut && reviews.some(r => r.review?.verdict === 'rejected');
 
     if (needsRevision) {
@@ -206,7 +212,7 @@ class MoAOrchestrator {
         const task = tasks.find(t => t.id === review.taskId);
         if (task) {
           try {
-            const expert = moeRouter.selectExpert(task.agent, task.description, modelPref);
+            const expert = moeRouter.selectExpert(task.agent, task.description, effModelPref);
             const { callLLM } = require('./llm-call');
             const revised = await callLLM({
               provider: expert.provider,
@@ -243,7 +249,7 @@ class MoAOrchestrator {
       }
     } else {
       try {
-        finalResult = await aggregator.aggregate(agentOutputs, reviews, query, plan, onEvent, signal, modelPref, retrievedContext);
+        finalResult = await aggregator.aggregate(agentOutputs, reviews, query, plan, onEvent, signal, effModelPref, retrievedContext);
       } catch (e) {
         logger.error('Aggregator failed', { error: e.message });
         finalResult = agentOutputs.map(o => o.result).join('\n\n---\n\n');

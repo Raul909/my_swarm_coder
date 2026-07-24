@@ -95,6 +95,15 @@ function resolveModel(mode, model, prompt) {
   if (model && model !== 'auto') return { model, temperature: mode === 'build' ? 0.1 : 0.2 };
 
   if (model === 'auto') {
+    // Prefer Groq (LPU, fastest) for auto when a key is present — huge latency win.
+    const keys = require('./keys-manager').keys;
+    if (keys.some(k => k.provider === 'groq' && k.status !== 'error')) {
+      const t = providerRouter.classifyTask(mode, prompt);
+      const groqModel = (t.role === 'coder' || t.role === 'reasoning' || t.role === 'orchestrator')
+        ? 'groq/llama-3.3-70b-versatile'
+        : 'groq/llama-3.1-8b-instant';
+      return { model: groqModel, temperature: mode === 'build' ? 0.1 : 0.2 };
+    }
     // Auto-switch: if NIM is degraded and local Ollama is up, run locally.
     if (providerHealth.preferredProvider() === 'ollama') {
       const local = providerHealth.ollama;
@@ -112,24 +121,27 @@ function resolveModel(mode, model, prompt) {
 
 // ─── Streaming LLM with Reasoning Support ──────────────────────────────────
 function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReasoning, onThinkingEnd, onError, onEnd, retryCount = 0 }) {
-  const isNvidia = keyObj.provider === 'nvidia';
-  const isOllama = keyObj.provider === 'ollama';
+  const P = keyObj.provider;
+  const isNvidia = P === 'nvidia';
+  const isOllama = P === 'ollama';
+  const isFree = ['nvidia', 'ollama', 'groq', 'gemini', 'hf'].includes(P);  // free / free-tier providers
 
+  // All providers below are OpenAI-compatible; only host/path differ.
   let hostname = 'integrate.api.nvidia.com';
   let port = 443;
   let path = '/v1/chat/completions';
   let requestModule = https;
 
   if (isOllama) {
-    hostname = 'localhost';
-    port = 11434;
-    path = '/v1/chat/completions';
-    requestModule = http;
+    hostname = 'localhost'; port = 11434; path = '/v1/chat/completions'; requestModule = http;
+  } else if (P === 'groq') {
+    hostname = 'api.groq.com'; path = '/openai/v1/chat/completions';
+  } else if (P === 'gemini') {
+    hostname = 'generativelanguage.googleapis.com'; path = '/v1beta/openai/chat/completions';
+  } else if (P === 'hf') {
+    hostname = 'router.huggingface.co'; path = '/v1/chat/completions';
   } else if (!isNvidia) {
-    hostname = 'openrouter.ai';
-    port = 443;
-    path = '/api/v1/chat/completions';
-    requestModule = https;
+    hostname = 'openrouter.ai'; path = '/api/v1/chat/completions';
   }
 
   let targetModel = model || 'meta/llama-3.1-70b-instruct';
@@ -137,6 +149,8 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     targetModel = `meta/${targetModel}`;
   } else if (isOllama && targetModel.startsWith('ollama/')) {
     targetModel = targetModel.replace(/^ollama\//, '');
+  } else if (P === 'groq') {
+    targetModel = targetModel.replace(/^groq\//, '');   // Groq model IDs have no vendor prefix
   }
 
   const reqBody = JSON.stringify({
@@ -269,7 +283,7 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
 
       const costPer1k = 0.0015;
       const cost = (totalTokens / 1000) * costPer1k;
-      if (isNvidia) tokenStats.estimatedSavingsUsd += cost;
+      if (isFree) tokenStats.estimatedSavingsUsd += cost;
       else tokenStats.estimatedCostUsd += cost;
 
       if (!tokenStats.modelBreakdown[targetModel]) tokenStats.modelBreakdown[targetModel] = 0;
@@ -822,7 +836,7 @@ app.post('/api/chat/stream', async (req, res) => {
 
 // ─── MoA Pipeline Streaming Endpoint ─────────────────────────────────────────
 app.post('/api/moa/stream', async (req, res) => {
-  const { message, history = [], model, provider } = req.body;
+  const { message, history = [], model, provider, speed = 'quality' } = req.body;
 
   if (!message) {
     return res.status(400).json({ error: 'Message is required' });
@@ -838,19 +852,21 @@ app.post('/api/moa/stream', async (req, res) => {
   const memoryContext = memoryPipeline.getContextHeader('simple');
 
   // User model preference — lets MoA run on a chosen model (incl. a local Ollama model).
-  let modelPref = null;
+  // Always carries the speed flag ('quality' | 'fast') so agents route accordingly.
+  let modelPref = { speed };
   if (model && model !== 'auto') {
     const isOllama = String(model).startsWith('ollama/') || provider === 'ollama';
-    modelPref = { provider: isOllama ? 'ollama' : (provider || 'nvidia'), model };
+    modelPref.provider = isOllama ? 'ollama' : (provider || 'nvidia');
+    modelPref.model = model;
   }
 
   // ── MoA result cache key ─────────────────────────────────────────────────
-  // Keyed by the message + a compact recent-history signature + the project and its
-  // index version (so a reindex busts stale answers). An identical repeat replays in ms.
+  // Keyed by the message + speed + a compact recent-history signature + the project and
+  // its index version (so a reindex busts stale answers). Identical repeats replay in ms.
   const projIndexVer = convo.projectId ? (projectManager.get(convo.projectId)?.index?.finishedAt || 0) : 0;
   const histSig = (convoHistory || []).slice(-4).map(h => `${(h.role || '')[0] || ''}:${String(h.content || '').slice(0, 80)}`).join('|');
   const moaCacheMsgs = [
-    { role: 'system', content: `moa|proj:${convo.projectId || 'none'}|ver:${projIndexVer}|${histSig}` },
+    { role: 'system', content: `moa|${speed}|proj:${convo.projectId || 'none'}|ver:${projIndexVer}|${histSig}` },
     { role: 'user', content: message },
   ];
   const moaCacheModel = model || 'auto';
@@ -975,7 +991,7 @@ app.post('/api/moa/stream', async (req, res) => {
       } else if (event.type === 'pipeline_partial') {
         writeEvent({ type: 'moa_notice', level: 'info', stage: 'partial', message: event.message });
       }
-    }, modelPref, { projectId: convo.projectId, memoryContext });
+    }, modelPref, { projectId: convo.projectId, memoryContext, speed });
 
     // Persist the final answer into the conversation + project vector memory.
     convo.append('assistant', result.finalResult || '', { mode: 'moa' });

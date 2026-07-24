@@ -22,6 +22,55 @@ const EXPERT_MODELS = {
   aggregator: { provider: 'nvidia', model: SMART_MODEL, chain: [BIG_MODEL, FAST_MODEL], timeoutMs: 50000, reasoning: false },
 };
 
+// ─── Premium fast providers (activate automatically when a key is present) ────
+// Groq LPU is the fastest option by a wide margin; Gemini Flash is the free-tier
+// fallback. Heterogeneous role routing = the "Mixture of Agents" done right: each
+// role runs on the model that's genuinely best for it, and it's still fast.
+const GROQ = { fast: 'llama-3.1-8b-instant', strong: 'llama-3.3-70b-versatile', reason: 'deepseek-r1-distill-llama-70b' };
+const GEMINI_FAST = 'gemini-2.0-flash';
+
+function hasProvider(p) {
+  return keysManager.keys.some(k => k.provider === p && k.status !== 'error');
+}
+
+// Best model per role when a premium provider is available (quality mode).
+function premiumExpert(role) {
+  if (hasProvider('groq')) {
+    const R = {
+      planner:    { model: GROQ.fast,   fallbackModels: [GROQ.strong], timeoutMs: 18000, reasoning: false },
+      research:   { model: GROQ.fast,   fallbackModels: [GROQ.strong], timeoutMs: 18000, reasoning: false },
+      coding:     { model: GROQ.strong, fallbackModels: [GROQ.fast],   timeoutMs: 28000, reasoning: false },
+      math:       { model: GROQ.reason, fallbackModels: [GROQ.strong], timeoutMs: 32000, reasoning: true  },
+      critic:     { model: GROQ.fast,   fallbackModels: [GROQ.strong], timeoutMs: 15000, reasoning: false },
+      aggregator: { model: GROQ.strong, fallbackModels: [GROQ.fast],   timeoutMs: 28000, reasoning: false },
+    }[role] || { model: GROQ.strong, fallbackModels: [GROQ.fast], timeoutMs: 28000, reasoning: false };
+    return { provider: 'groq', ...R, premium: true };
+  }
+  if (hasProvider('gemini')) {
+    const heavy = role === 'coding' || role === 'math' || role === 'aggregator';
+    return { provider: 'gemini', model: GEMINI_FAST, fallbackModels: [], timeoutMs: heavy ? 35000 : 20000, reasoning: role === 'math', premium: true };
+  }
+  return null;
+}
+
+// Fast mode: everything on the quickest model available. Light roles → instant 8B,
+// heavy roles (coding/math/aggregator) → the fast-but-strong 70B, still on the LPU.
+function fastExpert(role) {
+  const heavy = role === 'coding' || role === 'math' || role === 'aggregator';
+  if (hasProvider('groq')) {
+    return { provider: 'groq', model: heavy ? GROQ.strong : GROQ.fast, fallbackModels: [GROQ.fast], timeoutMs: heavy ? 22000 : 12000, reasoning: false, fast: true };
+  }
+  if (hasProvider('gemini')) {
+    return { provider: 'gemini', model: GEMINI_FAST, fallbackModels: [], timeoutMs: 18000, reasoning: false, fast: true };
+  }
+  const providerHealth = require('../provider-health');
+  if (providerHealth.preferredProvider() === 'ollama') {
+    const chain = localChain();
+    return { provider: 'ollama', model: chain[0] || FAST_MODEL, fallbackModels: chain.slice(1), timeoutMs: 60000, reasoning: false, fast: true };
+  }
+  return { provider: 'nvidia', model: FAST_MODEL, fallbackModels: [], timeoutMs: 20000, reasoning: false, fast: true };
+}
+
 // Local Ollama fallback chain — built from the models actually installed
 // (best-for-role first), falling back to sensible defaults if the probe is cold.
 function localChain(role = 'coder') {
@@ -68,6 +117,16 @@ class MoERouter {
     if (override && override.model && override.model !== 'auto') {
       return { provider: override.provider || expert.provider, model: override.model, fallbackModels: expert.chain || [FAST_MODEL], timeoutMs: expert.timeoutMs, reasoning: expert.reasoning };
     }
+
+    // 2a) FAST mode → the quickest model available for this role (Groq/Gemini/8B).
+    if (override && override.speed === 'fast') {
+      return fastExpert(agentName);
+    }
+
+    // 2a2) Premium role routing: when Groq/Gemini keys exist, they're both faster AND
+    //      stronger than the local/NIM defaults, so prefer them (heterogeneous MoA).
+    const prem = premiumExpert(agentName);
+    if (prem) return prem;
 
     // 2b) Auto-switch: if NIM is degraded (errors / high latency) and local Ollama
     //     is reachable, run this role locally instead. NIM stays as a fallback.
