@@ -14,6 +14,7 @@ const rateLimiter = require('./server/rate-limiter');
 const providerHealth = require('./server/provider-health');
 const codeExecutor = require('./server/code-executor');
 const moa = require('./server/moa');
+const projectManager = require('./server/projects');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -348,6 +349,63 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
   req.end();
 }
 
+// ─── Conversation adapter ────────────────────────────────────────────────────
+// Unifies two backing stores behind one interface: a project chat (Antigravity-style
+// workspace: x-project-id + x-chat-id) or a plain session (x-session-id). A project chat
+// keeps its own history + cached plan and shares the project's indexed codebase for RAG.
+function resolveConvo(req, mode, rawModel) {
+  const body = req.body || {};
+  const projectId = req.headers['x-project-id'] || body.projectId || null;
+  const chatId = req.headers['x-chat-id'] || body.chatId || null;
+
+  if (projectId && chatId && projectManager.get(projectId) && projectManager.getChat(projectId, chatId)) {
+    return {
+      kind: 'project', projectId, chatId, id: chatId,
+      getHistory: () => (projectManager.getChat(projectId, chatId)?.history) || [],
+      append: (role, content, meta) => projectManager.appendMessage(projectId, chatId, role, content, meta),
+      setCachedPlan: (text) => projectManager.setCachedPlan(projectId, chatId, text),
+      getCachedPlan: () => projectManager.getChat(projectId, chatId)?.lastCachedPlan || null,
+    };
+  }
+
+  const sessionId = req.headers['x-session-id'] || req.query.sessionId;
+  if (sessionId) {
+    const session = sessionManager.getOrCreate(sessionId, mode, rawModel);
+    const sid = session ? session.id : null;
+    return {
+      kind: 'session', projectId: null, chatId: null, id: sid, session,
+      getHistory: () => (sid && sessionManager.get(sid)?.history) || [],
+      append: (role, content, meta) => sid && sessionManager.appendMessage(sid, role, content, meta),
+      setCachedPlan: (text) => sid && sessionManager.setCachedPlan(sid, text),
+      getCachedPlan: () => (sid && sessionManager.get(sid)?.lastCachedPlan) || null,
+    };
+  }
+
+  return {
+    kind: 'none', projectId: null, chatId: null, id: null,
+    getHistory: () => [], append: () => {}, setCachedPlan: () => {}, getCachedPlan: () => null,
+  };
+}
+
+// RAG: retrieve relevant context from a project's indexed codebase + the global knowledge
+// base for a given message. Returns a self-labeled block ready to drop into a system prompt.
+async function gatherRetrievedContext(projectId, message, { code = 6, kb = 3 } = {}) {
+  const parts = [];
+  if (projectId) {
+    try {
+      const hits = await projectManager.searchProject(projectId, message, code);
+      for (const h of hits) parts.push(`[code:${h.metadata?.file || 'code'}]\n${String(h.text).slice(0, 700)}`);
+    } catch (e) {}
+  }
+  try {
+    await moa.knowledge.init();
+    const kbHits = await moa.knowledge.search(message, kb);
+    for (const h of kbHits) parts.push(`[kb:${h.metadata?.category || h.metadata?.source || 'kb'}] ${String(h.text).slice(0, 400)}`);
+  } catch (e) {}
+  if (!parts.length) return '';
+  return '[RETRIEVED CONTEXT — indexed codebase & knowledge base (RAG)]\n' + parts.join('\n\n');
+}
+
 // ─── REST APIs ──────────────────────────────────────────────────────────────
 
 // 1. Key Health & Sync
@@ -533,20 +591,14 @@ app.get('/api/metrics', (req, res) => {
 // ─── Provider-Routed SSE Streaming Chat Endpoint ───────────────────────────
 app.post('/api/chat/stream', async (req, res) => {
   const { message, mode = 'plan', model: rawModel = 'auto', history = [] } = req.body;
-  const sessionId = req.headers['x-session-id'] || req.query.sessionId;
 
   if (!message) {
     return res.status(400).json({ error: 'Message is required' });
   }
 
-  // ── Session Management ──────────────────────────────────────────────────
-  let session = null;
-  if (sessionId) {
-    session = sessionManager.getOrCreate(sessionId, mode, rawModel);
-    if (session) {
-      sessionManager.appendMessage(session.id, 'user', message, { mode });
-    }
-  }
+  // ── Conversation (project chat or session) ───────────────────────────────
+  const convo = resolveConvo(req, mode, rawModel);
+  convo.append('user', message, { mode });
 
   // ── SSE Headers ──────────────────────────────────────────────────────────
   res.setHeader('Content-Type', 'text/event-stream');
@@ -565,24 +617,26 @@ app.post('/api/chat/stream', async (req, res) => {
   const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.plan;
   const globalContext = memoryPipeline.getContextHeader(mode);
 
+  const cachedPlan = convo.getCachedPlan();
   let sessionContext = '';
-  if (session && session.lastCachedPlan && mode === 'build') {
-    sessionContext = `\n- SESSION CACHED PLAN:\n${session.lastCachedPlan.planText.substring(0, 1500)}`;
+  if (cachedPlan && mode === 'build') {
+    sessionContext = `\n- SESSION CACHED PLAN:\n${cachedPlan.planText.substring(0, 1500)}`;
   }
 
-  const systemContent = `${sysPrompt}\n\n${globalContext}${sessionContext}`;
+  // ── RAG: retrieve codebase + knowledge-base context (Simple mode & project chats) ──
+  let retrievedContext = '';
+  if (mode === 'simple' || convo.projectId) {
+    retrievedContext = await gatherRetrievedContext(convo.projectId, message);
+  }
+  const ragBlock = retrievedContext ? `\n\n${retrievedContext}` : '';
+
+  const systemContent = `${sysPrompt}\n\n${globalContext}${sessionContext}${ragBlock}`;
 
   let cleanHistory = [];
-  if (session) {
-    cleanHistory = session.history.filter(h => h.role !== 'system' && (!h.mode || h.mode === mode));
-    if (cleanHistory.length > 0 && cleanHistory[cleanHistory.length - 1].content === message) {
-      cleanHistory = cleanHistory.slice(0, -1);
-    }
-  } else {
-    cleanHistory = (history || []).filter(h => h.role === 'user' || h.role === 'assistant');
-    if (cleanHistory.length > 0 && cleanHistory[cleanHistory.length - 1].content === message) {
-      cleanHistory = cleanHistory.slice(0, -1);
-    }
+  const convoHistory = convo.kind === 'none' ? (history || []) : convo.getHistory();
+  cleanHistory = convoHistory.filter(h => (h.role === 'user' || h.role === 'assistant') && (!h.mode || h.mode === mode));
+  if (cleanHistory.length > 0 && cleanHistory[cleanHistory.length - 1].content === message) {
+    cleanHistory = cleanHistory.slice(0, -1);
   }
 
   const formattedMessages = [
@@ -604,7 +658,9 @@ app.post('/api/chat/stream', async (req, res) => {
       keyName: 'Response Cache',
       provider: 'cache',
       model: rawModel,
-      sessionId: session ? session.id : null,
+      sessionId: convo.id,
+      projectId: convo.projectId,
+      chatId: convo.chatId,
     })}\n\n`);
 
     const text = cachedResponse.fullText;
@@ -619,6 +675,8 @@ app.post('/api/chat/stream', async (req, res) => {
       stats: { ...stats, ttftMs: 0, tps: 0, cached: true }
     })}\n\n`);
     if (res.flush) res.flush();
+    // Persist the cached answer into the conversation so history stays consistent.
+    convo.append('assistant', text, { mode, cached: true });
     res.end();
     return;
   }
@@ -658,7 +716,9 @@ app.post('/api/chat/stream', async (req, res) => {
     provider: providerName,
     maskedKey: keyObj.masked,
     model: resolvedModel,
-    sessionId: session ? session.id : null,
+    sessionId: convo.id,
+    projectId: convo.projectId,
+    chatId: convo.chatId,
     supportsReasoning,
     autoMode: isAutoMode,
     taskType: task.label,
@@ -728,11 +788,15 @@ app.post('/api/chat/stream', async (req, res) => {
 
         if (mode === 'plan' || mode === 'swarm') {
           memoryPipeline.setLastPlan(fullResponseText);
-          if (session) sessionManager.setCachedPlan(session.id, fullResponseText);
+          convo.setCachedPlan(fullResponseText);
         }
 
-        if (session) {
-          sessionManager.appendMessage(session.id, 'assistant', fullResponseText, { mode, tokens: stats.totalTokens });
+        convo.append('assistant', fullResponseText, { mode, tokens: stats.totalTokens });
+
+        // Long-term vector memory: fold this exchange into the project's index so future
+        // turns in any chat of this project can retrieve it.
+        if (convo.projectId && fullResponseText) {
+          projectManager.remember(convo.projectId, `Q: ${message}\nA: ${fullResponseText.slice(0, 1500)}`, { chatId: convo.chatId });
         }
 
         responseCache.set(formattedMessages, resolvedModel, mode, temperature, {
@@ -764,12 +828,32 @@ app.post('/api/moa/stream', async (req, res) => {
     return res.status(400).json({ error: 'Message is required' });
   }
 
+  // Conversation (project chat or stateless). Project chats supply their own history and
+  // an indexed codebase for the pipeline's Knowledge Retrieval stage.
+  const convo = resolveConvo(req, 'moa', model);
+  convo.append('user', message, { mode: 'moa' });
+  const convoHistory = convo.kind === 'project'
+    ? convo.getHistory().filter(h => h.role === 'user' || h.role === 'assistant').slice(-8, -1)
+    : history;
+  const memoryContext = memoryPipeline.getContextHeader('simple');
+
   // User model preference — lets MoA run on a chosen model (incl. a local Ollama model).
   let modelPref = null;
   if (model && model !== 'auto') {
     const isOllama = String(model).startsWith('ollama/') || provider === 'ollama';
     modelPref = { provider: isOllama ? 'ollama' : (provider || 'nvidia'), model };
   }
+
+  // ── MoA result cache key ─────────────────────────────────────────────────
+  // Keyed by the message + a compact recent-history signature + the project and its
+  // index version (so a reindex busts stale answers). An identical repeat replays in ms.
+  const projIndexVer = convo.projectId ? (projectManager.get(convo.projectId)?.index?.finishedAt || 0) : 0;
+  const histSig = (convoHistory || []).slice(-4).map(h => `${(h.role || '')[0] || ''}:${String(h.content || '').slice(0, 80)}`).join('|');
+  const moaCacheMsgs = [
+    { role: 'system', content: `moa|proj:${convo.projectId || 'none'}|ver:${projIndexVer}|${histSig}` },
+    { role: 'user', content: message },
+  ];
+  const moaCacheModel = model || 'auto';
 
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -806,15 +890,46 @@ app.post('/api/moa/stream', async (req, res) => {
   try {
     writeEvent({ type: 'moa_start', message: 'MoA pipeline initialized' });
 
-    const result = await moa.orchestrator.execute(message, history, (event) => {
+    // ── Instant replay on an identical repeat request ────────────────────────
+    const cachedMoa = await responseCache.get(moaCacheMsgs, moaCacheModel, 'moa', 0);
+    if (cachedMoa && cachedMoa.fullText) {
+      clearInterval(heartbeat);
+      tokenStats.totalCachedRequests++;
+      const finalText = cachedMoa.fullText;
+      writeEvent({ type: 'moa_status', stage: 'cache', message: '⚡ Instant replay — identical request served from cache' });
+      writeEvent({ type: 'moa_plan', tasks: cachedMoa.tasks || [], thinking: 'Served from cache (identical request).' });
+      const chunkSize = Math.max(24, Math.floor(finalText.length / 24));
+      for (let i = 0; i < finalText.length; i += chunkSize) {
+        writeEvent({ type: 'moa_final_chunk', content: finalText.slice(i, i + chunkSize) });
+      }
+      convo.append('assistant', finalText, { mode: 'moa', cached: true });
+      writeEvent({
+        type: 'moa_done', cached: true, taskCount: cachedMoa.taskCount || 0,
+        finalResult: finalText, elapsedMs: Date.now() - startedAt,
+        stats: { totalTokens: 0, completionTokens: 0, ttftMs: 0, tps: 0, cached: true },
+      });
+      res.end();
+      return;
+    }
+
+    const result = await moa.orchestrator.execute(message, convoHistory, (event) => {
       if (event.type === 'pipeline_start') {
         writeEvent({ type: 'moa_status', stage: 'planning', message: 'Decomposing query into tasks...' });
       } else if (event.type === 'planner_start') {
         writeEvent({ type: 'moa_status', stage: 'planning', message: `Planning with ${event.model}`, model: event.model, provider: event.provider });
       } else if (event.type === 'planner_done') {
         writeEvent({ type: 'moa_plan', tasks: event.tasks, thinking: event.thinking });
+      } else if (event.type === 'knowledge_start') {
+        writeEvent({ type: 'moa_status', stage: 'knowledge', message: 'Retrieving codebase & knowledge context (RAG)...' });
+      } else if (event.type === 'knowledge_done') {
+        writeEvent({ type: 'moa_knowledge', count: event.count, sources: event.sources });
+        writeEvent({ type: 'moa_status', stage: 'knowledge', message: event.count ? `Retrieved ${event.count} relevant snippet${event.count === 1 ? '' : 's'}` : 'No indexed context matched' });
       } else if (event.type === 'research_start') {
         writeEvent({ type: 'moa_status', stage: 'research', taskId: event.taskId, message: `Researching: ${event.description}`, model: event.model, provider: event.provider });
+      } else if (event.type === 'research_web') {
+        // Surface the (otherwise silent) web-scraping phase so the UI keeps narrating.
+        const hosts = (event.urls || []).map(u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } });
+        writeEvent({ type: 'moa_status', stage: 'research', taskId: event.taskId, message: `Reading web sources: ${hosts.join(', ')}` });
       } else if (event.type === 'research_chunk') {
         countGen(event.content);
         writeEvent({ type: 'moa_chunk', stage: 'research', taskId: event.taskId, content: event.content });
@@ -860,7 +975,23 @@ app.post('/api/moa/stream', async (req, res) => {
       } else if (event.type === 'pipeline_partial') {
         writeEvent({ type: 'moa_notice', level: 'info', stage: 'partial', message: event.message });
       }
-    }, modelPref);
+    }, modelPref, { projectId: convo.projectId, memoryContext });
+
+    // Persist the final answer into the conversation + project vector memory.
+    convo.append('assistant', result.finalResult || '', { mode: 'moa' });
+    if (convo.projectId && result.finalResult) {
+      projectManager.remember(convo.projectId, `Q: ${message}\nA: ${String(result.finalResult).slice(0, 1500)}`, { chatId: convo.chatId });
+    }
+
+    // Cache a good final result so an identical repeat replays instantly.
+    const finalOk = result.finalResult && result.finalResult.length > 12 && !/^\s*(coding|research|math\/reasoning) failed/i.test(result.finalResult);
+    if (finalOk) {
+      responseCache.set(moaCacheMsgs, moaCacheModel, 'moa', 0, {
+        fullText: result.finalResult,
+        taskCount: result.taskCount,
+        tasks: (result.plan && result.plan.tasks) || [],
+      }).catch(() => {});
+    }
 
     // ── Roll MoA usage into the shared HUD stats (chars/4 ≈ tokens) ───────────
     const nowMs = Date.now();
@@ -905,6 +1036,77 @@ app.get('/api/moa/stats', (req, res) => {
   const knowledgeStats = moa.knowledge.getStats();
   const moeStats = moa.moeRouter.getStats();
   res.json({ success: true, stats: { pipeline: stats, knowledge: knowledgeStats, moe: moeStats } });
+});
+
+// ─── Projects & Chats (Antigravity-style local workspaces) ───────────────────
+app.get('/api/projects', (req, res) => {
+  res.json({ success: true, projects: projectManager.list() });
+});
+
+app.post('/api/projects', (req, res) => {
+  const { name, folderPath } = req.body || {};
+  try {
+    const project = projectManager.create({ name, folderPath });
+    res.json({ success: true, project });
+  } catch (e) {
+    const status = ['BAD_PATH', 'NO_DIR', 'NOT_DIR'].includes(e.code) ? 400 : 500;
+    logger.warn('Project create failed', { error: e.message });
+    res.status(status).json({ success: false, error: e.message, code: e.code });
+  }
+});
+
+app.get('/api/projects/:id', (req, res) => {
+  const project = projectManager.get(req.params.id);
+  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+  res.json({ success: true, project: projectManager._public(project) });
+});
+
+app.post('/api/projects/:id/reindex', async (req, res) => {
+  const project = await projectManager.reindex(req.params.id);
+  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+  res.json({ success: true, project });
+});
+
+app.delete('/api/projects/:id', (req, res) => {
+  projectManager.remove(req.params.id);
+  res.json({ success: true });
+});
+
+app.get('/api/projects/:id/chats', (req, res) => {
+  if (!projectManager.get(req.params.id)) return res.status(404).json({ success: false, error: 'Project not found' });
+  res.json({ success: true, chats: projectManager.listChats(req.params.id) });
+});
+
+app.post('/api/projects/:id/chats', (req, res) => {
+  try {
+    const chat = projectManager.createChat(req.params.id, { title: (req.body || {}).title });
+    if (!chat) return res.status(404).json({ success: false, error: 'Project not found' });
+    res.json({ success: true, chat });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message, code: e.code });
+  }
+});
+
+app.get('/api/projects/:id/chats/:chatId', (req, res) => {
+  const chat = projectManager.getChat(req.params.id, req.params.chatId);
+  if (!chat) return res.status(404).json({ success: false, error: 'Chat not found' });
+  res.json({ success: true, chat: { id: chat.id, title: chat.title, createdAt: chat.createdAt, updatedAt: chat.updatedAt, history: chat.history.slice(-40), lastCachedPlan: chat.lastCachedPlan } });
+});
+
+app.patch('/api/projects/:id/chats/:chatId', (req, res) => {
+  const updated = projectManager.renameChat(req.params.id, req.params.chatId, (req.body || {}).title);
+  if (!updated) return res.status(404).json({ success: false, error: 'Chat not found' });
+  res.json({ success: true, chat: updated });
+});
+
+app.post('/api/projects/:id/chats/:chatId/clear', (req, res) => {
+  projectManager.clearChat(req.params.id, req.params.chatId);
+  res.json({ success: true });
+});
+
+app.delete('/api/projects/:id/chats/:chatId', (req, res) => {
+  projectManager.deleteChat(req.params.id, req.params.chatId);
+  res.json({ success: true });
 });
 
 // ─── Start Server ────────────────────────────────────────────────────────────
