@@ -303,6 +303,7 @@ document.addEventListener('DOMContentLoaded', () => {
           serverSession = data.session;
           statusEl.innerHTML = `<span style="color:var(--nvidia-green);">${data.session.id.slice(0, 8)}...</span>`;
           if (data.session.history && data.session.history.length > 0) {
+            modeHistories.simple = []; modeHistories.plan = []; modeHistories.build = []; modeHistories.swarm = []; modeHistories.moa = [];
             for (const msg of data.session.history) {
               const mode = msg.mode || 'plan';
               if (!modeHistories[mode]) modeHistories[mode] = [];
@@ -420,31 +421,83 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function stopProjectPoll() { if (projectPollTimer) { clearInterval(projectPollTimer); projectPollTimer = null; } }
 
-  async function selectProject(id) {
-    if (isGenerating) return;
-    activeProjectId = id || '';
-    localStorage.setItem('swarm_project_id', activeProjectId);
-    if (projectSelect) projectSelect.value = activeProjectId;
-
-    if (!activeProjectId) {
-      activeChatId = '';
-      localStorage.removeItem('swarm_chat_id');
-      chatsBlock.style.display = 'none';
-      projIndexStatus.style.display = 'none';
-      stopProjectPoll();
-      if (globalBackup) { modeHistories.simple = globalBackup.simple; modeHistories.moa = globalBackup.moa; globalBackup = null; }
-      renderChatViewport();
-      return;
-    }
-
-    if (!globalBackup) globalBackup = { simple: modeHistories.simple, moa: modeHistories.moa };
-    chatsBlock.style.display = '';
+  async function triggerNativeFinderPicker() {
     try {
-      const res = await fetch(`/api/projects/${activeProjectId}`);
+      const res = await fetch('/api/system/pick-folder', { method: 'POST' });
       const data = await res.json();
-      if (data.success) { renderProjectStatus(data.project); if (!(data.project.index && data.project.index.status === 'ready')) startProjectPoll(); }
+      if (data.success && data.folderPath) {
+        npPath.value = data.folderPath;
+        await createProjectFromForm();
+      }
+    } catch (e) {
+      console.warn('Native finder picker cancelled or failed', e);
+    }
+  }
+
+  async function loadWorkspaceFileTree(projectId) {
+    const treeContainer = document.getElementById('workspace-file-tree-container');
+    const treeEl = document.getElementById('workspace-file-tree');
+    if (!treeContainer || !treeEl) return;
+    if (!projectId) { treeContainer.style.display = 'none'; return; }
+
+    try {
+      const res = await fetch(`/api/projects/${projectId}/tree`);
+      const data = await res.json();
+      if (!data.success || !data.tree) return;
+      treeContainer.style.display = 'block';
+
+      const renderNode = (nodes) => {
+        return (nodes || []).map(item => {
+          if (item.type === 'directory') {
+            return `
+              <div class="tree-dir">
+                <div class="tree-item"><i class="fa-solid fa-folder"></i> <span>${escapeHtml(item.name)}</span></div>
+                <div style="padding-left:10px;">${renderNode(item.children)}</div>
+              </div>`;
+          }
+          return `<div class="tree-item tree-file" data-path="${escapeHtml(item.path)}"><i class="fa-solid fa-file-code"></i> <span>${escapeHtml(item.name)}</span></div>`;
+        }).join('');
+      };
+
+      treeEl.innerHTML = renderNode(data.tree) || `<div style="font-size:0.7rem;color:var(--text-dim);">Empty directory</div>`;
+
+      treeEl.querySelectorAll('.tree-file').forEach(el => {
+        el.addEventListener('click', () => openFileInEditor(projectId, el.dataset.path));
+      });
+    } catch (e) {
+      treeContainer.style.display = 'none';
+    }
+  }
+
+  async function openFileInEditor(projectId, relPath) {
+    try {
+      const res = await fetch(`/api/projects/${projectId}/file?path=${encodeURIComponent(relPath)}`);
+      const data = await res.json();
+      if (!data.success) return;
+
+      const fileNameEl = document.getElementById('current-file-name');
+      if (fileNameEl) fileNameEl.textContent = relPath;
+
+      const codeBody = document.getElementById('editor-code-body');
+      if (codeBody) {
+        codeBody.textContent = data.content;
+        try { hljs.highlightElement(codeBody); } catch (e) {}
+      }
+
+      switchIdeTab('editor');
     } catch (e) {}
-    await loadChats(true);
+  }
+
+  function switchIdeTab(tabName) {
+    document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.tab === tabName));
+    const ed = document.getElementById('editor-viewport'); if (ed) ed.style.display = tabName === 'editor' ? 'flex' : 'none';
+    const ch = document.getElementById('chat-viewport-container'); if (ch) ch.style.display = tabName === 'chat' ? 'flex' : 'none';
+    const pl = document.getElementById('plan-viewport'); if (pl) pl.style.display = tabName === 'plan' ? 'flex' : 'none';
+    const tm = document.getElementById('terminal-viewport'); if (tm) tm.style.display = tabName === 'terminal' ? 'flex' : 'none';
+    if (tabName === 'plan' && activeCachedPlan) {
+      const pb = document.getElementById('plan-body');
+      if (pb) pb.textContent = activeCachedPlan.planText;
+    }
   }
 
   async function loadChats(autoSelect) {
@@ -492,7 +545,6 @@ document.addEventListener('DOMContentLoaded', () => {
       const hist = (data.success && data.chat.history) ? data.chat.history : [];
       const thread = hist.filter(m => m.role === 'user' || m.role === 'assistant')
         .map(m => ({ role: m.role, content: m.content, meta: '' }));
-      // A project chat is one thread — share it across simple & moa views.
       modeHistories.simple = thread;
       modeHistories.moa = thread;
     } catch (e) {
@@ -542,8 +594,66 @@ document.addEventListener('DOMContentLoaded', () => {
     } finally { btn.disabled = false; btn.innerHTML = orig; }
   }
 
+  async function selectProject(id) {
+    if (isGenerating) return;
+    activeProjectId = id || '';
+    localStorage.setItem('swarm_project_id', activeProjectId);
+    if (projectSelect) projectSelect.value = activeProjectId;
+
+    if (!activeProjectId) {
+      activeChatId = '';
+      localStorage.removeItem('swarm_chat_id');
+      chatsBlock.style.display = 'none';
+      projIndexStatus.style.display = 'none';
+      stopProjectPoll();
+      loadWorkspaceFileTree('');
+      if (globalBackup) { modeHistories.simple = globalBackup.simple; modeHistories.moa = globalBackup.moa; globalBackup = null; }
+      renderChatViewport();
+      return;
+    }
+
+    if (!globalBackup) globalBackup = { simple: modeHistories.simple, moa: modeHistories.moa };
+    chatsBlock.style.display = '';
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}`);
+      const data = await res.json();
+      if (data.success) { renderProjectStatus(data.project); if (!(data.project.index && data.project.index.status === 'ready')) startProjectPoll(); }
+    } catch (e) {}
+    await loadChats(true);
+    loadWorkspaceFileTree(activeProjectId);
+  }
+
   function initWorkspace() {
     if (!projectSelect) return;
+    
+    // 3-Panel Retractable Toggles
+    const sidebar = document.getElementById('left-sidebar');
+    const drawer = document.getElementById('right-drawer');
+
+    const btnToggleSidebar = document.getElementById('btn-toggle-sidebar');
+    if (btnToggleSidebar) btnToggleSidebar.addEventListener('click', () => sidebar.classList.toggle('collapsed'));
+
+    const logo = document.getElementById('brand-logo');
+    if (logo) logo.addEventListener('click', () => sidebar.classList.toggle('collapsed'));
+
+    const btnToggleDrawer = document.getElementById('btn-toggle-drawer');
+    if (btnToggleDrawer) btnToggleDrawer.addEventListener('click', () => drawer.classList.toggle('collapsed'));
+
+    const btnCloseDrawer = document.getElementById('btn-close-drawer');
+    if (btnCloseDrawer) btnCloseDrawer.addEventListener('click', () => drawer.classList.add('collapsed'));
+
+    // Viewport Tabs
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchIdeTab(btn.dataset.tab));
+    });
+
+    // Native Finder Picker & File Upload
+    const btnNativeFinder = document.getElementById('btn-native-finder');
+    if (btnNativeFinder) btnNativeFinder.addEventListener('click', triggerNativeFinderPicker);
+
+    const btnOpenFinderModal = document.getElementById('btn-open-finder-modal');
+    if (btnOpenFinderModal) btnOpenFinderModal.addEventListener('click', triggerNativeFinderPicker);
+
     document.getElementById('btn-new-project').addEventListener('click', () => {
       newProjectForm.style.display = newProjectForm.style.display === 'none' ? 'flex' : 'none';
       if (newProjectForm.style.display === 'flex') npPath.focus();
@@ -1335,6 +1445,10 @@ document.addEventListener('DOMContentLoaded', () => {
               messagesContainer.scrollTop = messagesContainer.scrollHeight;
             } else if (data.type === 'moa_done') {
               if (!finalText) finalText = data.finalResult || '';
+              if (finalText) {
+                if (!Array.isArray(modeHistories[activeMode])) modeHistories[activeMode] = [];
+                modeHistories[activeMode].push({ role: 'assistant', content: finalText });
+              }
               markMoaStepDone('aggregator');
               clearInterval(elapsedTimer);
               // Dim the working panels so the final answer is the focus (covers the
