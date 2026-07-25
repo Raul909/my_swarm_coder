@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Swarm AI — Orchestrator & Coder (NIM · OpenRouter · Ollama)</title>
+  <title>Antigravity Swarm IDE & Agent (NIM · OpenRouter · Ollama)</title>
   <!-- Google Fonts: Outfit, Inter & Fira Code -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,11 +20,14 @@
   <div class="app-container">
     <!-- Minimalist Topbar HUD -->
     <header class="topbar-hud">
-      <div class="brand">
-        <div class="logo-icon"><i class="fa-solid fa-bolt"></i></div>
-        <div class="brand-text">
-          <span class="title">Swarm AI Engine</span>
-          <span class="subtitle">NVIDIA NIM · OpenRouter · Ollama</span>
+      <div class="brand-group">
+        <button class="btn-icon-rail" id="btn-toggle-sidebar" title="Toggle Sidebar (Cmd+B)"><i class="fa-solid fa-bars"></i></button>
+        <div class="brand" id="brand-logo" title="Antigravity Swarm IDE">
+          <div class="logo-icon"><i class="fa-solid fa-bolt"></i></div>
+          <div class="brand-text">
+            <span class="title">Antigravity Swarm IDE</span>
+            <span class="subtitle">NVIDIA NIM · OpenRouter · Ollama</span>
+          </div>
         </div>
       </div>
 
@@ -58,7 +61,7 @@
           <i class="fa-solid fa-piggy-bank icon-emerald"></i>
           <div class="hud-data">
             <span class="hud-val" id="hud-savings">$0.00</span>
-            <span class="hud-lbl">Free Credits Saved</span>
+            <span class="hud-lbl">Saved</span>
           </div>
         </div>
 
@@ -66,17 +69,25 @@
           <i class="fa-solid fa-arrows-rotate"></i>
           <span>Sync Keys</span>
         </button>
+
+        <button class="btn-toggle-drawer" id="btn-toggle-drawer" title="Toggle Swarm Agent (Cmd+J)">
+          <i class="fa-solid fa-brain"></i>
+          <span>Swarm Agent</span>
+        </button>
       </div>
     </header>
 
     <div class="main-layout">
-      <!-- Sidebar Control Panel -->
-      <aside class="sidebar">
+      <!-- Left Retractable Sidebar -->
+      <aside class="sidebar" id="left-sidebar">
         <!-- Workspace / Projects (Antigravity-style local folders + multi-chat) -->
         <div class="sidebar-section" id="workspace-section">
           <div class="section-title" style="display:flex; justify-content:space-between; align-items:center;">
             <span><i class="fa-solid fa-folder-tree"></i> Workspace</span>
-            <button class="btn-mini" id="btn-new-project" title="Add a local project folder"><i class="fa-solid fa-plus"></i></button>
+            <div style="display:flex; gap:4px;">
+              <button class="btn-mini primary" id="btn-native-finder" title="Open native Finder window to select folder"><i class="fa-solid fa-folder-open"></i> Finder</button>
+              <button class="btn-mini" id="btn-new-project" title="Add a local project folder"><i class="fa-solid fa-plus"></i></button>
+            </div>
           </div>
 
           <select id="project-select" class="custom-select" style="margin-bottom:8px;">
@@ -87,16 +98,24 @@
           <div id="new-project-form" class="np-form" style="display:none;">
             <input type="text" id="np-path" class="np-input" placeholder="/Users/you/path/to/project" autocomplete="off" spellcheck="false" />
             <input type="text" id="np-name" class="np-input" placeholder="Project name (optional)" autocomplete="off" />
+            <input type="file" id="np-file-picker" webkitdirectory directory style="display:none;" />
             <div class="np-actions">
-              <button class="btn-mini primary" id="np-create"><i class="fa-solid fa-folder-plus"></i> Index folder</button>
+              <button class="btn-mini primary" id="btn-open-finder-modal"><i class="fa-solid fa-folder-open"></i> Open Finder...</button>
+              <button class="btn-mini" id="np-create"><i class="fa-solid fa-folder-plus"></i> Index folder</button>
               <button class="btn-mini" id="np-cancel">Cancel</button>
             </div>
-            <div class="np-hint">The server reads this local path and indexes its code/text files into a private per-project vector store for RAG.</div>
+            <div class="np-hint">Select a local directory to index code &amp; text files into vector store for RAG.</div>
             <div class="np-error" id="np-error" style="display:none;"></div>
           </div>
 
           <!-- Active project index status -->
           <div id="project-index-status" class="proj-index" style="display:none;"></div>
+
+          <!-- Workspace File Tree Explorer -->
+          <div id="workspace-file-tree-container" class="file-tree-container" style="display:none;">
+            <div class="tree-head"><i class="fa-solid fa-folder"></i> Codebase Files</div>
+            <div id="workspace-file-tree" class="file-tree"></div>
+          </div>
 
           <!-- Chats within the active project -->
           <div id="chats-block" style="display:none;">
@@ -129,7 +148,7 @@
             </button>
           </div>
 
-          <!-- Fast MoA toggle (only relevant to the MoA pipeline) -->
+          <!-- Fast MoA toggle -->
           <div class="fast-toggle-row" id="fast-toggle-row" style="display:none;">
             <label class="fast-toggle" title="Skip the critic + web research and route every agent to the fastest model">
               <input type="checkbox" id="fast-mode-toggle" />
@@ -173,110 +192,78 @@
           </select>
         </div>
 
-        <!-- Key & Provider Pool Inspector -->
+        <!-- Key Pool Inspector -->
         <div class="sidebar-section">
           <div class="section-title">
             <span><i class="fa-solid fa-key"></i> Key & Provider Pool</span>
             <span class="badge" id="key-count-badge">9 Instances</span>
           </div>
           <div class="key-pool-list" id="key-pool-list">
-            <!-- Populated via JavaScript -->
             <div class="key-item-skeleton">Loading keys...</div>
           </div>
         </div>
 
-        <!-- Memory Pipeline Stats & Session Reset -->
+        <!-- Memory Pipeline & Session Stats -->
         <div class="sidebar-section">
           <div class="section-title" style="display:flex; justify-content:space-between; align-items:center;">
-            <span><i class="fa-solid fa-brain"></i> Memory Pipeline</span>
+            <span><i class="fa-solid fa-brain"></i> Memory & Session</span>
             <button class="btn-clear-session" id="btn-clear-session" title="Clear chat session and cached plan memory" style="background:rgba(239,68,68,0.15); border:1px solid rgba(239,68,68,0.3); color:#fca5a5; padding:3px 8px; border-radius:4px; font-size:0.7em; cursor:pointer; display:flex; align-items:center; gap:4px;">
               <i class="fa-solid fa-trash-can"></i> Reset
             </button>
           </div>
           <div class="memory-card">
             <div class="mem-stat"><span class="lbl">Plan Cache:</span> <span class="val" id="mem-plan-status" style="color:var(--text-dim);">No Plan Cached</span></div>
-            <div class="mem-stat"><span class="lbl">Conventions:</span> <span class="val" id="mem-rules">4 Active Rules</span></div>
-            <div class="mem-stat"><span class="lbl">Tasks Logged:</span> <span class="val" id="mem-tasks">0</span></div>
-          </div>
-        </div>
-
-        <!-- Session & Cache Stats -->
-        <div class="sidebar-section">
-          <div class="section-title"><i class="fa-solid fa-database"></i> Session & Cache</div>
-          <div class="memory-card">
             <div class="mem-stat"><span class="lbl">Session:</span> <span class="val" id="session-status" style="font-size:0.7em;">Initializing...</span></div>
-            <div class="mem-stat"><span class="lbl">Cache:</span> <span class="val" id="cache-status" style="color:var(--text-dim);">--</span></div>
-            <div class="mem-stat"><span class="lbl">Hit Rate:</span> <span class="val" id="cache-hitrate" style="color:var(--text-dim);">--</span></div>
-          </div>
-        </div>
-
-        <!-- MoA Pipeline Status -->
-        <div class="sidebar-section">
-          <div class="section-title"><i class="fa-solid fa-diagram-project"></i> MoA Pipeline</div>
-          <div class="memory-card" id="moa-status-card">
-            <div class="mem-stat"><span class="lbl">Status:</span> <span class="val" id="moa-status">Idle</span></div>
-            <div class="mem-stat"><span class="lbl">Agents:</span> <span class="val" id="moa-agents">0</span></div>
-            <div class="mem-stat"><span class="lbl">Stage:</span> <span class="val" id="moa-stage">--</span></div>
-            <div class="mem-stat"><span class="lbl">Knowledge:</span> <span class="val" id="moa-kb-docs" style="color:var(--text-dim);">0</span></div>
-            <div class="mem-stat"><span class="lbl">Provider:</span> <span class="val" id="active-provider" style="color:var(--nvidia-green);">NIM</span></div>
-          </div>
-          <div id="moa-pipeline-vis" style="display:none; margin-top:8px;">
-            <div class="moa-pipeline">
-              <div class="moa-step" data-step="planner"><i class="fa-solid fa-sitemap"></i> Planner</div>
-              <div class="moa-arrow">→</div>
-              <div class="moa-step" data-step="knowledge"><i class="fa-solid fa-database"></i> Knowledge</div>
-              <div class="moa-arrow">→</div>
-              <div class="moa-step" data-step="research"><i class="fa-solid fa-magnifying-glass"></i> Research</div>
-              <div class="moa-arrow">→</div>
-              <div class="moa-step" data-step="coding"><i class="fa-solid fa-code"></i> Coding</div>
-              <div class="moa-arrow">→</div>
-              <div class="moa-step" data-step="math"><i class="fa-solid fa-calculator"></i> Math</div>
-              <div class="moa-arrow">→</div>
-              <div class="moa-step" data-step="critic"><i class="fa-solid fa-clipboard-check"></i> Critic</div>
-              <div class="moa-arrow">→</div>
-              <div class="moa-step" data-step="aggregator"><i class="fa-solid fa-merge"></i> Aggregate</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Provider Status -->
-        <div class="sidebar-section">
-          <div class="section-title"><i class="fa-solid fa-server"></i> Provider Health</div>
-          <div class="key-pool-list" id="provider-status-list">
-            <div class="key-item-skeleton">Loading providers...</div>
+            <div class="mem-stat"><span class="lbl">Cache Hit:</span> <span class="val" id="cache-hitrate" style="color:var(--text-dim);">--</span></div>
           </div>
         </div>
       </aside>
 
-      <!-- Main Chat & Terminal Area -->
-      <main class="chat-viewport">
+      <!-- Center IDE Core Stage -->
+      <main class="ide-stage">
         <!-- Header Bar with Viewport Tabs -->
         <div class="chat-header">
           <div style="display:flex; align-items:center; gap:12px;">
-            <div class="active-agent-badge">
-              <span class="dot pulse"></span>
-              <span id="active-agent-label">Simple Execute (Fast Agentic Coder)</span>
-            </div>
             <div class="viewport-tabs">
-              <button class="tab-btn active" id="tab-chat"><i class="fa-solid fa-comments"></i> Chat Canvas</button>
-              <button class="tab-btn" id="tab-terminal"><i class="fa-solid fa-terminal"></i> Agent CLI Terminal</button>
+              <button class="tab-btn active" id="tab-editor" data-tab="editor"><i class="fa-solid fa-code"></i> Code Editor</button>
+              <button class="tab-btn" id="tab-chat" data-tab="chat"><i class="fa-solid fa-comments"></i> Chat Canvas</button>
+              <button class="tab-btn" id="tab-plan" data-tab="plan"><i class="fa-solid fa-file-signature"></i> Active Plan</button>
+              <button class="tab-btn" id="tab-terminal" data-tab="terminal"><i class="fa-solid fa-terminal"></i> Terminal CLI</button>
             </div>
           </div>
-          <div class="live-stream-stats" id="live-stream-stats" style="display: none;">
-            <span class="stat"><i class="fa-solid fa-bolt"></i> Active Key: <strong id="current-key-name">NIM_KEY_1</strong></span>
-            <span class="stat"><i class="fa-solid fa-stopwatch"></i> TTFT: <strong id="current-ttft">--</strong></span>
-            <span class="stat"><i class="fa-solid fa-gauge-high"></i> Speed: <strong id="current-tps">--</strong></span>
+          <div class="active-agent-badge">
+            <span class="dot pulse"></span>
+            <span id="active-agent-label">Simple Execute (Fast Agentic Coder)</span>
+          </div>
+        </div>
+
+        <!-- Center Editor Viewport -->
+        <div id="editor-viewport" class="editor-viewport" style="display:flex; flex-direction:column; flex:1; height:calc(100% - 60px);">
+          <div class="editor-tabs-bar" id="editor-tabs">
+            <div class="editor-tab active" id="current-file-tab"><i class="fa-solid fa-file-code"></i> <span id="current-file-name">no file selected</span></div>
+          </div>
+          <div class="editor-code-container">
+            <pre class="editor-code"><code id="editor-code-body" class="language-javascript">// Select a file from the workspace file tree on the left sidebar to view/edit code here.</code></pre>
+          </div>
+        </div>
+
+        <!-- Plan Viewport -->
+        <div id="plan-viewport" class="plan-viewport" style="display:none; flex-direction:column; flex:1; padding:20px; overflow-y:auto;">
+          <div class="plan-card" style="background:#0f172a; border:1px solid rgba(255,255,255,0.1); border-radius:8px; padding:20px;">
+            <h3><i class="fa-solid fa-file-signature" style="color:var(--nvidia-green);"></i> Active Execution Plan</h3>
+            <div id="plan-body" style="margin-top:14px; font-family:'Fira Code', monospace; font-size:0.85em; white-space:pre-wrap; color:#cbd5e1;">
+              No cached execution plan active. Run a query in Plan Mode or MoA Mode to generate a plan.
+            </div>
           </div>
         </div>
 
         <!-- Chat Viewport Container -->
-        <div id="chat-viewport-container" style="display:flex; flex-direction:column; flex:1; height:calc(100% - 60px);">
-          <!-- Messages History -->
+        <div id="chat-viewport-container" style="display:none; flex-direction:column; flex:1; height:calc(100% - 60px);">
           <div class="messages-container" id="messages-container">
             <div class="welcome-banner">
               <div class="welcome-icon"><i class="fa-solid fa-layer-group"></i></div>
-              <h2>State-of-the-Art Swarm AI System</h2>
-              <p>Integrated NVIDIA NIM keys, OpenRouter, and Ollama Local for ultra-fast streaming & multi-agent execution.</p>
+              <h2>Antigravity IDE &amp; Swarm Agent</h2>
+              <p>Integrated NVIDIA NIM keys, OpenRouter, and Ollama Local for ultra-fast streaming &amp; multi-agent execution.</p>
               <div class="quick-prompts">
                 <button class="prompt-chip" data-prompt="Plan a resilient microservices architecture with JWT, OAuth2, and circuit breaker patterns.">
                   <i class="fa-solid fa-sitemap"></i> Plan Microservice Architecture
@@ -290,23 +277,9 @@
               </div>
             </div>
           </div>
-
-          <!-- Input Bar -->
-          <div class="chat-input-bar">
-            <div class="input-wrapper">
-              <textarea id="user-input" placeholder="Enter request for Plan Mode or Build Mode... (Cmd+Enter to send)" rows="1"></textarea>
-              <button id="send-btn" class="send-btn" title="Send message">
-                <i class="fa-solid fa-paper-plane"></i>
-              </button>
-            </div>
-            <div class="input-footer">
-              <span class="input-hint"><i class="fa-regular fa-keyboard"></i> <strong>Shift+Enter</strong> for newline • <strong>Cmd/Ctrl+Enter</strong> to send</span>
-              <span class="status-indicator" id="status-indicator"><i class="fa-solid fa-circle-check"></i> System Ready</span>
-            </div>
-          </div>
         </div>
 
-        <!-- Claude Code / Command Code Interactive Terminal Viewport -->
+        <!-- Terminal Viewport -->
         <div class="terminal-viewport" id="terminal-viewport" style="display:none; flex-direction:column; flex:1; height:calc(100% - 60px); background:#080c14; border-radius:12px; border:1px solid rgba(255,255,255,0.08); overflow:hidden; font-family:'Fira Code', monospace;">
           <div class="terminal-header" style="background:#0f172a; padding:10px 16px; border-bottom:1px solid rgba(255,255,255,0.08); display:flex; align-items:center; justify-content:space-between;">
             <div class="window-dots" style="display:flex; gap:6px;">
@@ -314,7 +287,7 @@
               <span class="dot yellow" style="width:10px; height:10px; border-radius:50%; background:#f59e0b;"></span>
               <span class="dot green" style="width:10px; height:10px; border-radius:50%; background:#10b981;"></span>
             </div>
-            <div class="terminal-title" style="font-size:0.8em; color:#9ca3af; font-weight:500;">opencode-swarm@local: ~ (zsh cli)</div>
+            <div class="terminal-title" style="font-size:0.8em; color:#9ca3af; font-weight:500;">antigravity-swarm@local: ~ (zsh cli)</div>
             <div style="font-size:0.75em; color:var(--nvidia-green); font-weight:600;"><i class="fa-solid fa-terminal"></i> CLI Active</div>
           </div>
           <div class="terminal-body" id="terminal-body" style="flex:1; padding:16px; overflow-y:auto; font-size:0.85em; line-height:1.6; color:#e2e8f0; display:flex; flex-direction:column; gap:8px;">
@@ -330,11 +303,86 @@
             <div class="term-line" style="color:#64748b;">Supported commands: <span style="color:#10b981;">swarm status</span>, <span style="color:#10b981;">swarm sync</span>, <span style="color:#10b981;">swarm plan &lt;query&gt;</span>, <span style="color:#10b981;">swarm build &lt;query&gt;</span>, <span style="color:#10b981;">swarm memory</span>, <span style="color:#10b981;">clear</span>.</div>
           </div>
           <div class="terminal-input-row" style="padding:12px 16px; background:#0b1120; border-top:1px solid rgba(255,255,255,0.08); display:flex; align-items:center; gap:10px;">
-            <span class="term-prompt" style="color:var(--nvidia-green); font-weight:600; white-space:nowrap;">opencode-swarm ❯</span>
-            <input type="text" id="term-input" class="term-input" placeholder="Type CLI command... (e.g. swarm sync, swarm status, swarm plan Write API)" style="flex:1; background:transparent; border:none; outline:none; color:#fff; font-family:'Fira Code', monospace; font-size:0.9em;" autocomplete="off" spellcheck="false" />
+            <span class="term-prompt" style="color:var(--nvidia-green); font-weight:600; white-space:nowrap;">antigravity-swarm ❯</span>
+            <input type="text" id="term-input" class="term-input" placeholder="Type CLI command..." style="flex:1; background:transparent; border:none; outline:none; color:#fff; font-family:'Fira Code', monospace; font-size:0.9em;" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+
+        <!-- Integrated Chat Input Bar -->
+        <div class="chat-input-bar">
+          <div class="input-wrapper">
+            <textarea id="user-input" placeholder="Ask Swarm Agent or enter coding prompt... (Cmd+Enter to send)" rows="1"></textarea>
+            <button id="send-btn" class="send-btn" title="Send message">
+              <i class="fa-solid fa-paper-plane"></i>
+            </button>
+          </div>
+          <div class="input-footer">
+            <span class="input-hint"><i class="fa-regular fa-keyboard"></i> <strong>Shift+Enter</strong> for newline • <strong>Cmd/Ctrl+Enter</strong> to send</span>
+            <span class="status-indicator" id="status-indicator"><i class="fa-solid fa-circle-check"></i> System Ready</span>
           </div>
         </div>
       </main>
+
+      <!-- Right Swarm Agent Drawer ("Thinking Out Loud") -->
+      <aside class="right-drawer" id="right-drawer">
+        <div class="drawer-header">
+          <div class="drawer-title"><i class="fa-solid fa-brain"></i> Swarm Agent — Thinking</div>
+          <button class="btn-mini" id="btn-close-drawer" title="Close Drawer"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="drawer-body">
+          <div class="live-stream-stats" id="live-stream-stats" style="margin-bottom:12px;">
+            <span class="stat"><i class="fa-solid fa-bolt"></i> Key: <strong id="current-key-name">Auto</strong></span>
+            <span class="stat"><i class="fa-solid fa-stopwatch"></i> TTFT: <strong id="current-ttft">--</strong></span>
+            <span class="stat"><i class="fa-solid fa-gauge-high"></i> Speed: <strong id="current-tps">--</strong></span>
+          </div>
+
+          <!-- MoA Stage Visualizer -->
+          <div class="drawer-section">
+            <div class="drawer-section-title"><i class="fa-solid fa-diagram-project"></i> MoA Execution Stage</div>
+            <div class="memory-card" id="moa-status-card">
+              <div class="mem-stat"><span class="lbl">Status:</span> <span class="val" id="moa-status">Idle</span></div>
+              <div class="mem-stat"><span class="lbl">Agents:</span> <span class="val" id="moa-agents">0</span></div>
+              <div class="mem-stat"><span class="lbl">Stage:</span> <span class="val" id="moa-stage">--</span></div>
+              <div class="mem-stat"><span class="lbl">Knowledge:</span> <span class="val" id="moa-kb-docs" style="color:var(--text-dim);">0</span></div>
+              <div class="mem-stat"><span class="lbl">Provider:</span> <span class="val" id="active-provider" style="color:var(--nvidia-green);">NIM</span></div>
+            </div>
+            <div id="moa-pipeline-vis" style="display:none; margin-top:8px;">
+              <div class="moa-pipeline">
+                <div class="moa-step" data-step="planner"><i class="fa-solid fa-sitemap"></i> Planner</div>
+                <div class="moa-arrow">→</div>
+                <div class="moa-step" data-step="knowledge"><i class="fa-solid fa-database"></i> Knowledge</div>
+                <div class="moa-arrow">→</div>
+                <div class="moa-step" data-step="research"><i class="fa-solid fa-magnifying-glass"></i> Research</div>
+                <div class="moa-arrow">→</div>
+                <div class="moa-step" data-step="coding"><i class="fa-solid fa-code"></i> Coding</div>
+                <div class="moa-arrow">→</div>
+                <div class="moa-step" data-step="math"><i class="fa-solid fa-calculator"></i> Math</div>
+                <div class="moa-arrow">→</div>
+                <div class="moa-step" data-step="critic"><i class="fa-solid fa-clipboard-check"></i> Critic</div>
+                <div class="moa-arrow">→</div>
+                <div class="moa-step" data-step="aggregator"><i class="fa-solid fa-merge"></i> Aggregate</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Thinking Trace Stream -->
+          <div class="drawer-section">
+            <div class="drawer-section-title"><i class="fa-solid fa-stream"></i> Real-Time Thinking Stream</div>
+            <div id="thinking-stream-container" class="thinking-stream-container">
+              <div class="thinking-placeholder">Agent reasoning thoughts will stream live here.</div>
+            </div>
+          </div>
+
+          <!-- Provider Health Monitor -->
+          <div class="drawer-section">
+            <div class="drawer-section-title"><i class="fa-solid fa-server"></i> Provider Health</div>
+            <div class="key-pool-list" id="provider-status-list">
+              <div class="key-item-skeleton">Loading providers...</div>
+            </div>
+          </div>
+        </div>
+      </aside>
     </div>
   </div>
 
@@ -342,7 +390,7 @@
   <div class="modal-overlay" id="key-modal" style="display: none;">
     <div class="modal-content">
       <div class="modal-header">
-        <h3><i class="fa-solid fa-shield-halved"></i> Key & Provider Health Inspector</h3>
+        <h3><i class="fa-solid fa-shield-halved"></i> Key &amp; Provider Health Inspector</h3>
         <button class="close-modal" id="close-modal"><i class="fa-solid fa-xmark"></i></button>
       </div>
       <div class="modal-body">
@@ -354,7 +402,7 @@
     </div>
   </div>
 
-  <!-- Live Code Preview Panel (Claude-artifacts style) -->
+  <!-- Live Code Preview Panel -->
   <div class="preview-panel" id="preview-panel" style="display:none;">
     <div class="preview-header">
       <div class="preview-title"><i class="fa-solid fa-eye"></i> <span id="preview-title-text">Live Preview</span></div>

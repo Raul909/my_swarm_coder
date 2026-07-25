@@ -1378,3 +1378,100 @@ body {
 .fast-toggle input:checked ~ .fast-toggle-text { color: #d4f58a; }
 .fast-toggle-text .fa-bolt { color: var(--yellow-accent); }
 .fast-toggle-hint { font-size: 0.64rem; color: var(--text-dim); font-weight: 400; }
+
+/* ─── 3-Panel Antigravity IDE & Swarm Agent Retractable Layout ─────────────────── */
+.brand-group { display: flex; align-items: center; gap: 12px; }
+.btn-icon-rail {
+  background: rgba(255,255,255,0.06); border: 1px solid var(--border-color); color: var(--text-main);
+  width: 34px; height: 34px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  transition: var(--transition);
+}
+.btn-icon-rail:hover { background: rgba(255,255,255,0.12); border-color: var(--border-hover); }
+
+.btn-toggle-drawer {
+  background: rgba(99,102,241,0.15); border: 1px solid rgba(99,102,241,0.35); color: #a5b4fc;
+  padding: 6px 12px; border-radius: 8px; font-size: 0.78rem; font-weight: 600; cursor: pointer;
+  display: flex; align-items: center; gap: 6px; transition: var(--transition);
+}
+.btn-toggle-drawer:hover { background: rgba(99,102,241,0.25); color: #c7d2fe; }
+
+.main-layout { display: flex; flex: 1; overflow: hidden; position: relative; }
+
+/* Left Retractable Sidebar */
+.sidebar {
+  width: 310px; flex-shrink: 0; background: var(--bg-sidebar); border-right: 1px solid var(--border-color);
+  display: flex; flex-direction: column; gap: 16px; padding: 16px; overflow-y: auto;
+  transition: width 0.25s cubic-bezier(0.4, 0, 0.2, 1), padding 0.25s ease;
+}
+.sidebar.collapsed {
+  width: 54px; padding: 12px 6px; overflow: hidden;
+}
+.sidebar.collapsed .sidebar-section > *:not(.section-title) { display: none !important; }
+.sidebar.collapsed .section-title span:not(:first-child),
+.sidebar.collapsed .section-title .mode-hint-kbd { display: none !important; }
+.sidebar.collapsed .section-title { font-size: 1.1rem; justify-content: center; padding: 6px 0; }
+.sidebar.collapsed .mode-info { display: none !important; }
+.sidebar.collapsed .mode-btn { justify-content: center; padding: 10px 0; }
+.sidebar.collapsed .brand-text { display: none !important; }
+
+/* Center IDE Stage */
+.ide-stage {
+  flex: 1; display: flex; flex-direction: column; background: #0b1120; min-width: 0; overflow: hidden;
+}
+
+/* Right Swarm Agent Drawer */
+.right-drawer {
+  width: 340px; flex-shrink: 0; background: rgba(11, 16, 26, 0.96); border-left: 1px solid var(--border-color);
+  display: flex; flex-direction: column; backdrop-filter: blur(12px);
+  transition: width 0.25s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s ease;
+}
+.right-drawer.collapsed { width: 0px; opacity: 0; overflow: hidden; border-left: none; }
+
+.drawer-header {
+  display: flex; align-items: center; justify-content: space-between; padding: 12px 16px;
+  background: #0f172a; border-bottom: 1px solid var(--border-color);
+}
+.drawer-title { font-size: 0.85rem; font-weight: 700; color: #f3f4f6; display: flex; align-items: center; gap: 8px; }
+.drawer-title i { color: var(--openrouter-indigo); }
+.drawer-body { flex: 1; padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.drawer-section { display: flex; flex-direction: column; gap: 8px; }
+.drawer-section-title { font-size: 0.72rem; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; display: flex; align-items: center; gap: 6px; }
+
+.thinking-stream-container {
+  background: #080c14; border: 1px solid var(--border-color); border-radius: var(--radius-sm);
+  padding: 10px 12px; max-height: 260px; overflow-y: auto; font-family: var(--font-mono); font-size: 0.78rem; color: #cbd5e1;
+}
+.thinking-placeholder { color: var(--text-dim); font-size: 0.75rem; font-style: italic; }
+
+/* File Tree & IDE Editor */
+.file-tree-container {
+  background: rgba(0,0,0,0.2); border: 1px solid var(--border-color); border-radius: var(--radius-sm);
+  padding: 8px; margin-bottom: 8px; max-height: 220px; overflow-y: auto;
+}
+.tree-head { font-size: 0.7rem; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 6px; }
+.file-tree { display: flex; flex-direction: column; gap: 2px; }
+.tree-item {
+  display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; cursor: pointer;
+  font-size: 0.76rem; color: var(--text-muted); font-family: var(--font-mono); transition: var(--transition);
+}
+.tree-item:hover { background: rgba(255,255,255,0.06); color: #fff; }
+.tree-item.active { background: rgba(118,185,0,0.15); color: #d4f58a; }
+.tree-item i { font-size: 0.82rem; width: 14px; text-align: center; }
+.tree-item .fa-folder { color: #f59e0b; }
+.tree-item .fa-file-code { color: #38bdf8; }
+
+.editor-viewport { display: flex; flex-direction: column; flex: 1; height: 100%; }
+.editor-tabs-bar {
+  display: flex; background: #0f172a; border-bottom: 1px solid var(--border-color); padding: 0 12px; gap: 4px; align-items: flex-end;
+}
+.editor-tab {
+  padding: 8px 14px; font-size: 0.78rem; font-family: var(--font-mono); color: var(--text-muted);
+  border-bottom: 2px solid transparent; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: var(--transition);
+}
+.editor-tab:hover { color: #fff; }
+.editor-tab.active { color: #fff; border-bottom-color: var(--nvidia-green); background: rgba(255,255,255,0.03); }
+.editor-code-container {
+  flex: 1; overflow: auto; background: #0d1117; padding: 16px; font-family: var(--font-mono); font-size: 0.85rem; line-height: 1.6;
+}
+.editor-code { margin: 0; background: transparent !important; padding: 0 !important; }
+
