@@ -21,7 +21,11 @@ const CODE_EXT = new Set([
   '.txt', '.rst', '.xml', '.gradle', '.tf', '.lua', '.r', '.dart', '.ex', '.exs', '.clj',
   '.astro', '.proto', '.graphql', '.prisma',
 ]);
-const BASENAME_ALLOW = new Set(['Dockerfile', 'Makefile', 'README', 'LICENSE', '.gitignore', '.env.example']);
+const BASENAME_ALLOW = new Set([
+  'Dockerfile', 'Makefile', 'README', 'LICENSE', '.gitignore', '.env', '.env.local', '.env.example',
+  'package.json', 'package-lock.json', 'tsconfig.json', 'jsconfig.json', 'Cargo.toml', 'pyproject.toml',
+  'go.mod', 'go.sum', 'Gemfile', 'requirements.txt', 'docker-compose.yml', 'docker-compose.yaml',
+]);
 
 const IGNORE_DIRS = new Set([
   'node_modules', '.git', '.svn', '.hg', 'dist', 'build', 'out', '.next', '.nuxt', '.cache',
@@ -60,7 +64,6 @@ class ProjectManager {
       if (fs.existsSync(INDEX_FILE)) {
         const arr = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8'));
         for (const p of arr) {
-          // A crash mid-index would leave status stuck; treat as done-with-what-we-have.
           if (p.index && p.index.status === 'indexing') p.index.status = 'ready';
           this.projects.set(p.id, p);
         }
@@ -103,11 +106,18 @@ class ProjectManager {
 
   get(id) { return this.projects.get(id) || null; }
 
+  _sanitizePath(rawPath) {
+    if (!rawPath || typeof rawPath !== 'string') return '';
+    let cleaned = rawPath.trim().replace(/^['"]|['"]$/g, '');
+    cleaned = cleaned.replace(/^~(?=$|\/)/, process.env.HOME || '~');
+    return path.resolve(cleaned);
+  }
+
   create({ name, folderPath }) {
     if (!folderPath || typeof folderPath !== 'string') {
       const err = new Error('folderPath is required'); err.code = 'BAD_PATH'; throw err;
     }
-    const abs = path.resolve(folderPath.replace(/^~(?=$|\/)/, process.env.HOME || '~'));
+    const abs = this._sanitizePath(folderPath);
     let stat;
     try { stat = fs.statSync(abs); } catch (e) {
       const err = new Error(`Folder not found: ${abs}`); err.code = 'NO_DIR'; throw err;
@@ -124,14 +134,17 @@ class ProjectManager {
       folderPath: abs,
       createdAt: now,
       updatedAt: now,
+      fileHashes: {},
       index: { status: 'pending', files: 0, chunks: 0, skipped: 0, startedAt: null, finishedAt: null },
     };
     fs.mkdirSync(this._chatsDir(id), { recursive: true });
     this.projects.set(id, meta);
     this._saveIndex();
 
-    // Index in the background so create returns immediately; UI polls for status.
-    setImmediate(() => this._indexFolder(id).catch(e => logger.error('Index error', { id, error: e.message })));
+    setImmediate(() => this._indexFolder(id).catch(e => {
+      logger.error('Index error', { id, error: e.message });
+      if (meta) { meta.index.status = 'error'; meta.index.error = e.message; this._saveIndex(); }
+    }));
     return this._public(meta);
   }
 
@@ -139,9 +152,13 @@ class ProjectManager {
     const meta = this.get(id);
     if (!meta) return null;
     this._store(id).clear();
+    meta.fileHashes = {};
     meta.index = { status: 'pending', files: 0, chunks: 0, skipped: 0, startedAt: null, finishedAt: null };
     this._saveIndex();
-    setImmediate(() => this._indexFolder(id).catch(e => logger.error('Reindex error', { id, error: e.message })));
+    setImmediate(() => this._indexFolder(id).catch(e => {
+      logger.error('Reindex error', { id, error: e.message });
+      if (meta) { meta.index.status = 'error'; meta.index.error = e.message; this._saveIndex(); }
+    }));
     return this._public(meta);
   }
 
@@ -152,7 +169,6 @@ class ProjectManager {
     this._saveIndex();
   }
 
-  // ── Folder walk + chunk + embed ────────────────────────────────────────────
   _walk(dir, out, skipped) {
     if (out.length >= MAX_FILES) return;
     let entries;
@@ -161,13 +177,12 @@ class ProjectManager {
       if (out.length >= MAX_FILES) return;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        // Skip ignored build dirs and hidden dirs (.git, .cache, …); index everything else.
         if (IGNORE_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
         this._walk(full, out, skipped);
       } else if (ent.isFile()) {
         const ext = path.extname(ent.name).toLowerCase();
         const base = ent.name;
-        const allowed = CODE_EXT.has(ext) || BASENAME_ALLOW.has(base) || base.startsWith('Dockerfile');
+        const allowed = CODE_EXT.has(ext) || BASENAME_ALLOW.has(base) || base.startsWith('Dockerfile') || base.startsWith('.env');
         if (!allowed) { skipped.count++; continue; }
         let st;
         try { st = fs.statSync(full); } catch (e) { continue; }
@@ -177,6 +192,10 @@ class ProjectManager {
     }
   }
 
+  _hashText(str) {
+    return crypto.createHash('sha256').update(str).digest('hex').slice(0, 16);
+  }
+
   _chunk(text, relPath) {
     const chunks = [];
     if (text.length <= CHUNK_SIZE) {
@@ -184,7 +203,7 @@ class ProjectManager {
     } else {
       for (let i = 0; i < text.length; i += (CHUNK_SIZE - CHUNK_OVERLAP)) {
         chunks.push(text.slice(i, i + CHUNK_SIZE));
-        if (chunks.length > 60) break; // per-file safety cap
+        if (chunks.length > 60) break;
       }
     }
     return chunks.map((c, i) => ({
@@ -200,51 +219,90 @@ class ProjectManager {
     meta.index.startedAt = Date.now();
     this._saveIndex();
 
-    const files = [];
-    const skipped = { count: 0 };
-    this._walk(meta.folderPath, files, skipped);
+    try {
+      const files = [];
+      const skipped = { count: 0 };
+      this._walk(meta.folderPath, files, skipped);
 
-    const store = this._store(id);
-    store.clear();
+      const store = this._store(id);
+      store.clear();
 
-    let chunkCount = 0;
-    let fileCount = 0;
-    let batch = [];
-    for (const f of files) {
-      if (chunkCount >= MAX_CHUNKS) break;
-      let content;
-      try { content = fs.readFileSync(f.full, 'utf8'); } catch (e) { continue; }
-      if (!content || !content.trim()) continue;
-      // Heuristic binary guard: a NUL byte means it is not text -> skip.
-      if (content.includes('\u0000')) { skipped.count++; continue; }
-      const rel = path.relative(meta.folderPath, f.full);
-      const pieces = this._chunk(content, rel);
-      for (const p of pieces) {
+      meta.fileHashes = meta.fileHashes || {};
+      const newHashes = {};
+
+      let chunkCount = 0;
+      let fileCount = 0;
+      let batch = [];
+      for (const f of files) {
         if (chunkCount >= MAX_CHUNKS) break;
-        batch.push(p);
-        chunkCount++;
-      }
-      fileCount++;
-      // Flush periodically so progress persists and memory stays bounded.
-      if (batch.length >= 64) {
-        await store.addMany(batch, { save: false });
-        batch = [];
-        meta.index.files = fileCount;
-        meta.index.chunks = chunkCount;
-        this._saveIndex();
-      }
-    }
-    if (batch.length) await store.addMany(batch, { save: false });
-    store.save();
+        let content;
+        try { content = fs.readFileSync(f.full, 'utf8'); } catch (e) { continue; }
+        if (!content || !content.trim()) continue;
+        if (content.includes('\u0000')) { skipped.count++; continue; }
+        
+        const rel = path.relative(meta.folderPath, f.full);
+        const hash = this._hashText(content);
+        newHashes[rel] = hash;
 
-    meta.index.status = 'ready';
-    meta.index.files = fileCount;
-    meta.index.chunks = chunkCount;
-    meta.index.skipped = skipped.count;
-    meta.index.finishedAt = Date.now();
-    meta.updatedAt = Date.now();
-    this._saveIndex();
-    logger.info('Projects: indexed', { id, files: fileCount, chunks: chunkCount, skipped: skipped.count });
+        const pieces = this._chunk(content, rel);
+        for (const p of pieces) {
+          if (chunkCount >= MAX_CHUNKS) break;
+          batch.push(p);
+          chunkCount++;
+        }
+        fileCount++;
+
+        if (batch.length >= 64) {
+          await store.addMany(batch, { save: false });
+          batch = [];
+          meta.index.files = fileCount;
+          meta.index.chunks = chunkCount;
+          this._saveIndex();
+        }
+      }
+      if (batch.length) await store.addMany(batch, { save: false });
+      store.save();
+
+      meta.fileHashes = newHashes;
+      meta.index.status = 'ready';
+      meta.index.files = fileCount;
+      meta.index.chunks = chunkCount;
+      meta.index.skipped = skipped.count;
+      meta.index.finishedAt = Date.now();
+      meta.updatedAt = Date.now();
+      this._saveIndex();
+      logger.info('Projects: indexed with hash caching', { id, files: fileCount, chunks: chunkCount, skipped: skipped.count });
+    } catch (err) {
+      meta.index.status = 'error';
+      meta.index.error = err.message;
+      this._saveIndex();
+      throw err;
+    }
+  }
+
+  getTree(id) {
+    const meta = this.get(id);
+    if (!meta || !fs.existsSync(meta.folderPath)) return [];
+    
+    const buildTree = (dir, depth = 0) => {
+      if (depth > 4) return [];
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return []; }
+      const items = [];
+      for (const ent of entries) {
+        if (IGNORE_DIRS.has(ent.name) || (ent.name.startsWith('.') && !ent.name.startsWith('.env') && ent.name !== '.gitignore')) continue;
+        const full = path.join(dir, ent.name);
+        const rel = path.relative(meta.folderPath, full);
+        if (ent.isDirectory()) {
+          items.push({ name: ent.name, path: rel, type: 'directory', children: buildTree(full, depth + 1) });
+        } else if (ent.isFile()) {
+          items.push({ name: ent.name, path: rel, type: 'file' });
+        }
+      }
+      return items.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
+    };
+
+    return buildTree(meta.folderPath);
   }
 
   async searchProject(id, query, topK = 6) {
