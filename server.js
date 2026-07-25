@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
 const https = require('https');
 const http = require('http');
 
@@ -471,6 +472,8 @@ app.get('/api/memory', (req, res) => {
 });
 
 // 6. Session Management ──────────────────────────────────────────────────────
+const { exec } = require('child_process');
+
 app.post('/api/session', (req, res) => {
   const { mode, model } = req.body || {};
   const session = sessionManager.getOrCreate(null, mode, model);
@@ -485,7 +488,7 @@ app.get('/api/session/stats', (req, res) => {
 app.get('/api/session/:id', (req, res) => {
   const session = sessionManager.get(req.params.id);
   if (!session) return res.status(404).json({ success: false, error: 'Session not found' });
-  res.json({ success: true, session: { id: session.id, createdAt: session.createdAt, mode: session.mode, model: session.model, history: session.history.slice(-20), lastCachedPlan: session.lastCachedPlan } });
+  res.json({ success: true, session: { id: session.id, createdAt: session.createdAt, mode: session.mode, model: session.model, history: session.history || [], lastCachedPlan: session.lastCachedPlan } });
 });
 
 app.delete('/api/session/:id', (req, res) => {
@@ -493,15 +496,61 @@ app.delete('/api/session/:id', (req, res) => {
   res.json({ success: true });
 });
 
-// 7. Clear Session (legacy + new)
+// 7. Clear Session (legacy + new workspace aware)
 app.post('/api/chat/session/clear', (req, res) => {
+  const projectId = req.headers['x-project-id'];
+  const chatId = req.headers['x-chat-id'];
   const sessionId = req.headers['x-session-id'];
+
+  if (projectId && chatId) {
+    projectManager.clearChat(projectId, chatId);
+  }
   if (sessionId) {
     sessionManager.clear(sessionId);
-  } else {
-    memoryPipeline.clearSession();
   }
-  res.json({ success: true, message: 'Session cache cleared successfully' });
+  memoryPipeline.clearSession();
+  res.json({ success: true, message: 'Session and chat history cleared successfully' });
+});
+
+// ─── Native System Folder Picker & Browsing ──────────────────────────────────
+app.post('/api/system/pick-folder', (req, res) => {
+  // Uses macOS native osascript to open real Finder folder dialog
+  const cmd = `osascript -e 'POSIX path of (choose folder with prompt "Select a project folder for Swarm AI IDE")'`;
+  exec(cmd, (err, stdout) => {
+    if (err) {
+      return res.status(400).json({ success: false, error: 'Folder selection cancelled or unsupported' });
+    }
+    const cleanPath = (stdout || '').trim();
+    if (!cleanPath) {
+      return res.status(400).json({ success: false, error: 'No folder selected' });
+    }
+    res.json({ success: true, folderPath: cleanPath });
+  });
+});
+
+app.get('/api/system/folders', (req, res) => {
+  try {
+    const rawDir = req.query.dir || process.cwd();
+    const targetDir = path.resolve(rawDir.replace(/^~(?=$|\/)/, process.env.HOME || '~'));
+    if (!fs.existsSync(targetDir)) return res.status(404).json({ success: false, error: 'Directory not found' });
+
+    const entries = fs.readdirSync(targetDir, { withFileTypes: true });
+    const folders = entries
+      .filter(e => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules')
+      .map(e => ({ name: e.name, path: path.join(targetDir, e.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    res.json({
+      success: true,
+      cwd: process.cwd(),
+      home: process.env.HOME || '~',
+      currentDir: targetDir,
+      parentDir: path.dirname(targetDir),
+      folders,
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
 });
 
 // 8. Cache Stats
@@ -1144,6 +1193,28 @@ app.delete('/api/projects/:id', (req, res) => {
   res.json({ success: true });
 });
 
+app.get('/api/projects/:id/tree', (req, res) => {
+  const tree = projectManager.getTree(req.params.id);
+  res.json({ success: true, tree });
+});
+
+app.get('/api/projects/:id/file', (req, res) => {
+  const project = projectManager.get(req.params.id);
+  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+  const relPath = req.query.path;
+  if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
+  const fullPath = path.join(project.folderPath, relPath);
+  if (!fullPath.startsWith(project.folderPath)) {
+    return res.status(403).json({ success: false, error: 'Access denied' });
+  }
+  try {
+    const content = fs.readFileSync(fullPath, 'utf8');
+    res.json({ success: true, path: relPath, content });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
 app.get('/api/projects/:id/chats', (req, res) => {
   if (!projectManager.get(req.params.id)) return res.status(404).json({ success: false, error: 'Project not found' });
   res.json({ success: true, chats: projectManager.listChats(req.params.id) });
@@ -1162,7 +1233,7 @@ app.post('/api/projects/:id/chats', (req, res) => {
 app.get('/api/projects/:id/chats/:chatId', (req, res) => {
   const chat = projectManager.getChat(req.params.id, req.params.chatId);
   if (!chat) return res.status(404).json({ success: false, error: 'Chat not found' });
-  res.json({ success: true, chat: { id: chat.id, title: chat.title, createdAt: chat.createdAt, updatedAt: chat.updatedAt, history: chat.history.slice(-40), lastCachedPlan: chat.lastCachedPlan } });
+  res.json({ success: true, chat: { id: chat.id, title: chat.title, createdAt: chat.createdAt, updatedAt: chat.updatedAt, history: chat.history || [], lastCachedPlan: chat.lastCachedPlan } });
 });
 
 app.patch('/api/projects/:id/chats/:chatId', (req, res) => {
