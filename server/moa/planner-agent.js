@@ -28,8 +28,41 @@ Rules:
 - Set dependencies correctly (e.g., research before coding if code depends on research)
 - Output ONLY valid JSON, no markdown, no explanation`;
 
+// Fast-path: a short, single-intent coding request needs no LLM planning round. Routing it
+// straight to ONE coding task skips the planner call AND (being a single task) lets the
+// orchestrator skip the critic + aggregator — the biggest latency win for the common case.
+// Deliberately conservative: any multi-part / cross-domain signal, or a non-coding phrasing,
+// falls through to the real planner. False negatives just forgo the shortcut (harmless);
+// only false positives would under-plan, so the guards err toward the LLM planner.
+function trivialSingleTask(query) {
+  const q = (query || '').trim();
+  if (!q || q.length > 280) return null;
+  const lower = q.toLowerCase();
+  if (/\b(and|then|also|additionally|plus|research|compare|versus|vs|explain|after that)\b|[;\n]|[-*]\s|\d\.\s/.test(lower)) return null;
+  if (q.split(/[.!?]+/).map(s => s.trim()).filter(Boolean).length > 1) return null;
+  const startsCoding = /^(write|create|implement|fix|refactor|add|build|generate|code|make|convert|optimi[sz]e|debug|rewrite|port)\b/.test(lower);
+  const mentionsCode = /\b(function|class|component|script|endpoint|regex|method|snippet|algorithm|query|api|parser|hook)\b/.test(lower);
+  if (!startsCoding && !mentionsCode) return null;
+  return {
+    tasks: [{ id: 'task-1', agent: 'coding', description: q.slice(0, 240), dependencies: [], priority: 1 }],
+    original_query: query,
+    thinking: 'Single self-contained coding request — routed directly to the coding agent (planner bypass).',
+    shortcut: true,
+  };
+}
+
 class PlannerAgent {
   async plan(query, history = [], onEvent, signal, modelPref, memoryContext = '') {
+    // Bypass the planning LLM entirely for an obvious single coding request.
+    const shortcut = trivialSingleTask(query);
+    if (shortcut) {
+      if (onEvent) {
+        onEvent({ type: 'planner_start', model: 'heuristic', provider: 'local' });
+        onEvent({ type: 'planner_done', tasks: shortcut.tasks, thinking: shortcut.thinking });
+      }
+      return shortcut;
+    }
+
     const expert = moeRouter.selectExpert('planner', query, modelPref);
 
     if (onEvent) onEvent({ type: 'planner_start', model: expert.model, provider: expert.provider });
@@ -55,6 +88,7 @@ class PlannerAgent {
         messages,
         temperature: 0.3,
         maxTokens: 1536,
+        responseFormat: 'json_object',
       });
 
       let plan;

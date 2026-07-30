@@ -28,18 +28,37 @@ class VectorStore {
     }
   }
 
+  // Coalesced async persistence: never block the event loop on a full-corpus
+  // rewrite (this file grows to thousands of 384-float vectors). Overlapping
+  // saves collapse into one in-flight write plus at most one queued re-flush
+  // that captures the latest snapshot.
   save() {
+    this._dirty = true;
+    if (this._saving) return;
+    this._flush();
+  }
+
+  _flush() {
+    this._saving = true;
+    this._dirty = false;
+    let payload;
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      fs.writeFileSync(this.filePath, JSON.stringify({
+      payload = JSON.stringify({
         documents: this.documents,
         embeddings: this.embeddings,
         mode: embedder.mode,
-      }));
-      this._dirty = false;
+      });
     } catch (e) {
+      this._saving = false;
       logger.error('VectorStore: save failed', { file: this.filePath, error: e.message });
+      return;
     }
+    fs.writeFile(this.filePath, payload, (err) => {
+      this._saving = false;
+      if (err) { logger.error('VectorStore: save failed', { file: this.filePath, error: err.message }); return; }
+      if (this._dirty) this._flush();
+    });
   }
 
   _trim() {

@@ -1,6 +1,12 @@
 const https = require('https');
 const http = require('http');
+const os = require('os');
 const logger = require('./logger');
+
+// Total unified memory. On Apple Silicon this is shared CPU+GPU, so a 12B+ local model
+// competes with the OS, Node, and the browser and starts swapping. On ≤18GB machines we
+// prefer ≤9B local models to keep the fallback responsive.
+const RAM_GB = Math.round(os.totalmem() / 1073741824);
 
 /**
  * Tracks NVIDIA NIM health + latency (passively from real calls, plus a light
@@ -27,16 +33,26 @@ class ProviderHealth {
     // reliably return content via the OpenAI-compat endpoint (gemma/llama/codellama);
     // some thinking models (e.g. qwen3.5) return empty content, so they rank last.
     this.OLLAMA_PREF = {
-      coder:     [/qwen.*cod/i, /codellama/i, /gemma/i, /llama/i, /deepseek/i, /qwen/i],
-      reasoning: [/gemma/i, /llama/i, /deepseek/i, /r1/i, /qwq/i, /qwen/i],
-      general:   [/gemma/i, /llama/i, /qwen/i],
+      coder:     [/qwen.*cod/i, /codellama/i, /deepseek.*cod/i, /qwen/i, /llama/i, /gemma/i],
+      reasoning: [/deepseek/i, /r1/i, /qwq/i, /qwen/i, /llama/i, /gemma/i],
+      general:   [/qwen/i, /llama/i, /gemma/i],
     };
   }
 
-  /** Best installed Ollama model for a role, from the live list. */
+  // Parse a parameter-size tag from a model name (":9b", "-70b", "12b") in billions.
+  _paramB(name) {
+    const m = /(\d+(?:\.\d+)?)\s*b\b/i.exec(name || '');
+    return m ? parseFloat(m[1]) : 0;
+  }
+
+  /** Best installed Ollama model for a role, RAM-aware for Apple Silicon. */
   bestOllamaModel(role = 'general') {
-    const names = this.ollama.names || [];
-    if (names.length === 0) return null;
+    const all = this.ollama.names || [];
+    if (all.length === 0) return null;
+    // On tight unified memory, drop 12B+ models — but keep them as a last resort so the
+    // local fallback still works if nothing smaller is installed.
+    const fit = RAM_GB <= 18 ? all.filter(n => this._paramB(n) < 12) : all;
+    const names = fit.length ? fit : all;
     const prefs = this.OLLAMA_PREF[role] || this.OLLAMA_PREF.general;
     for (const rx of prefs) {
       const hit = names.find(n => rx.test(n));

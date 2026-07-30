@@ -1,9 +1,17 @@
+const http = require('http');
+const https = require('https');
 const logger = require('../logger');
+
+// Keep-alive pools shared across ALL MoA agent calls. The pipeline fires 4+
+// sequential HTTPS requests (planner→coder→critic→aggregator); reusing warm
+// TCP/TLS connections drops a full handshake (~100-300ms to Groq/NIM) off each.
+const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 128, scheduling: 'lifo' });
+const httpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 128, scheduling: 'lifo' });
 
 const PROVIDER_CONFIG = {
   nvidia:    { hostname: 'integrate.api.nvidia.com',   port: 443,   path: '/v1/chat/completions',            timeout: 45000, model: 'meta/llama-3.1-70b-instruct' },
   // 127.0.0.1 (not 'localhost') avoids Node's IPv6/IPv4 race that surfaces as AggregateError.
-  ollama:    { hostname: '127.0.0.1',                   port: 11434, path: '/v1/chat/completions',            timeout: 90000, model: 'gemma4:12b' },
+  ollama:    { hostname: '127.0.0.1',                   port: 11434, path: '/v1/chat/completions',            timeout: 90000, model: 'qwen3.5:9b' },
   // Premium free-tier providers, all OpenAI-compatible. Groq (LPU) is by far the fastest.
   groq:      { hostname: 'api.groq.com',                port: 443,   path: '/openai/v1/chat/completions',      timeout: 30000, model: 'llama-3.3-70b-versatile' },
   gemini:    { hostname: 'generativelanguage.googleapis.com', port: 443, path: '/v1beta/openai/chat/completions', timeout: 35000, model: 'gemini-2.0-flash' },
@@ -61,6 +69,7 @@ async function callLLM({
   temperature = 0.2, maxTokens = 2048,
   onChunk, onDone, onReasoning,
   fallbackModels = [], retries = 1, timeoutMs, signal,
+  responseFormat = null,
 }) {
   const keysManager = require('../../keys-manager');
   const rateLimiter = require('../rate-limiter');
@@ -114,7 +123,7 @@ async function callLLM({
           }
           const out = await _doSingleCall(
             p, keyObj, useModel, messages, temperature, maxTokens,
-            onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics
+            onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics, responseFormat
           );
           try { providerHealth.record(p, true, metrics.ttft || (Date.now() - t0)); } catch (e) {}
           return out;
@@ -127,7 +136,11 @@ async function callLLM({
           try { rateLimiter.recordFailure(p, keyObj.id); } catch (e) {}
           logger.warn('LLM call failed', { provider: p, model: useModel, attempt, error: msg.substring(0, 80) });
 
-          if (attempt < retries && RETRYABLE.test(msg)) {
+          // A 429 means THIS provider's rate window is exhausted — retrying the same
+          // model just burns backoff time. Fall through immediately to the next provider
+          // (a separate rate-limit bucket). Only genuinely transient network faults retry.
+          const is429 = /HTTP 429|\b429\b/.test(msg);
+          if (attempt < retries && RETRYABLE.test(msg) && !is429) {
             await sleep(350 * (attempt + 1));
             continue;              // retry same model
           }
@@ -140,7 +153,7 @@ async function callLLM({
   throw new Error(`All failed: ${errors.join('; ')}`);
 }
 
-function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics = {}) {
+function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics = {}, responseFormat = null) {
   // Groq model IDs carry no vendor prefix; strip a UI-supplied "groq/".
   if (provider === 'groq' && typeof model === 'string') model = model.replace(/^groq\//, '');
   // Keep free-tier requests within size limits so they don't 413 / blow the token budget.
@@ -162,7 +175,14 @@ function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens
 
     if (signal?.aborted) return reject(new Error('Aborted'));
 
-    const reqBody = JSON.stringify({ model, messages, temperature, max_tokens: maxTokens, stream: !!onChunk });
+    // Native JSON mode (planner/critic) removes the regex-extraction failure class and
+  // trims retry latency. Only sent to providers that reliably honor it; on the NIM/Ollama
+  // fallback we omit it and rely on the agents' existing JSON-repair parsing.
+  const bodyObj = { model, messages, temperature, max_tokens: maxTokens, stream: !!onChunk };
+  if (responseFormat && ['groq', 'gemini', 'openrouter'].includes(provider)) {
+    bodyObj.response_format = typeof responseFormat === 'string' ? { type: responseFormat } : responseFormat;
+  }
+  const reqBody = JSON.stringify(bodyObj);
     const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(reqBody) };
     if (provider !== 'ollama') headers['Authorization'] = `Bearer ${keyObj.key}`;
     if (provider === 'openrouter') {
@@ -173,6 +193,7 @@ function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens
     const req = httpMod.request({
       hostname: cfg.hostname, port: cfg.port, path: cfg.path,
       method: 'POST', headers, timeout: timeoutMs || cfg.timeout,
+      agent: provider === 'ollama' ? httpAgent : httpsAgent,
     }, res => {
       if (settled) return;
       if (res.statusCode !== 200) {

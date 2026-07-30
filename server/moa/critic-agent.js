@@ -59,6 +59,7 @@ class CriticAgent {
         ],
         temperature: 0.2,
         maxTokens: 1400,
+        responseFormat: 'json_object',
       });
 
       let parsed;

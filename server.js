@@ -5,6 +5,14 @@ const fs = require('fs');
 const https = require('https');
 const http = require('http');
 
+// ─── Shared keep-alive connection pools ──────────────────────────────────────
+// Every LLM/API call reuses a warm TCP+TLS connection instead of paying a fresh
+// handshake (~100-300ms to Groq/NIM/Gemini) on each request. On the sequential
+// MoA pipeline (planner→coder→critic→aggregator) that saved handshake compounds
+// into whole seconds. keepAliveMsecs keeps sockets warm through short idle gaps.
+const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 128, scheduling: 'lifo' });
+const httpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 128, scheduling: 'lifo' });
+
 const keysManager = require('./keys-manager');
 const memoryPipeline = require('./memory');
 const logger = require('./server/logger');
@@ -137,7 +145,8 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
   let requestModule = https;
 
   if (isOllama) {
-    hostname = 'localhost'; port = 11434; path = '/v1/chat/completions'; requestModule = http;
+    // 127.0.0.1 (not 'localhost') avoids Node's IPv6/IPv4 race → AggregateError.
+    hostname = '127.0.0.1'; port = 11434; path = '/v1/chat/completions'; requestModule = http;
   } else if (P === 'groq') {
     hostname = 'api.groq.com'; path = '/openai/v1/chat/completions';
   } else if (P === 'gemini') {
@@ -189,6 +198,7 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     path,
     method: 'POST',
     headers,
+    agent: isOllama ? httpAgent : httpsAgent,
     timeout: isOllama ? 90000 : 30000
   };
 

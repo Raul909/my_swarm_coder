@@ -10,6 +10,7 @@ const SESSIONS_DIR = path.join(__dirname, '..', '.swarm', 'sessions');
 class SessionManager {
   constructor() {
     this.sessions = new Map();
+    this._saveState = new Map(); // id -> { saving, dirty } — coalesces async writes
     this._ensureDir();
     this._loadFromDisk();
     this._startCleanup();
@@ -96,7 +97,13 @@ class SessionManager {
 
   delete(id) {
     this.sessions.delete(id);
-    try { fs.unlinkSync(this._sessionPath(id)); } catch (e) {}
+    const st = this._saveState.get(id);
+    // If a write is in flight, let its completion callback clean up the file
+    // (it re-checks sessions.has(id)); otherwise remove it now.
+    if (!st || !st.saving) {
+      this._saveState.delete(id);
+      fs.unlink(this._sessionPath(id), () => {});
+    }
     logger.info('Session deleted', { sessionId: id });
   }
 
@@ -110,22 +117,45 @@ class SessionManager {
     }
   }
 
-  _saveToDisk(id, session) {
-    try {
-      const data = {
-        id: session.id,
-        createdAt: session.createdAt,
-        updatedAt: session.updatedAt,
-        mode: session.mode,
-        model: session.model,
-        history: session.history.slice(-MAX_HISTORY),
-        lastCachedPlan: session.lastCachedPlan,
-        thinkingTokenCounts: session.thinkingTokenCounts || [],
-      };
-      fs.writeFileSync(this._sessionPath(id), JSON.stringify(data), 'utf8');
-    } catch (e) {
-      logger.error('Failed to save session', { sessionId: id, error: e.message });
+  // Coalesced async persistence: the in-memory Map is the source of truth at
+  // runtime, so disk writes stay off the request hot path. Rapid appends collapse
+  // into one in-flight write + at most one queued re-flush with the latest state.
+  _saveToDisk(id) {
+    let st = this._saveState.get(id);
+    if (!st) { st = { saving: false, dirty: false }; this._saveState.set(id, st); }
+    st.dirty = true;
+    if (st.saving) return;
+    this._flushSession(id);
+  }
+
+  _flushSession(id) {
+    const st = this._saveState.get(id);
+    if (!st) return;
+    const session = this.sessions.get(id);
+    if (!session) {
+      // Deleted before this write ran — drop the state and remove any stale file.
+      this._saveState.delete(id);
+      fs.unlink(this._sessionPath(id), () => {});
+      return;
     }
+    st.saving = true;
+    st.dirty = false;
+    const data = {
+      id: session.id,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      mode: session.mode,
+      model: session.model,
+      history: (session.history || []).slice(-MAX_HISTORY),
+      lastCachedPlan: session.lastCachedPlan,
+      thinkingTokenCounts: session.thinkingTokenCounts || [],
+    };
+    fs.writeFile(this._sessionPath(id), JSON.stringify(data), 'utf8', (err) => {
+      st.saving = false;
+      if (err) { logger.error('Failed to save session', { sessionId: id, error: err.message }); return; }
+      // More edits (or a delete) landed while we were writing → reconcile.
+      if (st.dirty || !this.sessions.has(id)) this._flushSession(id);
+    });
   }
 
   _loadFromDisk() {
