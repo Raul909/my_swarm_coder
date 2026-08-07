@@ -232,6 +232,35 @@ class MacRuntime {
     return { command: '/usr/sbin/taskpolicy', args: ['-b', command, ...args] };
   }
 
+  /**
+   * Provide actionable advice to the MoA layer on managing Ollama's memory context.
+   * On 16GB Macs, holding two large models (e.g. coder + general) can trigger swap
+   * and destroy performance. This advises on what to keep and what to evict.
+   */
+  getOllamaAdvice(currentModels = []) {
+    if (!IS_DARWIN || this.totalGb >= 32) return { action: 'none', keep: currentModels, maxConcurrent: 2 };
+
+    const p = this.state.pressure;
+    // Hard cap for 8/16GB Macs — do not try to run parallel requests locally
+    const maxConcurrent = p === 'critical' ? 0 : 1;
+
+    if (p === 'critical') {
+      // Memory is exhausted — evict EVERYTHING. Unload all models.
+      return { action: 'evict_all', keep: [], evict: currentModels, maxConcurrent };
+    }
+    
+    if (p === 'elevated' && currentModels.length > 1) {
+      // Memory is getting tight, drop everything except the primary coder model
+      const keep = currentModels.filter(m => m.includes('coder') || m.includes('llama3'));
+      const topModel = keep.length > 0 ? [keep[0]] : [currentModels[0]];
+      const evict = currentModels.filter(m => m !== topModel[0]);
+      return { action: 'evict_some', keep: topModel, evict, maxConcurrent };
+    }
+
+    // Normal pressure — we can afford to preload/keep the coder model warm
+    return { action: 'none', keep: currentModels, evict: [], maxConcurrent };
+  }
+
   /** Drop THIS process's already-running work to background priority (best effort). */
   demoteSelf() {
     if (!IS_DARWIN) return false;

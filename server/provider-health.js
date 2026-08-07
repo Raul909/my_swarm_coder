@@ -126,18 +126,49 @@ class ProviderHealth {
   _probeOllama() {
     return new Promise((resolve) => {
       // Use 127.0.0.1 (not 'localhost') to avoid Node's IPv6/IPv4 race → AggregateError.
-      const req = http.request({ hostname: '127.0.0.1', port: 11434, path: '/api/tags', method: 'GET', timeout: 3000 }, (res) => {
-        let b = '';
-        res.on('data', c => b += c);
-        res.on('end', () => {
-          try { const j = JSON.parse(b); const names = (j.models || []).map(m => m.name); this.ollama = { reachable: true, models: names.length, names, lastCheck: Date.now() }; }
-          catch (e) { this.ollama = { reachable: false, models: 0, names: [], lastCheck: Date.now() }; }
-          resolve();
+      const checkTags = new Promise(res => {
+        const req = http.request({ hostname: '127.0.0.1', port: 11434, path: '/api/tags', method: 'GET', timeout: 3000 }, (resp) => {
+          let b = '';
+          resp.on('data', c => b += c);
+          resp.on('end', () => {
+            try { const j = JSON.parse(b); res((j.models || []).map(m => m.name)); }
+            catch (e) { res([]); }
+          });
         });
+        req.on('error', () => res([]));
+        req.on('timeout', () => { req.destroy(); res([]); });
+        req.end();
       });
-      req.on('error', () => { this.ollama = { reachable: false, models: 0, names: [], lastCheck: Date.now() }; resolve(); });
-      req.on('timeout', () => { req.destroy(); this.ollama = { reachable: false, models: 0, names: [], lastCheck: Date.now() }; resolve(); });
-      req.end();
+
+      const checkPs = new Promise(res => {
+        const req = http.request({ hostname: '127.0.0.1', port: 11434, path: '/api/ps', method: 'GET', timeout: 3000 }, (resp) => {
+          let b = '';
+          resp.on('data', c => b += c);
+          resp.on('end', () => {
+            try {
+              const j = JSON.parse(b);
+              // ps response: { models: [{ name, size, size_vram }] }
+              res(j.models || []);
+            }
+            catch (e) { res([]); }
+          });
+        });
+        req.on('error', () => res([]));
+        req.on('timeout', () => { req.destroy(); res([]); });
+        req.end();
+      });
+
+      Promise.all([checkTags, checkPs]).then(([names, loaded]) => {
+        const reachable = names.length > 0 || loaded.length > 0;
+        this.ollama = {
+          reachable,
+          models: names.length,
+          names,
+          loaded, // currently running in VRAM
+          lastCheck: Date.now()
+        };
+        resolve();
+      });
     });
   }
 
