@@ -171,9 +171,11 @@ class KeysManager {
     }
     const mask = (v) => (v && v.length > 12) ? `${v.substring(0, 8)}...${v.substring(v.length - 4)}` : '***';
     const PREMIUM = [
-      { provider: 'groq',   envs: ['GROQ_API_KEY', 'GROQ_API_KEY_1', 'GROQ_API_KEY_2', 'GROQ_API_KEY_3'], name: 'Groq LPU (ultra-fast)', model: 'llama-3.3-70b-versatile', capability: 'Ultra-low-latency LPU inference (planner/coder/reasoner)', role: 'coder' },
-      { provider: 'gemini', envs: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY_1'],               name: 'Google Gemini Flash',  model: 'gemini-2.0-flash',        capability: 'Fast reasoning & synthesis (free tier)',           role: 'general' },
-      { provider: 'hf',     envs: ['HF_TOKEN', 'HUGGINGFACE_API_KEY', 'HUGGINGFACEHUB_API_TOKEN'],         name: 'HuggingFace Inference', model: 'meta-llama/Llama-3.3-70B-Instruct', capability: 'Serverless open models (fallback tier)',    role: 'general' },
+      { provider: 'groq',   envs: ['GROQ_API_KEY', 'GROQ_API_KEY_1', 'GROQ_API_KEY_2', 'GROQ_API_KEY_3', 'GROQ_API_KEY_4', 'GROQ_API_KEY_5'], name: 'Groq LPU (ultra-fast)', model: 'llama-3.3-70b-versatile', capability: 'Ultra-low-latency LPU inference (planner/coder/reasoner)', role: 'coder' },
+      { provider: 'gemini', envs: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY_1', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3', 'ANTIGRAVITY_API_KEY', 'ANTIGRAVITY_API_KEY_1', 'ANTIGRAVITY_API_KEY_2', 'ANTIGRAVITY_API_KEY_3'], name: 'Google Gemini / Antigravity', model: 'gemini-2.0-flash', capability: 'Fast reasoning & synthesis (free tier / Antigravity)', role: 'general' },
+      { provider: 'hf',     envs: ['HF_TOKEN', 'HUGGINGFACE_API_KEY', 'HUGGINGFACEHUB_API_TOKEN', 'HF_TOKEN_1', 'HF_TOKEN_2'],  name: 'HuggingFace Inference', model: 'meta-llama/Llama-3.3-70B-Instruct', capability: 'Serverless open models (fallback tier)', role: 'general' },
+      { provider: 'moonshot', envs: ['MOONSHOT_API_KEY', 'MOONSHOT_API_KEY_1', 'MOONSHOT_API_KEY_2', 'MOONSHOT_API_KEY_3'], name: 'Moonshot Kimi', model: 'kimi-k3', capability: 'Kimi AI coding & reasoning (Allegretto)', role: 'coder' },
+      { provider: 'cohere',  envs: ['COHERE_API_KEY', 'COHERE_API_KEY_1', 'COHERE_API_KEY_2', 'COHERE_API_KEY_3'], name: 'Cohere Command', model: 'command-r-plus', capability: 'Command R+ enterprise reasoning & code', role: 'orchestrator' },
     ];
     for (const spec of PREMIUM) {
       const vals = [];
@@ -200,16 +202,48 @@ class KeysManager {
       }
     }
 
+    // 2c. Claude Code accounts — detect ~/.claude-* config directories
+    const home = process.env.HOME || process.env.USERPROFILE || '';
+    if (home) {
+      try {
+        const fs = require('fs');
+        const entries = fs.readdirSync(home, { withFileTypes: true });
+        let claudeN = 0;
+        for (const e of entries) {
+          if (!e.isDirectory() || !e.name.startsWith('.claude')) continue;
+          const configDir = path.join(home, e.name);
+          const hasAuth = fs.existsSync(path.join(configDir, '.credentials.json'))
+            || fs.existsSync(path.join(configDir, 'credentials.json'))
+            || fs.existsSync(path.join(configDir, 'settings.json'));
+          if (!hasAuth && e.name !== '.claude') continue;
+          if (this.keys.some(k => k.key === configDir)) continue;
+          claudeN++;
+          this.keys.push({
+            id: `CLAUDE_KEY_${claudeN}`,
+            name: `Claude Code (${e.name})`,
+            recommendedModel: 'claude-sonnet-4-20250514',
+            capability: 'Claude Code headless — multi-account rotation',
+            role: 'coder',
+            provider: 'claude',
+            key: configDir,
+            masked: e.name,
+            status: 'healthy',
+            latencyMs: 0, calls: 0, errors: 0, cooldownUntil: 0,
+          });
+        }
+      } catch (e) {}
+    }
+
     // 3. Include Local Ollama Provider slot
     this.keys.push({
       id: 'OLLAMA_LOCAL',
       name: 'Ollama Local Instance',
       recommendedModel: 'llama3.1',
-      capability: 'Offline Zero-Cost Local Inference (http://localhost:11434)',
+      capability: 'Offline Zero-Cost Local Inference (http://127.0.0.1:11434)',
       role: 'coder',
       provider: 'ollama',
       key: 'ollama-local-key',
-      masked: 'http://localhost:11434',
+      masked: 'http://127.0.0.1:11434',
       status: 'healthy',
       latencyMs: 0,
       calls: 0,
@@ -218,8 +252,8 @@ class KeysManager {
     });
 
     const cnt = (p) => this.keys.filter(k => k.provider === p).length;
-    const premiumBits = [['groq', 'Groq'], ['gemini', 'Gemini'], ['hf', 'HF']].filter(([p]) => cnt(p)).map(([p, n]) => `${n} (${cnt(p)})`);
-    console.log(`[KeysManager] Loaded ${this.keys.length} key(s): NIM (${cnt('nvidia')}), OpenRouter (${cnt('openrouter')}), Ollama (${cnt('ollama')})${premiumBits.length ? ', ' + premiumBits.join(', ') : ''}.`);
+    const allProviders = [['groq', 'Groq'], ['gemini', 'Gemini'], ['hf', 'HF'], ['moonshot', 'Moonshot'], ['cohere', 'Cohere'], ['claude', 'Claude']].filter(([p]) => cnt(p)).map(([p, n]) => `${n} (${cnt(p)})`);
+    console.log(`[KeysManager] Loaded ${this.keys.length} key(s): NIM (${cnt('nvidia')}), OpenRouter (${cnt('openrouter')}), Ollama (${cnt('ollama')})${allProviders.length ? ', ' + allProviders.join(', ') : ''}.`);
   }
 
   // Smart Ultra-Fast Key Selector (Sorts by lowest ping latency & excludes slow keys)
@@ -426,13 +460,15 @@ class KeysManager {
         req.on('error', () => resolve({ ok: false, code: 0, message: 'Ollama Offline' }));
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, code: 408, message: 'Ollama Offline' }); });
         req.end();
-      } else if (['groq', 'gemini', 'hf'].includes(keyObj.provider)) {
+      } else if (['groq', 'gemini', 'hf', 'moonshot', 'cohere'].includes(keyObj.provider)) {
         // Lightweight GET /models auth check — does NOT consume completion quota, so it's
         // safe to run on the (user-triggered) sync without eating the free-tier budget.
         const map = {
-          groq:   { hostname: 'api.groq.com',                      path: '/openai/v1/models' },
-          gemini: { hostname: 'generativelanguage.googleapis.com', path: '/v1beta/openai/models' },
-          hf:     { hostname: 'router.huggingface.co',             path: '/v1/models' },
+          groq:     { hostname: 'api.groq.com',                      path: '/openai/v1/models' },
+          gemini:   { hostname: 'generativelanguage.googleapis.com', path: '/v1beta/openai/models' },
+          hf:       { hostname: 'router.huggingface.co',             path: '/v1/models' },
+          moonshot: { hostname: 'api.moonshot.ai',                   path: '/v1/models' },
+          cohere:   { hostname: 'api.cohere.com',                    path: '/v2/models' },
         }[keyObj.provider];
         const req = https.request({
           hostname: map.hostname, port: 443, path: map.path, method: 'GET',
@@ -444,6 +480,15 @@ class KeysManager {
         req.on('error', err => resolve({ ok: false, code: 0, message: err.message }));
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, code: 408, message: 'Timeout' }); });
         req.end();
+      } else if (keyObj.provider === 'claude') {
+        // Claude Code — check if the CLI is available
+        try {
+          const { execFileSync } = require('child_process');
+          execFileSync('claude', ['--version'], { encoding: 'utf8', timeout: 5000 });
+          resolve({ ok: true, code: 200, message: 'Claude CLI Active' });
+        } catch (err) {
+          resolve({ ok: false, code: 0, message: 'Claude CLI not found' });
+        }
       } else {
         resolve({ ok: !!keyObj.key, code: 200, message: 'Configured' });
       }

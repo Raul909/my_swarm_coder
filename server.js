@@ -24,6 +24,8 @@ const providerHealth = require('./server/provider-health');
 const codeExecutor = require('./server/code-executor');
 const moa = require('./server/moa');
 const projectManager = require('./server/projects');
+const providerRegistry = require('./server/providers/provider-registry');
+const macRuntime = require('./server/runtime/mac-runtime');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -136,7 +138,7 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
   const P = keyObj.provider;
   const isNvidia = P === 'nvidia';
   const isOllama = P === 'ollama';
-  const isFree = ['nvidia', 'ollama', 'groq', 'gemini', 'hf'].includes(P);  // free / free-tier providers
+  const isFree = ['nvidia', 'ollama', 'groq', 'gemini', 'hf', 'moonshot', 'cohere', 'claude'].includes(P);  // free / free-tier providers
 
   // All providers below are OpenAI-compatible; only host/path differ.
   let hostname = 'integrate.api.nvidia.com';
@@ -153,6 +155,12 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     hostname = 'generativelanguage.googleapis.com'; path = '/v1beta/openai/chat/completions';
   } else if (P === 'hf') {
     hostname = 'router.huggingface.co'; path = '/v1/chat/completions';
+  } else if (P === 'moonshot') {
+    hostname = 'api.moonshot.ai'; path = '/v1/chat/completions';
+    // Moonshot temperature range is [0, 1]
+    temperature = Math.min(temperature, 1);
+  } else if (P === 'cohere') {
+    hostname = 'api.cohere.com'; path = '/compatibility/v1/chat/completions';
   } else if (!isNvidia) {
     hostname = 'openrouter.ai'; path = '/api/v1/chat/completions';
   }
@@ -164,6 +172,8 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     targetModel = targetModel.replace(/^ollama\//, '');
   } else if (P === 'groq') {
     targetModel = targetModel.replace(/^groq\//, '');   // Groq model IDs have no vendor prefix
+  } else if (P === 'moonshot') {
+    targetModel = targetModel.replace(/^moonshot\//, '');
   }
 
   const reqBody = JSON.stringify({
@@ -778,6 +788,9 @@ app.post('/api/chat/stream', async (req, res) => {
     ollama: 'ollama/llama3.1',
     hf: 'meta-llama/Llama-3.3-70B-Instruct',
     openrouter: 'meta-llama/llama-3.1-70b-instruct',
+    moonshot: 'kimi-k3',
+    cohere: 'command-r-plus',
+    claude: 'claude-sonnet-4-20250514',
   };
 
   const computeSupportsReasoning = (m) => {
@@ -799,7 +812,7 @@ app.post('/api/chat/stream', async (req, res) => {
   const pickNextRoute = () => {
     const r = providerRouter.selectProvider(mode, message, rawModel);
     if (r && r.keyObj && !triedKeyIds.has(r.keyObj.id)) return r;
-    for (const p of ['groq', 'gemini', 'nvidia', 'ollama', 'hf', 'openrouter']) {
+    for (const p of ['groq', 'gemini', 'moonshot', 'nvidia', 'cohere', 'ollama', 'claude', 'hf', 'openrouter']) {
       const k = keysManager.keys.find(x => x.provider === p && x.status !== 'error' && !triedKeyIds.has(x.id));
       if (k) return { keyObj: k, providerName: p, task, model: DEFAULT_MODEL[p] || k.recommendedModel };
     }
@@ -1262,13 +1275,42 @@ app.delete('/api/projects/:id/chats/:chatId', (req, res) => {
   res.json({ success: true });
 });
 
+// ─── Provider & Account Management ───────────────────────────────────────────
+app.get('/api/providers/accounts', (req, res) => {
+  res.json({ success: true, stats: providerRegistry.getStats() });
+});
+
+app.post('/api/providers/keys', (req, res) => {
+  const { provider, key } = req.body;
+  if (!provider || !key) return res.status(400).json({ success: false, error: 'Missing provider or key' });
+  const acct = providerRegistry.addKey(provider, key);
+  if (!acct) return res.status(400).json({ success: false, error: 'Key already exists' });
+  res.json({ success: true, account: acct });
+});
+
+app.delete('/api/providers/keys/:id', (req, res) => {
+  const { id } = req.params;
+  const { provider } = req.query;
+  if (!provider || !id) return res.status(400).json({ success: false, error: 'Missing provider or id' });
+  const removed = providerRegistry.removeKey(provider, id);
+  if (!removed) return res.status(404).json({ success: false, error: 'Account not found' });
+  res.json({ success: true });
+});
+
+app.get('/api/runtime', (req, res) => {
+  res.json({ success: true, state: macRuntime.getState() });
+});
+
+
 // ─── Start Server ────────────────────────────────────────────────────────────
 app.listen(PORT, () => {
   console.log(`\n==================================================`);
-  console.log(`  NIM & OpenRouter Swarm Server Listening`);
+  console.log(`  Unlimited-Token Multi-Provider IDE`);
   console.log(`  URL: http://localhost:${PORT}`);
-  console.log(`  Sessions enabled | Cache active | Thinking trace`);
+  console.log(`  Providers: NIM, OpenRouter, Ollama, Groq, Gemini, HF, Moonshot, Cohere, Claude`);
   console.log(`==================================================\n`);
   logger.info('Server started', { port: PORT, cwd: __dirname });
-  providerHealth.startMonitor();   // begin NIM latency/error monitoring + auto-switch
+  providerRegistry.load();         // Discover and load all keys
+  providerHealth.startMonitor();   // Monitor latency/errors
+  macRuntime.start();              // Start Apple Silicon governor
 });

@@ -74,6 +74,38 @@ const PROVIDERS = {
     },
     status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
   },
+  moonshot: {
+    name: 'Moonshot Kimi',
+    baseUrl: 'https://api.moonshot.ai/v1',
+    health: { hostname: 'api.moonshot.ai', path: '/v1/models' },
+    models: {
+      'kimi-k3': { role: 'coder', tier: 2 },
+      'kimi-k2.6': { role: 'general', tier: 1 },
+      'moonshot-v1-8k': { role: 'general', tier: 0 },
+      'moonshot-v1-32k': { role: 'orchestrator', tier: 1 },
+    },
+    status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
+  },
+  cohere: {
+    name: 'Cohere Command',
+    baseUrl: 'https://api.cohere.com/compatibility/v1',
+    health: { hostname: 'api.cohere.com', path: '/v2/models' },
+    models: {
+      'command-a-03-2025': { role: 'coder', tier: 2 },
+      'command-r-plus': { role: 'orchestrator', tier: 2 },
+      'command-r': { role: 'general', tier: 1 },
+    },
+    status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
+  },
+  claude: {
+    name: 'Claude Code',
+    baseUrl: 'subprocess',
+    models: {
+      'claude-sonnet-4-20250514': { role: 'coder', tier: 2 },
+      'claude-opus-4-20250514': { role: 'orchestrator', tier: 2 },
+    },
+    status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
+  },
 };
 
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -96,10 +128,9 @@ class ProviderRouter {
   }
 
   async checkAllProviders() {
-    // Premium free-tier providers (Groq/Gemini/HF): DO NOT poll them every minute —
-    // that would burn ~1,440 free requests/day. Mark them healthy on key presence and
-    // let real call failures (429/5xx) drive cooldowns via recordFailure() instead.
-    for (const p of ['groq', 'gemini', 'hf']) {
+    // Premium / non-polled providers: mark healthy on key presence and let real call
+    // failures (429/5xx) drive cooldowns via recordFailure() instead.
+    for (const p of ['groq', 'gemini', 'hf', 'moonshot', 'cohere', 'claude']) {
       if (!this.providers[p]) continue;
       this.providers[p].status = this._providerHasKeys(p) ? 'healthy' : 'down';
     }

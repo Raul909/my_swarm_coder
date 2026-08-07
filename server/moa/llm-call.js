@@ -17,6 +17,10 @@ const PROVIDER_CONFIG = {
   gemini:    { hostname: 'generativelanguage.googleapis.com', port: 443, path: '/v1beta/openai/chat/completions', timeout: 35000, model: 'gemini-2.0-flash' },
   hf:        { hostname: 'router.huggingface.co',       port: 443,   path: '/v1/chat/completions',             timeout: 45000, model: 'meta-llama/Llama-3.3-70B-Instruct' },
   openrouter:{ hostname: 'openrouter.ai',               port: 443,   path: '/api/v1/chat/completions',        timeout: 30000, model: 'meta/llama-3.1-70b-instruct' },
+  // New providers
+  moonshot:  { hostname: 'api.moonshot.ai',             port: 443,   path: '/v1/chat/completions',            timeout: 45000, model: 'kimi-k3' },
+  cohere:    { hostname: 'api.cohere.com',              port: 443,   path: '/compatibility/v1/chat/completions', timeout: 45000, model: 'command-r-plus' },
+  claude:    { hostname: 'subprocess',                  port: 0,     path: '',                                timeout: 120000, model: 'claude-sonnet-4-20250514', subprocess: true },
 };
 
 // Errors worth a second attempt (transient network / upstream capacity), not auth/4xx.
@@ -81,8 +85,8 @@ async function callLLM({
   const tried = new Set();
   const providerOrder = [];
   if (provider) providerOrder.push(provider);
-  // Fallback chain: prefer fast premium providers, then NIM, then local, then the rest.
-  for (const p of ['groq', 'gemini', 'nvidia', 'ollama', 'hf', 'openrouter']) providerOrder.push(p);
+  // Fallback chain: prefer fast premium providers, then NIM, then new providers, then local, then the rest.
+  for (const p of ['groq', 'gemini', 'moonshot', 'nvidia', 'cohere', 'ollama', 'claude', 'hf', 'openrouter']) providerOrder.push(p);
 
   for (const p of providerOrder) {
     if (tried.has(p)) continue;
@@ -93,6 +97,19 @@ async function callLLM({
 
     const keyObj = keysManager.keys.find(k => k.provider === p && k.status !== 'error');
     if (!keyObj) { errors.push(`${p}: no key`); continue; }
+
+    // Claude Code uses a subprocess adapter, not HTTP
+    if (cfg.subprocess) {
+      try {
+        const { callClaude } = require('../providers/claude-code-adapter');
+        const result = await callClaude({ messages, onChunk, onDone, onReasoning, maxTokens, timeoutMs, signal });
+        return result;
+      } catch (err) {
+        errors.push(`${p}: ${(err.message || '').substring(0, 60)}`);
+        logger.warn('Claude subprocess failed', { error: (err.message || '').substring(0, 80) });
+        continue;
+      }
+    }
 
     // Build the model list to try for this provider.
     let candidateModels;
@@ -156,6 +173,10 @@ async function callLLM({
 function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics = {}, responseFormat = null) {
   // Groq model IDs carry no vendor prefix; strip a UI-supplied "groq/".
   if (provider === 'groq' && typeof model === 'string') model = model.replace(/^groq\//, '');
+  // Moonshot model IDs: strip "moonshot/" prefix if present
+  if (provider === 'moonshot' && typeof model === 'string') model = model.replace(/^moonshot\//, '');
+  // Moonshot temperature range is [0, 1] — clamp to avoid API error
+  if (provider === 'moonshot') temperature = Math.max(0, Math.min(1, temperature));
   // Keep free-tier requests within size limits so they don't 413 / blow the token budget.
   const lim = PROVIDER_LIMITS[provider];
   if (lim) {
@@ -179,7 +200,7 @@ function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens
   // trims retry latency. Only sent to providers that reliably honor it; on the NIM/Ollama
   // fallback we omit it and rely on the agents' existing JSON-repair parsing.
   const bodyObj = { model, messages, temperature, max_tokens: maxTokens, stream: !!onChunk };
-  if (responseFormat && ['groq', 'gemini', 'openrouter'].includes(provider)) {
+  if (responseFormat && ['groq', 'gemini', 'openrouter', 'moonshot', 'cohere'].includes(provider)) {
     bodyObj.response_format = typeof responseFormat === 'string' ? { type: responseFormat } : responseFormat;
   }
   const reqBody = JSON.stringify(bodyObj);

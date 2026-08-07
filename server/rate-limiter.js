@@ -46,6 +46,10 @@ class RateLimiter {
       groq:   new TokenBucket(8, 1, 3000),
       gemini: new TokenBucket(8, 1, 4500),
       hf:     new TokenBucket(4, 1, 6000),
+      // New providers — Moonshot allows ~60rpm, Cohere ~20rpm on free, Claude is subprocess-bound
+      moonshot: new TokenBucket(10, 2, 3000),
+      cohere:   new TokenBucket(6, 1, 5000),
+      claude:   new TokenBucket(3, 1, 10000),   // subprocess overhead → conservative
     };
     this.perKeyTokens = new Map();
     this.maxRetries = 3;
