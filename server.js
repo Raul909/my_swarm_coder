@@ -750,7 +750,7 @@ app.post('/api/chat/stream', async (req, res) => {
   if (!route) {
     res.write(`data: ${JSON.stringify({ error: 'No healthy provider available. All providers are down or rate limited.' })}\n\n`);
     res.end();
-    logger.error('No provider available', { mode, model: rawModel, sessionId: session?.id });
+    logger.error('No provider available', { mode, model: rawModel, sessionId: convo.id });
     return;
   }
 
@@ -900,7 +900,7 @@ app.post('/api/chat/stream', async (req, res) => {
           sendMeta();          // update the UI badge to the provider actually answering
           attemptStream();
         } else {
-          logger.error('All providers failed', { tried: [...triedKeyIds], failovers, error: err.message, sessionId: session?.id });
+          logger.error('All providers failed', { tried: [...triedKeyIds], failovers, error: err.message, sessionId: convo.id });
           res.write(`data: ${JSON.stringify({ error: `All providers unavailable after ${failovers} failover attempt(s). Last error: ${err.message}` })}\n\n`);
           if (res.flush) res.flush();
           res.end();

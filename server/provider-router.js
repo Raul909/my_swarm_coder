@@ -347,7 +347,8 @@ class ProviderRouter {
     }
 
     const roleMatched = healthyKeys.filter(k => {
-      const cap = require('../keys-manager').KEY_CAPABILITIES?.[k.id];
+      const caps = require('../keys-manager').KEY_CAPABILITIES || {};
+      const cap = caps[k.id];
       return cap && cap.role === task.role;
     });
 

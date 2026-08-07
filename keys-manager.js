@@ -411,7 +411,7 @@ class KeysManager {
         req.end();
       } else if (keyObj.provider === 'ollama') {
         const options = {
-          hostname: 'localhost',
+          hostname: '127.0.0.1',
           port: 11434,
           path: '/api/tags',
           method: 'GET',
@@ -466,4 +466,6 @@ class KeysManager {
   }
 }
 
-module.exports = new KeysManager();
+const instance = new KeysManager();
+instance.KEY_CAPABILITIES = KEY_CAPABILITIES;
+module.exports = instance;
