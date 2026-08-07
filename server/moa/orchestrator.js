@@ -8,6 +8,7 @@ const knowledge = require('./knowledge-retrieval');
 const moeRouter = require('./moe-router');
 const projectManager = require('../projects');
 const logger = require('../logger');
+const macRuntime = require('../runtime/mac-runtime');
 
 const PIPELINE_TIMEOUT = parseInt(process.env.MOA_PIPELINE_TIMEOUT, 10) || 180000;
 
@@ -180,9 +181,25 @@ class MoAOrchestrator {
       batches.push(batch);
     }
 
+    const serializeThreshold = 1; // if budget <= 1, run strictly serialized
+    
     for (const batch of batches) {
       if (batch.length === 0) continue;
-      await Promise.all(batch.map(task => executeTask(task, this)));
+      
+      const budget = macRuntime.concurrency().remote; // default to remote budget
+      
+      if (budget <= serializeThreshold) {
+        // Under heavy pressure, strictly serialize everything
+        for (const task of batch) {
+          await executeTask(task, this);
+        }
+      } else {
+        // We have budget, run in parallel (up to budget limit)
+        for (let i = 0; i < batch.length; i += budget) {
+          const chunk = batch.slice(i, i + budget);
+          await Promise.all(chunk.map(task => executeTask(task, this)));
+        }
+      }
     }
 
     try {
