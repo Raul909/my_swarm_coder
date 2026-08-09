@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
+    "dev:lan": "BIND_HOST=0.0.0.0 node server.js",
     "health-check": "node -e 'require(\"./keys-manager.js\").syncAndCheckKeys().then(console.log)'"
   },
   "dependencies": {
