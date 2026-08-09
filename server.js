@@ -1302,7 +1302,14 @@ app.get('/api/providers/usage', (req, res) => {
 });
 
 app.get('/api/runtime', (req, res) => {
-  res.json({ success: true, state: macRuntime.snapshot() });
+  const snapshot = macRuntime.snapshot();
+  const concurrency = macRuntime.concurrency();
+  res.json({
+    success: true,
+    state: snapshot,
+    concurrency,
+    advice: macRuntime.getOllamaAdvice(),
+  });
 });
 
 
