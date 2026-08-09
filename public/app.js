@@ -241,9 +241,9 @@ document.addEventListener('DOMContentLoaded', () => {
               if (activeProvider) activeProvider.textContent = event.provider || '';
             } else if (event.type === 'reasoning_start') {
               thinkingEl = document.createElement('div');
-              thinkingEl.className = 'thinking-block';
+              thinkingEl.className = 'thinking-block thinking-active';
               thinkingEl.innerHTML = `
-                <div class="thinking-label"><i class="fa-solid fa-brain"></i> Thinking</div>
+                <div class="thinking-label"><i class="fa-solid fa-brain"></i> Thinking...</div>
                 <div class="thinking-content"></div>
               `;
               bodyEl.appendChild(thinkingEl);
@@ -253,8 +253,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 thinkingEl.querySelector('.thinking-content').textContent = thinkingText;
               }
             } else if (event.type === 'reasoning_end') {
-              // Collapse thinking
+              // Collapse thinking & update label
               if (thinkingEl) {
+                thinkingEl.classList.remove('thinking-active');
+                const label = thinkingEl.querySelector('.thinking-label');
+                if (label) label.innerHTML = `<i class="fa-solid fa-brain"></i> Thought for ${event.totalReasoningTokens || Math.ceil(thinkingText.length / 4)} tokens`;
                 const tc = thinkingEl.querySelector('.thinking-content');
                 if (tc && thinkingText.length > 300) {
                   tc.style.maxHeight = '80px';
@@ -271,6 +274,17 @@ document.addEventListener('DOMContentLoaded', () => {
               scrollToBottom();
             } else if (event.type === 'done') {
               updateHUD(event.stats);
+              if (metaEl && event.stats) {
+                const parts = [];
+                if (event.stats.ttftMs !== undefined) parts.push(`${event.stats.ttftMs}ms TTFT`);
+                if (event.stats.tps) parts.push(`${event.stats.tps} t/s`);
+                if (parts.length > 0) {
+                  const latSpan = document.createElement('span');
+                  latSpan.className = 'msg-latency-tag';
+                  latSpan.innerHTML = `<i class="fa-solid fa-bolt"></i> ${parts.join(' · ')}`;
+                  metaEl.appendChild(latSpan);
+                }
+              }
             } else if (event.type === 'info') {
               // Failover info — show inline
               addInlineStatus(event.message, 'info');

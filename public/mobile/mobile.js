@@ -119,7 +119,10 @@ document.addEventListener('DOMContentLoaded', () => {
   async function streamSimple(message, taskId) {
     const el = addMsg('assistant', '', true);
     const body = el.querySelector('.m-msg-body');
+    let metaEl = el.querySelector('.m-msg-meta');
     let fullText = '';
+    let thinkingText = '';
+    let thinkingEl = null;
 
     try {
       const res = await fetch('/api/chat/stream', {
@@ -144,14 +147,55 @@ document.addEventListener('DOMContentLoaded', () => {
           try {
             const ev = JSON.parse(line.trim().substring(6));
             if (ev.type === 'meta') {
-              const meta = el.querySelector('.m-msg-meta');
-              if (meta) meta.innerHTML = `<span class="m-provider-tag">${ev.provider || ''}</span> ${ev.model || ''}`;
+              if (metaEl) {
+                metaEl.innerHTML = `<span class="m-provider-tag">${ev.provider || ''}</span> <span>${ev.model || ''}</span>`;
+              }
+            } else if (ev.type === 'reasoning_start') {
+              thinkingEl = document.createElement('div');
+              thinkingEl.className = 'm-thinking-block thinking-active';
+              thinkingEl.innerHTML = `
+                <div class="m-thinking-label"><i class="fa-solid fa-brain m-brain-icon"></i> Thinking...</div>
+                <div class="m-thinking-content"></div>
+              `;
+              body.appendChild(thinkingEl);
+            } else if (ev.type === 'reasoning_token') {
+              thinkingText += ev.content;
+              if (thinkingEl) {
+                const tc = thinkingEl.querySelector('.m-thinking-content');
+                if (tc) tc.textContent = thinkingText;
+              }
+            } else if (ev.type === 'reasoning_end') {
+              if (thinkingEl) {
+                thinkingEl.classList.remove('thinking-active');
+                const label = thinkingEl.querySelector('.m-thinking-label');
+                if (label) label.innerHTML = `<i class="fa-solid fa-brain"></i> Thought for ${ev.totalReasoningTokens || Math.ceil(thinkingText.length / 4)} tokens`;
+                const tc = thinkingEl.querySelector('.m-thinking-content');
+                if (tc && thinkingText.length > 200) {
+                  tc.style.maxHeight = '60px';
+                  tc.style.cursor = 'pointer';
+                  tc.title = 'Click to expand';
+                  tc.addEventListener('click', () => {
+                    tc.style.maxHeight = tc.style.maxHeight === '60px' ? '300px' : '60px';
+                  });
+                }
+              }
             } else if (ev.type === 'chunk') {
               fullText += ev.content;
-              body.innerHTML = md(fullText);
+              renderMobileContent(body, fullText, thinkingEl);
               scrollBottom();
             } else if (ev.type === 'done') {
               finishTask(taskId, fullText);
+              if (metaEl && ev.stats) {
+                const parts = [];
+                if (ev.stats.ttftMs !== undefined) parts.push(`${ev.stats.ttftMs}ms TTFT`);
+                if (ev.stats.tps) parts.push(`${ev.stats.tps} t/s`);
+                if (parts.length > 0) {
+                  const latSpan = document.createElement('span');
+                  latSpan.className = 'm-latency-tag';
+                  latSpan.innerHTML = `<i class="fa-solid fa-bolt"></i> ${parts.join(' · ')}`;
+                  metaEl.appendChild(latSpan);
+                }
+              }
             } else if (ev.error) {
               body.innerHTML = `<span style="color:var(--red);">${ev.error}</span>`;
               finishTask(taskId, '', 'error');
@@ -165,146 +209,128 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (fullText) {
-      body.innerHTML = md(fullText);
+      renderMobileContent(body, fullText, thinkingEl);
       addCopyButtons(body);
     }
     scrollBottom();
   }
 
-  // ═══ MoA Stream ═══
-  async function streamMoA(message, taskId) {
-    let el = null, body = null, fullText = '';
-
-    try {
-      const res = await fetch('/api/moa/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, model: modelSelect.value, speed: 'quality' }),
-      });
-
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop();
-
-        for (const line of lines) {
-          if (!line.trim().startsWith('data: ')) continue;
-          try {
-            const ev = JSON.parse(line.trim().substring(6));
-            if (ev.type === 'moa_status') {
-              addStatus(ev.stage, ev.message);
-            } else if (ev.type === 'moa_final_chunk') {
-              if (!el) {
-                el = addMsg('assistant', '', true);
-                body = el.querySelector('.m-msg-body');
-                const meta = el.querySelector('.m-msg-meta');
-                if (meta) meta.innerHTML = '<span class="m-provider-tag">MOA</span> Pipeline';
-              }
-              fullText += ev.content;
-              body.innerHTML = md(fullText);
-              scrollBottom();
-            } else if (ev.type === 'moa_done') {
-              if (ev.finalResult && !el) {
-                el = addMsg('assistant', '', false);
-                body = el.querySelector('.m-msg-body');
-                fullText = ev.finalResult;
-                body.innerHTML = md(fullText);
-              }
-              finishTask(taskId, fullText);
-            } else if (ev.type === 'moa_error') {
-              addStatus('error', ev.error);
-              finishTask(taskId, '', 'error');
-            }
-          } catch (e) {}
-        }
-      }
-    } catch (err) {
-      addStatus('error', err.message);
-      finishTask(taskId, '', 'error');
-    }
-
-    if (body && fullText) addCopyButtons(body);
-    scrollBottom();
-  }
-
-  // ═══ Helpers ═══
-  function addMsg(role, content, streaming = false) {
-    const el = document.createElement('div');
-    el.className = `m-msg ${role}`;
-    if (role === 'user') {
-      el.innerHTML = `<div class="m-msg-body">${esc(content)}</div>`;
+  function renderMobileContent(bodyEl, text, thinkingEl) {
+    if (thinkingEl && thinkingEl.parentNode === bodyEl) {
+      const children = Array.from(bodyEl.childNodes);
+      children.forEach(c => { if (c !== thinkingEl) c.remove(); });
+      const mdDiv = document.createElement('div');
+      mdDiv.innerHTML = md(text);
+      bodyEl.appendChild(mdDiv);
     } else {
-      el.innerHTML = `
-        <div class="m-msg-meta"></div>
-        <div class="m-msg-body">${content ? md(content) : '<div class="m-typing"><span class="m-typing-dot"></span><span class="m-typing-dot"></span><span class="m-typing-dot"></span></div>'}</div>
-      `;
+      bodyEl.innerHTML = md(text);
     }
-    messages.appendChild(el);
-    scrollBottom();
-    return el;
-  }
-
-  function addStatus(stage, message) {
-    const el = document.createElement('div');
-    el.className = 'm-status-card';
-    const isErr = stage === 'error';
-    if (isErr) { el.style.borderColor = 'rgba(248,113,113,0.2)'; el.style.color = 'var(--red)'; }
-    el.innerHTML = `<i class="fa-solid fa-${isErr ? 'circle-exclamation' : 'circle-info'}"></i> <b>${stage}</b> ${message || ''}`;
-    messages.appendChild(el);
-    scrollBottom();
-  }
-
-  function addCopyButtons(container) {
-    container.querySelectorAll('pre code').forEach(block => {
-      try { hljs.highlightElement(block); } catch (e) {}
-    });
-  }
-
-  function finishTask(taskId, result, status = 'done') {
-    const task = dispatched.find(t => t.id === taskId);
-    if (task) {
-      task.status = status;
-      task.result = (result || '').slice(0, 500);
-      task.finishedAt = Date.now();
-      localStorage.setItem('swarm_dispatched', JSON.stringify(dispatched.slice(0, 50)));
-    }
-  }
-
-  function scrollBottom() {
-    requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight; });
-  }
-
-  function esc(text) {
-    const d = document.createElement('div');
-    d.textContent = text;
-    return d.innerHTML;
   }
 
   // ═══ Tasks Panel ═══
-  function renderTasks() {
-    if (!dispatched.length) {
+  async function renderTasks() {
+    let serverTasks = [];
+    try {
+      const res = await fetch('/api/dispatch/history');
+      const data = await res.json();
+      if (data.success && Array.isArray(data.tasks)) {
+        serverTasks = data.tasks;
+      }
+    } catch (e) {}
+
+    // Merge server tasks and local tasks
+    const map = new Map();
+    dispatched.forEach(t => map.set(t.id, { ...t, source: 'client' }));
+    serverTasks.forEach(st => {
+      const existing = map.get(st.id);
+      map.set(st.id, {
+        id: st.id,
+        prompt: st.prompt || existing?.prompt || 'Dispatched Task',
+        status: st.status,
+        startedAt: st.createdAt,
+        finishedAt: st.finishedAt,
+        durationMs: st.durationMs,
+        ttftMs: st.ttftMs,
+        tps: st.tps,
+        provider: st.provider,
+        model: st.model,
+        hasReasoning: st.hasReasoning,
+        result: existing?.result || st.result || null,
+        source: 'server',
+      });
+    });
+
+    const allTasks = Array.from(map.values()).sort((a, b) => b.startedAt - a.startedAt);
+
+    if (!allTasks.length) {
       tasksPanel.innerHTML = '<div style="color:var(--text-3);text-align:center;padding:40px 0;font-size:0.85rem;">No dispatched tasks yet.</div>';
       return;
     }
-    tasksPanel.innerHTML = '';
-    dispatched.forEach(t => {
+
+    tasksPanel.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding:0 2px;">
+        <span style="font-size:0.75rem;font-weight:600;color:var(--text-3);text-transform:uppercase;">Dispatched Queue (${allTasks.length})</span>
+        <button id="m-btn-refresh-tasks" style="background:transparent;border:none;color:var(--accent);font-size:0.78rem;cursor:pointer;display:flex;align-items:center;gap:4px;">
+          <i class="fa-solid fa-arrows-rotate"></i> Refresh
+        </button>
+      </div>
+      <div class="m-tasks-list"></div>
+    `;
+
+    const listEl = tasksPanel.querySelector('.m-tasks-list');
+    $('m-btn-refresh-tasks')?.addEventListener('click', () => renderTasks());
+
+    allTasks.forEach(t => {
       const el = document.createElement('div');
       el.className = 'm-task-item';
-      const elapsed = t.finishedAt ? ((t.finishedAt - t.startedAt) / 1000).toFixed(1) + 's' : 'running...';
+      const dur = t.durationMs ? (t.durationMs / 1000).toFixed(1) + 's' : (t.finishedAt ? ((t.finishedAt - t.startedAt) / 1000).toFixed(1) + 's' : 'running...');
+      const latBadge = t.ttftMs ? ` · ${t.ttftMs}ms` : '';
+      const provBadge = t.provider ? `<span class="m-provider-tag">${t.provider}</span>` : '';
+
       el.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-          <span class="m-task-status ${t.status}">${t.status}</span>
-          <span style="font-size:0.7rem;color:var(--text-3);">${elapsed}</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="m-task-status ${t.status}">${t.status}</span>
+            ${provBadge}
+          </div>
+          <span style="font-size:0.72rem;color:var(--text-3);">${dur}${latBadge}</span>
         </div>
-        <div style="font-size:0.8rem;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.prompt)}</div>
+        <div style="font-size:0.82rem;color:var(--text);margin-bottom:4px;font-weight:500;">${esc(t.prompt)}</div>
+        <div class="m-task-detail" id="task-detail-${t.id}" style="display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:0.78rem;color:var(--text-2);">
+          <div class="m-task-detail-content">Loading result...</div>
+        </div>
       `;
-      tasksPanel.appendChild(el);
+
+      el.addEventListener('click', async () => {
+        const detailEl = el.querySelector(`#task-detail-${t.id}`);
+        if (!detailEl) return;
+        const isShown = detailEl.style.display !== 'none';
+        detailEl.style.display = isShown ? 'none' : 'block';
+        if (!isShown) {
+          const contentEl = detailEl.querySelector('.m-task-detail-content');
+          try {
+            const res = await fetch(`/api/dispatch/${t.id}`);
+            const data = await res.json();
+            if (data.success && data.task) {
+              const taskObj = data.task;
+              let html = '';
+              if (taskObj.reasoning) {
+                html += `<div style="font-size:0.72rem;color:var(--blue);margin-bottom:4px;"><i class="fa-solid fa-brain"></i> <b>Reasoning:</b></div><div style="white-space:pre-wrap;background:rgba(0,0,0,0.3);padding:6px;border-radius:4px;margin-bottom:6px;max-height:120px;overflow-y:auto;">${esc(taskObj.reasoning)}</div>`;
+              }
+              if (taskObj.result) {
+                html += `<div style="font-size:0.72rem;color:var(--emerald);margin-bottom:4px;"><i class="fa-solid fa-check"></i> <b>Result:</b></div><div style="white-space:pre-wrap;background:rgba(0,0,0,0.3);padding:6px;border-radius:4px;max-height:200px;overflow-y:auto;">${esc(taskObj.result)}</div>`;
+              }
+              contentEl.innerHTML = html || 'No result output available.';
+            } else {
+              contentEl.textContent = t.result || 'No details stored.';
+            }
+          } catch (e) {
+            contentEl.textContent = t.result || 'Failed to load task details.';
+          }
+        }
+      });
+
+      listEl.appendChild(el);
     });
   }
 

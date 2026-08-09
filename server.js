@@ -1314,7 +1314,7 @@ app.post('/api/dispatch', async (req, res) => {
   if (!message) return res.status(400).json({ success: false, error: 'Message required' });
 
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const task = { id, message, mode, model, status: 'queued', createdAt: Date.now(), result: null };
+  const task = { id, message, mode, model, status: 'queued', createdAt: Date.now(), result: null, reasoning: '' };
   dispatchQueue.unshift(task);
   if (dispatchQueue.length > 100) dispatchQueue.length = 100;
 
@@ -1327,6 +1327,9 @@ app.post('/api/dispatch', async (req, res) => {
     const route = providerRouter.selectProvider(mode, message, resolved.model);
     if (!route) { task.status = 'error'; task.result = 'No provider available'; return; }
 
+    task.provider = route.providerName;
+    task.usedModel = resolved.model || route.model;
+
     const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.simple;
     const messages = [
       { role: 'system', content: sysPrompt },
@@ -1334,21 +1337,30 @@ app.post('/api/dispatch', async (req, res) => {
     ];
 
     let fullText = '';
-    await new Promise((resolve, reject) => {
+    let reasoningText = '';
+    const stats = await new Promise((resolve, reject) => {
       streamLLM({
         keyObj: route.keyObj,
         model: resolved.model || route.model,
         messages,
         temperature: resolved.temperature,
+        onReasoning: (chunk) => { reasoningText += chunk; },
         onChunk: (chunk) => { fullText += chunk; },
         onError: (err) => reject(err),
-        onEnd: () => resolve(),
+        onEnd: (st) => resolve(st),
       });
     });
 
     task.status = 'done';
     task.result = fullText;
+    task.reasoning = reasoningText;
     task.finishedAt = Date.now();
+    if (stats) {
+      task.ttftMs = stats.ttftMs;
+      task.tps = stats.tps;
+      task.durationMs = stats.durationMs;
+      task.totalTokens = stats.totalTokens;
+    }
   } catch (err) {
     task.status = 'error';
     task.result = err.message;
@@ -1361,9 +1373,16 @@ app.get('/api/dispatch/history', (req, res) => {
     id: t.id,
     status: t.status,
     mode: t.mode,
+    provider: t.provider || null,
+    model: t.usedModel || t.model || null,
     prompt: (t.message || '').slice(0, 120),
     createdAt: t.createdAt,
     finishedAt: t.finishedAt || null,
+    durationMs: t.durationMs || (t.finishedAt ? t.finishedAt - t.createdAt : null),
+    ttftMs: t.ttftMs || null,
+    tps: t.tps || null,
+    totalTokens: t.totalTokens || null,
+    hasReasoning: !!(t.reasoning && t.reasoning.length > 0),
   }));
   res.json({ success: true, tasks });
 });
