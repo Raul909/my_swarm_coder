@@ -177,6 +177,23 @@ class MacRuntime {
     return { ...this.state, totalGb: this.totalGb, cores: this.cores, arch: process.arch, platform: process.platform };
   }
 
+  /** Alias for snapshot() for backwards compatibility with API routes */
+  getState() {
+    return this.snapshot();
+  }
+
+  /** Should routing prefer remote cloud APIs over local Ollama models? */
+  shouldPreferRemote() {
+    if (!IS_DARWIN) return false;
+    return this.state.pressure !== 'normal' || this.state.thermal !== 'nominal';
+  }
+
+  /** How many GB can we afford for an Ollama model right now? */
+  getOllamaModelBudget(headroomGb = 2.5) {
+    if (!IS_DARWIN) return 16;
+    return Math.max(0, this.state.availableGb - headroomGb);
+  }
+
   atLeast(level) {
     return LEVELS[this.state.pressure] >= LEVELS[level];
   }

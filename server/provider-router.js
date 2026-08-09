@@ -339,8 +339,17 @@ class ProviderRouter {
   }
 
   routeByTask(task) {
+    const macRuntime = require('./runtime/mac-runtime');
+    const preferRemote = macRuntime.shouldPreferRemote();
+    const localConcurrency = macRuntime.concurrency().local;
+
     const available = Object.entries(this.providers)
       .filter(([name, _]) => this._providerHasKeys(name))   // never route to a keyless provider
+      .filter(([name, _]) => {
+        // Skip Ollama if local concurrency is 0 or memory pressure requires remote preference
+        if (name === 'ollama' && (localConcurrency === 0 || preferRemote)) return false;
+        return true;
+      })
       .filter(([_, p]) => p.status === 'healthy' || p.status === 'unknown')
       .filter(([_, p]) => p.consecutiveFailures < MAX_CONSECUTIVE_FAILURES)
       .sort((a, b) => {
