@@ -95,7 +95,8 @@ async function callLLM({
     const cfg = PROVIDER_CONFIG[p];
     if (!cfg) continue;
 
-    const keyObj = keysManager.keys.find(k => k.provider === p && k.status !== 'error');
+    const providerRegistry = require('../providers/provider-registry');
+    const keyObj = providerRegistry.nextKey(p) || keysManager.keys.find(k => k.provider === p && k.status !== 'error');
     if (!keyObj) { errors.push(`${p}: no key`); continue; }
 
     // Claude Code uses a subprocess adapter, not HTTP

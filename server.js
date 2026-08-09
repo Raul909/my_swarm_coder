@@ -1297,6 +1297,10 @@ app.delete('/api/providers/keys/:id', (req, res) => {
   res.json({ success: true });
 });
 
+app.get('/api/providers/usage', (req, res) => {
+  res.json({ success: true, usage: providerRegistry.getUsageSummary() });
+});
+
 app.get('/api/runtime', (req, res) => {
   res.json({ success: true, state: macRuntime.snapshot() });
 });

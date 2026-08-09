@@ -301,6 +301,85 @@ class ProviderRegistry {
       .map(([p]) => p);
   }
 
+  /** Force immediate rotation on rate limit for a specific account. */
+  rotateOnRateLimit(provider, accountId) {
+    const acct = this._find(provider, accountId);
+    if (acct) {
+      acct.cooldownUntil = Date.now() + 300000; // 5 min
+      acct.errors++;
+      logger.warn('Force rotated on rate-limit', { provider, accountId });
+    }
+    // Advance index
+    const accts = this.accounts[provider] || [];
+    if (accts.length > 0) {
+      this._idx[provider] = ((this._idx[provider] || 0) + 1) % accts.length;
+    }
+  }
+
+  /** Get remaining daily budget for a provider across all its accounts. */
+  getDailyBudget(provider) {
+    const accts = this.accounts[provider] || [];
+    const cap = this._dailyCap(provider);
+    if (cap === 0) return { totalCap: 0, usedToday: 0, remaining: Infinity };
+
+    const day = new Date().toISOString().slice(0, 10);
+    const usedToday = accts.reduce((sum, a) => {
+      return sum + (a.dailyUsage.day === day ? a.dailyUsage.count : 0);
+    }, 0);
+
+    const totalCap = cap * accts.length;
+    return {
+      totalCap,
+      usedToday,
+      remaining: Math.max(0, totalCap - usedToday),
+    };
+  }
+
+  /** Detailed usage summary for stats dashboards. */
+  getUsageSummary() {
+    const summary = {};
+    for (const [provider, accts] of Object.entries(this.accounts)) {
+      const day = new Date().toISOString().slice(0, 10);
+      const totalCalls = accts.reduce((s, a) => s + a.calls, 0);
+      const totalTokens = accts.reduce((s, a) => s + a.tokensUsed, 0);
+      const totalErrors = accts.reduce((s, a) => s + a.errors, 0);
+      const usedToday = accts.reduce((s, a) => s + (a.dailyUsage.day === day ? a.dailyUsage.count : 0), 0);
+      const activeCount = accts.filter(a => a.errors < 10 && a.cooldownUntil <= Date.now()).length;
+
+      summary[provider] = {
+        totalAccounts: accts.length,
+        activeAccounts: activeCount,
+        totalCalls,
+        totalTokens,
+        totalErrors,
+        usedToday,
+        accounts: accts.map(a => ({
+          id: a.id,
+          masked: a.masked,
+          calls: a.calls,
+          errors: a.errors,
+          latencyMs: a.latencyMs,
+          tokensUsed: a.tokensUsed,
+          dailyUsage: a.dailyUsage.day === day ? a.dailyUsage.count : 0,
+          status: a.errors >= 10 ? 'error' : a.cooldownUntil > Date.now() ? 'cooldown' : 'healthy',
+        })),
+      };
+    }
+    return summary;
+  }
+
+  /** Programmatic configuration load (for dynamic setup). */
+  loadFromObject(config = {}) {
+    for (const [provider, keys] of Object.entries(config)) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const k of list) {
+        if (typeof k === 'string' && k.trim()) {
+          this.addKey(provider, k.trim());
+        }
+      }
+    }
+  }
+
   _find(provider, accountId) {
     return (this.accounts[provider] || []).find(a => a.id === accountId);
   }
