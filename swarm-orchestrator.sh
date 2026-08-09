@@ -132,7 +132,11 @@ cmd_spawn() {
 
   echo "[swarm] Spawning intern with ${name} (round-robin slot ${idx})"
   export NVIDIA_API_KEY="$value"
-  exec opencode "$@"
+  if [[ "$(uname -s 2>/dev/null)" == "Darwin" && -x /usr/sbin/taskpolicy ]]; then
+    exec /usr/sbin/taskpolicy -b opencode "$@"
+  else
+    exec opencode "$@"
+  fi
 }
 
 cmd_spawn_all() {
@@ -148,7 +152,11 @@ cmd_spawn_all() {
   local pids=()
   local i=0
   for key in "${keys[@]}"; do
-    NVIDIA_API_KEY="$key" opencode "$@" &
+    if [[ "$(uname -s 2>/dev/null)" == "Darwin" && -x /usr/sbin/taskpolicy ]]; then
+      NVIDIA_API_KEY="$key" /usr/sbin/taskpolicy -b opencode "$@" &
+    else
+      NVIDIA_API_KEY="$key" opencode "$@" &
+    fi
     pids+=($!)
     echo "[swarm]   intern-${i} PID ${!} launched"
     i=$((i + 1))
