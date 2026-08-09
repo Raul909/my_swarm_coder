@@ -116,7 +116,9 @@ class ProviderRouter {
   constructor() {
     this.providers = JSON.parse(JSON.stringify(PROVIDERS));
     this.failureHistory = {};
-    for (const name of Object.keys(this.providers)) this.failureHistory[name] = [];
+    for (const name of Object.keys(this.providers)) {
+      if (!this.failureHistory[name]) this.failureHistory[name] = [];
+    }
     this.roleCache = {};
     this.startHealthCheck();
   }
@@ -167,8 +169,9 @@ class ProviderRouter {
 
   recordFailure(provider) {
     const now = Date.now();
+    if (!this.failureHistory[provider]) this.failureHistory[provider] = [];
     this.failureHistory[provider].push(now);
-    this.providers[provider].consecutiveFailures++;
+    if (this.providers[provider]) this.providers[provider].consecutiveFailures++;
     this.failureHistory[provider] = this.failureHistory[provider].filter(t => now - t < FAILURE_WINDOW_MS);
   }
 

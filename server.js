@@ -120,8 +120,8 @@ function resolveModel(mode, model, prompt) {
     }
     // Auto-switch: if NIM is degraded and local Ollama is up, run locally.
     if (providerHealth.preferredProvider() === 'ollama') {
-      const local = providerHealth.ollama;
-      const localModel = 'ollama/' + (require('./keys-manager').keys.find(k => k.provider === 'ollama')?.recommendedModel || 'qwen3.5:9b');
+      const bestModel = typeof providerHealth.bestOllamaModel === 'function' ? providerHealth.bestOllamaModel('coder') : null;
+      const localModel = 'ollama/' + (bestModel || require('./keys-manager').keys.find(k => k.provider === 'ollama')?.recommendedModel || 'llama3.1');
       return { model: localModel, temperature: 0.2, switched: true };
     }
     const task = providerRouter.classifyTask(mode, prompt);
@@ -1298,7 +1298,7 @@ app.delete('/api/providers/keys/:id', (req, res) => {
 });
 
 app.get('/api/runtime', (req, res) => {
-  res.json({ success: true, state: macRuntime.getState() });
+  res.json({ success: true, state: macRuntime.snapshot() });
 });
 
 
