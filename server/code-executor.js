@@ -63,7 +63,10 @@ function execute(language, code) {
       return resolve({ ok: false, unsupported: true, error: `Execution not supported for "${language}". Try python or javascript, or use Preview for HTML.` });
     }
 
-    const child = execFile(bin, args, {
+    const macRuntime = require('./runtime/mac-runtime');
+    const { command: execCmd, args: execArgs } = macRuntime.wrapCommand('initiated', bin, args);
+
+    const child = execFile(execCmd, execArgs, {
       cwd: runDir,
       timeout: TIMEOUT_MS,
       maxBuffer: 4 * 1024 * 1024,
