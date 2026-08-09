@@ -1302,15 +1302,97 @@ app.get('/api/runtime', (req, res) => {
 });
 
 
+// ─── Dispatch (Mobile Remote Task Queue) ─────────────────────────────────────
+const dispatchQueue = [];   // in-memory for simplicity; persists across requests, not restarts
+
+app.post('/api/dispatch', async (req, res) => {
+  const { message, mode = 'simple', model = 'auto' } = req.body || {};
+  if (!message) return res.status(400).json({ success: false, error: 'Message required' });
+
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const task = { id, message, mode, model, status: 'queued', createdAt: Date.now(), result: null };
+  dispatchQueue.unshift(task);
+  if (dispatchQueue.length > 100) dispatchQueue.length = 100;
+
+  res.json({ success: true, task: { id, status: 'queued' } });
+
+  // Execute in background
+  task.status = 'running';
+  try {
+    const resolved = resolveModel(mode, model, message);
+    const route = providerRouter.selectProvider(mode, message, resolved.model);
+    if (!route) { task.status = 'error'; task.result = 'No provider available'; return; }
+
+    const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.simple;
+    const messages = [
+      { role: 'system', content: sysPrompt },
+      { role: 'user', content: message },
+    ];
+
+    let fullText = '';
+    await new Promise((resolve, reject) => {
+      streamLLM({
+        keyObj: route.keyObj,
+        model: resolved.model || route.model,
+        messages,
+        temperature: resolved.temperature,
+        onChunk: (chunk) => { fullText += chunk; },
+        onError: (err) => reject(err),
+        onEnd: () => resolve(),
+      });
+    });
+
+    task.status = 'done';
+    task.result = fullText;
+    task.finishedAt = Date.now();
+  } catch (err) {
+    task.status = 'error';
+    task.result = err.message;
+    task.finishedAt = Date.now();
+  }
+});
+
+app.get('/api/dispatch/history', (req, res) => {
+  const tasks = dispatchQueue.map(t => ({
+    id: t.id,
+    status: t.status,
+    mode: t.mode,
+    prompt: (t.message || '').slice(0, 120),
+    createdAt: t.createdAt,
+    finishedAt: t.finishedAt || null,
+  }));
+  res.json({ success: true, tasks });
+});
+
+app.get('/api/dispatch/:id', (req, res) => {
+  const task = dispatchQueue.find(t => t.id === req.params.id);
+  if (!task) return res.status(404).json({ success: false, error: 'Task not found' });
+  res.json({ success: true, task: { ...task, message: undefined } });
+});
+
+
 // ─── Start Server ────────────────────────────────────────────────────────────
-app.listen(PORT, () => {
+const BIND_HOST = process.env.BIND_HOST || '0.0.0.0';
+
+app.listen(PORT, BIND_HOST, () => {
+  // Detect LAN IP for mobile access
+  const nets = require('os').networkInterfaces();
+  let lanIp = 'localhost';
+  for (const iface of Object.values(nets)) {
+    for (const addr of (iface || [])) {
+      if (addr.family === 'IPv4' && !addr.internal) { lanIp = addr.address; break; }
+    }
+  }
+
   console.log(`\n==================================================`);
-  console.log(`  Unlimited-Token Multi-Provider IDE`);
-  console.log(`  URL: http://localhost:${PORT}`);
+  console.log(`  Swarm IDE — Multi-Provider Unlimited-Token IDE`);
+  console.log(`  Desktop:  http://localhost:${PORT}`);
+  console.log(`  Mobile:   http://${lanIp}:${PORT}/mobile/`);
   console.log(`  Providers: NIM, OpenRouter, Ollama, Groq, Gemini, HF, Moonshot, Cohere, Claude`);
   console.log(`==================================================\n`);
-  logger.info('Server started', { port: PORT, cwd: __dirname });
+  logger.info('Server started', { port: PORT, host: BIND_HOST, lanIp, cwd: __dirname });
   providerRegistry.load();         // Discover and load all keys
   providerHealth.startMonitor();   // Monitor latency/errors
   macRuntime.start();              // Start Apple Silicon governor
 });
+

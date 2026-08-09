@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#080c14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Swarm IDE — Mobile Dispatch</title>
+  <link rel="manifest" href="/mobile/manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <link rel="stylesheet" href="/mobile/mobile.css">
+</head>
+<body>
+  <div class="mobile-app" id="app">
+
+    <!-- Header -->
+    <header class="m-header">
+      <div class="m-brand">
+        <span class="m-brand-icon"><i class="fa-solid fa-bolt"></i></span>
+        <span class="m-brand-name">Swarm</span>
+      </div>
+      <div class="m-conn">
+        <span class="m-conn-dot" id="conn-dot"></span>
+        <span id="conn-label">Connecting...</span>
+      </div>
+    </header>
+
+    <!-- Model & Mode -->
+    <div class="m-model-row">
+      <select id="m-model" class="m-model-select">
+        <optgroup label="Auto">
+          <option value="auto" selected>Auto — Smart Provider</option>
+        </optgroup>
+        <optgroup label="Groq">
+          <option value="groq/llama-3.3-70b-versatile">Llama 3.3 70B</option>
+        </optgroup>
+        <optgroup label="Gemini">
+          <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+        </optgroup>
+        <optgroup label="Moonshot">
+          <option value="moonshot/kimi-k3">Kimi K3</option>
+        </optgroup>
+        <optgroup label="Local">
+          <option value="ollama/llama3.1">Ollama Llama 3.1</option>
+        </optgroup>
+      </select>
+      <button class="m-mode-btn active" id="m-mode-simple" data-mode="simple">Simple</button>
+      <button class="m-mode-btn" id="m-mode-moa" data-mode="moa">MoA</button>
+    </div>
+
+    <!-- Chat View -->
+    <div class="m-messages" id="m-messages">
+      <div class="m-welcome">
+        <div class="m-welcome-icon"><i class="fa-solid fa-bolt"></i></div>
+        <h2>Swarm Dispatch</h2>
+        <p>Send coding tasks to your laptop from anywhere.</p>
+        <div class="m-chips">
+          <button class="m-chip" data-prompt="Write a REST API with Express.js that handles CRUD for a todo app with SQLite.">
+            <i class="fa-solid fa-code"></i> Express TODO API
+          </button>
+          <button class="m-chip" data-prompt="Explain how async/await works in JavaScript with practical examples.">
+            <i class="fa-solid fa-lightbulb"></i> Explain async/await
+          </button>
+          <button class="m-chip" data-prompt="Write a Python script that scrapes Hacker News top stories and saves to JSON.">
+            <i class="fa-solid fa-spider"></i> HN Scraper
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tasks Panel (hidden by default) -->
+    <div class="m-tasks-panel" id="m-tasks-panel">
+      <div style="color:var(--text-3);text-align:center;padding:40px 0;font-size:0.85rem;">
+        No dispatched tasks yet.<br>Send a message to start.
+      </div>
+    </div>
+
+    <!-- Settings Panel (hidden by default) -->
+    <div class="m-settings-panel" id="m-settings-panel">
+      <div class="m-setting-group">
+        <div class="m-setting-title">Connection</div>
+        <div class="m-setting-row">
+          <span>Server</span>
+          <span class="m-setting-val" id="m-server-url">--</span>
+        </div>
+        <div class="m-setting-row">
+          <span>Status</span>
+          <span class="m-setting-val" id="m-server-status">--</span>
+        </div>
+      </div>
+      <div class="m-setting-group">
+        <div class="m-setting-title">Stats</div>
+        <div class="m-setting-row"><span>Total Tokens</span><span class="m-setting-val" id="m-stat-tokens">0</span></div>
+        <div class="m-setting-row"><span>Requests</span><span class="m-setting-val" id="m-stat-requests">0</span></div>
+        <div class="m-setting-row"><span>Saved</span><span class="m-setting-val" id="m-stat-saved">$0.00</span></div>
+      </div>
+      <div class="m-setting-group">
+        <div class="m-setting-title">Providers</div>
+        <div id="m-providers-list" style="font-size:0.82rem;color:var(--text-2);">Loading...</div>
+      </div>
+    </div>
+
+    <!-- Input -->
+    <div class="m-input-bar">
+      <div class="m-input-wrap">
+        <textarea id="m-input" placeholder="Dispatch a task..." rows="1"></textarea>
+        <button class="m-send-btn" id="m-send"><i class="fa-solid fa-arrow-up"></i></button>
+      </div>
+    </div>
+
+    <!-- Bottom Nav -->
+    <nav class="m-nav">
+      <button class="m-nav-btn active" data-tab="chat"><i class="fa-solid fa-message"></i> Chat</button>
+      <button class="m-nav-btn" data-tab="tasks"><i class="fa-solid fa-list-check"></i> Tasks</button>
+      <button class="m-nav-btn" data-tab="settings"><i class="fa-solid fa-gear"></i> Settings</button>
+    </nav>
+  </div>
+  <script src="/mobile/mobile.js"></script>
+</body>
+</html>
