@@ -75,10 +75,20 @@ class Embedder {
   cosine(a, b) {
     let dot = 0, na = 0, nb = 0;
     const n = Math.min(a.length, b.length);
-    for (let i = 0; i < n; i++) {
-      dot += a[i] * b[i];
-      na += a[i] * a[i];
-      nb += b[i] * b[i];
+    let i = 0;
+    const limit = n - (n % 4);
+    for (; i < limit; i += 4) {
+      const a0 = a[i], a1 = a[i+1], a2 = a[i+2], a3 = a[i+3];
+      const b0 = b[i], b1 = b[i+1], b2 = b[i+2], b3 = b[i+3];
+      dot += a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3;
+      na += a0 * a0 + a1 * a1 + a2 * a2 + a3 * a3;
+      nb += b0 * b0 + b1 * b1 + b2 * b2 + b3 * b3;
+    }
+    for (; i < n; i++) {
+      const ai = a[i], bi = b[i];
+      dot += ai * bi;
+      na += ai * ai;
+      nb += bi * bi;
     }
     const norm = Math.sqrt(na) * Math.sqrt(nb);
     return norm === 0 ? 0 : dot / norm;
