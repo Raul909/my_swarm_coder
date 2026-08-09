@@ -10,21 +10,22 @@
 // it would either block everything or nothing. macOS instead exposes real signals:
 //
 //   memory_pressure -Q   → "System-wide memory free percentage: N%"
-//   vm_stat              → free / inactive / speculative / compressor pages
+//   vm_stat              → free / inactive / speculative / compressor pages / pageouts
 //   sysctl vm.swapusage  → swap actually in use
 //   pmset -g therm       → CPU_Speed_Limit when the SoC is thermally throttled
+//   pmset -g batt        → AC Power vs Battery state
 //
 // We sample those on a slow timer (they cost a fork each, so never per-request)
 // and expose a cheap synchronous verdict that callers consult before doing
 // something expensive — above all, before telling Ollama to resident another model.
 
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const logger = require('../logger');
 
 const IS_DARWIN = process.platform === 'darwin';
 const IS_ARM = process.arch === 'arm64';
-const PAGE_SIZE = 16384;                      // Apple Silicon; corrected from vm_stat below
+const PAGE_SIZE = 16384;                      // Apple Silicon default; corrected from vm_stat below
 const BYTES_PER_GB = 1073741824;
 
 const TOTAL_GB = os.totalmem() / BYTES_PER_GB;
@@ -36,7 +37,6 @@ function readCoreCounts() {
   const fallback = { performance: Math.max(1, Math.floor(os.availableParallelism() / 2)), efficiency: Math.max(1, Math.ceil(os.availableParallelism() / 2)) };
   if (!IS_DARWIN) return fallback;
   try {
-    const { execFileSync } = require('child_process');
     const read = (k) => parseInt(execFileSync('/usr/sbin/sysctl', ['-n', k], { encoding: 'utf8', timeout: 2000 }).trim(), 10);
     const p = read('hw.perflevel0.logicalcpu');
     const e = read('hw.perflevel1.logicalcpu');
@@ -57,6 +57,14 @@ const run = (cmd, args, timeout = 3000) => new Promise((resolve) => {
 // rather than raw numbers, so the thresholds can be retuned in exactly one place.
 const LEVELS = { normal: 0, elevated: 1, critical: 2 };
 
+// Darwin Quality of Service (QoS) mappings for taskpolicy
+const QOS_FLAGS = {
+  interactive: '-u',  // User Interactive QoS (P-cores, highest priority)
+  initiated: '-i',    // User Initiated QoS (P-cores boost)
+  utility: '-m',      // Utility QoS (Balanced P/E cores)
+  background: '-b',   // Background QoS (E-cores only, IO throttled)
+};
+
 class MacRuntime {
   constructor() {
     this.totalGb = TOTAL_GB;
@@ -70,14 +78,19 @@ class MacRuntime {
       availableGb: TOTAL_GB,     // free + inactive + speculative + purgeable
       swapUsedMb: 0,
       compressedGb: 0,
+      pageouts: 0,
+      pageoutsDelta: 0,
       pressure: 'normal',
       thermalLimitPercent: 100,  // pmset CPU_Speed_Limit; <100 means throttled
       thermal: 'nominal',
+      powerSource: 'ac',         // 'ac' | 'battery' | 'unknown'
       supported: IS_DARWIN,
     };
 
+    this._listeners = new Set();
     this._timer = null;
     this._sampling = false;
+    this._lastPageouts = 0;
 
     // Sampling cadence. Each sample forks 3-4 short-lived processes; every 5s is
     // plenty to catch a model load pushing the machine into swap, and is invisible
@@ -108,15 +121,34 @@ class MacRuntime {
     this._timer = null;
   }
 
+  on(event, fn) {
+    if (event === 'change' && typeof fn === 'function') {
+      this._listeners.add(fn);
+    }
+  }
+
+  off(event, fn) {
+    if (event === 'change') {
+      this._listeners.delete(fn);
+    }
+  }
+
+  _notify(event, data) {
+    for (const fn of this._listeners) {
+      try { fn(event, data); } catch (e) {}
+    }
+  }
+
   async sample() {
     if (this._sampling) return this.state;
     this._sampling = true;
     try {
-      const [pressureOut, vmStatOut, swapOut, thermOut] = await Promise.all([
+      const [pressureOut, vmStatOut, swapOut, thermOut, battOut] = await Promise.all([
         run('/usr/bin/memory_pressure', ['-Q']),
         run('/usr/bin/vm_stat', []),
         run('/usr/sbin/sysctl', ['-n', 'vm.swapusage']),
         run('/usr/bin/pmset', ['-g', 'therm']),
+        run('/usr/bin/pmset', ['-g', 'batt']),
       ]);
 
       const next = { ...this.state, sampledAt: Date.now(), supported: true };
@@ -135,6 +167,11 @@ class MacRuntime {
         const availablePages = pages('Pages free') + pages('Pages inactive') + pages('Pages speculative') + pages('Pages purgeable');
         next.availableGb = (availablePages * pageSize) / BYTES_PER_GB;
         next.compressedGb = (pages('Pages occupied by compressor') * pageSize) / BYTES_PER_GB;
+
+        const totalPageouts = pages('Pageouts');
+        next.pageouts = totalPageouts;
+        next.pageoutsDelta = this._lastPageouts ? Math.max(0, totalPageouts - this._lastPageouts) : 0;
+        this._lastPageouts = totalPageouts;
       }
 
       const swapMatch = /used\s*=\s*([\d.]+)M/i.exec(swapOut);
@@ -146,20 +183,33 @@ class MacRuntime {
       next.thermal = next.thermalLimitPercent >= 100 ? 'nominal'
         : next.thermalLimitPercent >= 70 ? 'throttled' : 'severe';
 
+      // Power source detection
+      if (battOut) {
+        next.powerSource = /Battery Power/i.test(battOut) ? 'battery' : 'ac';
+      }
+
       next.pressure = this._classify(next);
 
-      if (next.pressure !== this.state.pressure) {
+      const pressureChanged = next.pressure !== this.state.pressure;
+      const thermalChanged = next.thermal !== this.state.thermal;
+
+      if (pressureChanged) {
         logger.warn('Memory pressure changed', {
           from: this.state.pressure, to: next.pressure,
           freePercent: next.freePercent, swapUsedMb: Math.round(next.swapUsedMb),
           availableGb: Number(next.availableGb.toFixed(1)),
         });
       }
-      if (next.thermal !== this.state.thermal) {
+      if (thermalChanged) {
         logger.warn('Thermal state changed', { from: this.state.thermal, to: next.thermal, speedLimit: next.thermalLimitPercent });
       }
 
       this.state = next;
+
+      if (pressureChanged || thermalChanged) {
+        this._notify('change', this.state);
+      }
+
       return next;
     } finally {
       this._sampling = false;
@@ -167,8 +217,8 @@ class MacRuntime {
   }
 
   _classify(s) {
-    if (s.freePercent <= this.FREE_CRITICAL || s.swapUsedMb >= this.SWAP_CRITICAL_MB) return 'critical';
-    if (s.freePercent <= this.FREE_ELEVATED || s.swapUsedMb >= this.SWAP_ELEVATED_MB) return 'elevated';
+    if (s.freePercent <= this.FREE_CRITICAL || s.swapUsedMb >= this.SWAP_CRITICAL_MB || s.pageoutsDelta > 5000) return 'critical';
+    if (s.freePercent <= this.FREE_ELEVATED || s.swapUsedMb >= this.SWAP_ELEVATED_MB || s.pageoutsDelta > 1000) return 'elevated';
     return 'normal';
   }
 
@@ -227,16 +277,31 @@ class MacRuntime {
   concurrency() {
     const p = this.state.pressure;
     const thermal = this.state.thermal;
+    const isBattery = this.state.powerSource === 'battery';
     const degraded = p !== 'normal' || thermal !== 'nominal';
 
     const remote = p === 'critical' ? 4 : degraded ? 6 : 10;
     // Never more than one local generation on <=18GB; the second one always loses.
     const local = p === 'critical' ? 0 : (this.totalGb <= 18 ? 1 : 2);
-    const background = p === 'critical' ? 0
+    let background = p === 'critical' ? 0
       : degraded ? 1
       : Math.max(1, Math.min(3, CORES.efficiency - 2));
 
-    return { remote, local, background, pressure: p, thermal };
+    if (isBattery && background > 1) {
+      background = Math.max(1, background - 1);
+    }
+
+    return { remote, local, background, pressure: p, thermal, powerSource: this.state.powerSource };
+  }
+
+  /**
+   * Wrap a command with a macOS QoS level via taskpolicy.
+   * qosLevel: 'interactive' | 'initiated' | 'utility' | 'background'
+   */
+  wrapCommand(qosLevel, command, args = []) {
+    if (!IS_DARWIN) return { command, args };
+    const flag = QOS_FLAGS[qosLevel] || QOS_FLAGS.background;
+    return { command: '/usr/sbin/taskpolicy', args: [flag, command, ...args] };
   }
 
   /**
@@ -245,8 +310,22 @@ class MacRuntime {
    * `taskpolicy -b` is the supported userland entry point for this.
    */
   backgroundCommand(command, args = []) {
-    if (!IS_DARWIN) return { command, args };
-    return { command: '/usr/sbin/taskpolicy', args: ['-b', command, ...args] };
+    return this.wrapCommand('background', command, args);
+  }
+
+  /**
+   * Apply Quality of Service level to a specific running PID on macOS.
+   * qosLevel: 'interactive' | 'initiated' | 'utility' | 'background'
+   */
+  applyProcessQoS(pid, qosLevel = 'background') {
+    if (!IS_DARWIN || !pid) return false;
+    const flag = QOS_FLAGS[qosLevel] || QOS_FLAGS.background;
+    try {
+      execFileSync('/usr/sbin/taskpolicy', [flag, '-p', String(pid)], { timeout: 2000 });
+      return true;
+    } catch (err) {
+      return false;
+    }
   }
 
   /**
@@ -280,13 +359,7 @@ class MacRuntime {
 
   /** Drop THIS process's already-running work to background priority (best effort). */
   demoteSelf() {
-    if (!IS_DARWIN) return false;
-    try {
-      require('child_process').execFileSync('/usr/sbin/taskpolicy', ['-b', '-p', String(process.pid)], { timeout: 2000 });
-      return true;
-    } catch (err) {
-      return false;
-    }
+    return this.applyProcessQoS(process.pid, 'background');
   }
 }
 
@@ -296,3 +369,4 @@ module.exports = runtime;
 module.exports.IS_DARWIN = IS_DARWIN;
 module.exports.IS_APPLE_SILICON = IS_DARWIN && IS_ARM;
 module.exports.CORES = CORES;
+
