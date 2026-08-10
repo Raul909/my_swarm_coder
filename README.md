@@ -41,6 +41,12 @@ A high-performance, multi-provider AI coding environment with **unlimited-token 
    - Deduplicates repeated code blocks across turns; 48–85% on repetitive project chats.
    - Only lossless-for-code engines: nothing that could reindent or rewrite your source.
 
+7. **🎛 Resource Settings**
+   - You decide how much of the Mac the IDE may use — memory ceilings, concurrency,
+     pressure thresholds, local-model residency — from the UI (`⚙` in the top bar).
+   - Presets (`battery-saver` / `balanced` / `performance`) move the whole budget at once.
+   - Defaults derive from *your* machine; values are clamped to what it can honour.
+
 ---
 
 ## 🚀 Quick Start
@@ -104,6 +110,11 @@ NIM_KEY_1=nvapi-...
 | `/api/routing` | `GET` | Live provider scores, circuit states, model lockouts, recent decisions |
 | `/api/routing/preview` | `POST` | Dry-run the router for a hypothetical request — no call spent |
 | `/api/routing/strategy` | `POST` | Change the active routing strategy at runtime |
+| `/api/settings` | `GET` | Full schema, current values, sources and presets |
+| `/api/settings` | `PUT` | Change values; returns what was applied, clamped or rejected |
+| `/api/settings/preset` | `POST` | Apply `battery-saver` / `balanced` / `performance` |
+| `/api/settings/reset` | `POST` | Back to machine defaults (whole config or one key) |
+| `/api/ollama/residency` | `GET` | Resident models + the command to run Ollama correctly |
 
 ### Per-request headers
 
@@ -305,7 +316,8 @@ decorator costs more than the tokens it saves.
 ## ✅ Verification
 
 ```bash
-npm run check              # everything below, 142 checks
+npm run check              # everything below, 185 checks
+npm run settings:check     # clamping, precedence, presets, and that settings reach code (43)
 npm run mac:check          # QoS reaches E-cores, containment enforced, sampler cost   (9)
 npm run routing:check      # breaker, lockout, scoring, strategies, TTFT budget       (38)
 npm run compression:check  # compression safety first, ratios second                  (23)
@@ -335,7 +347,48 @@ Measured on this M5:
 
 ---
 
-## ⚙️ Configuration
+## 🎛 Resource Settings
+
+Everything below is adjustable from the **⚙ Resource Settings** panel in the top bar, or
+over the API. This is the answer to "how much of my Mac may this have".
+
+```bash
+curl -s localhost:3000/api/settings | jq '.preset, .machine'
+curl -sX POST localhost:3000/api/settings/preset -d '{"preset":"battery-saver"}' -H 'content-type: application/json'
+curl -sX PUT localhost:3000/api/settings -d '{"cpu.maxLocalConcurrency":0}' -H 'content-type: application/json'
+```
+
+| Group | Controls |
+|---|---|
+| **Memory** | Node heap cap · generated-code ceiling · indexing ceiling · swarm-intern ceiling · memory reserved for local models · max indexed chunks |
+| **CPU & workers** | Concurrent cloud requests · concurrent local generations · background workers · background QoS level · throttle on battery |
+| **Pressure & heat** | Elevated/critical memory thresholds · SoC saturation point · governor cadence (active and idle) |
+| **Local models** | Evict under pressure · max resident models |
+| **Network** | Stream batching window · DNS cache lifetime · health probe interval |
+| **Context** | Compression mode · routing strategy |
+
+Three properties make this trustworthy rather than decorative:
+
+- **Defaults come from your machine.** The heap cap, memory ceilings, worker count and
+  resident-model count are all derived from total memory and the real P/E core split —
+  not from constants tuned on someone else's hardware.
+- **Values are clamped to what the machine can honour.** Asking for a 64GB heap on a 16GB
+  Mac clamps to what fits and the UI tells you it did, rather than accepting the number
+  and quietly ignoring it.
+- **Nothing is stored that nothing reads.** Every setting names its consuming module, and
+  the test suite asserts *behaviour* — that changing the exec ceiling changes the actual
+  `taskpolicy -m` argument, that pressure thresholds change how a state classifies, and
+  so on. The three settings that genuinely need a restart (V8 fixes the heap at process
+  start) are badged **restart** instead of pretending to apply.
+
+Precedence is **user setting → environment variable → machine default**, and the panel
+badges which one each value came from.
+
+---
+
+## ⚙️ Environment Variables
+
+Anything in Resource Settings can also be set here; the UI wins if both are present.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -366,6 +419,7 @@ Measured on this M5:
 - `server/context/compressor.js`: Prompt compression engines.
 - `server/sse-writer.js`: Frame-batched SSE writer.
 - `server/net/pool.js`: Shared agents, cached DNS, provider pre-warming.
+- `server/settings.js`: Machine-derived resource budget — schema, clamping, presets.
 - `server/vector/store.js`: Packed float32 index — contiguous matrix, dot-product top-K.
 - `server/runtime/mac-runtime.js`: Apple Silicon governor — pressure, saturation, QoS, containment.
 - `server/runtime/ollama-governor.js`: Local model residency — eviction and fit checks.
