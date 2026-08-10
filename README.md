@@ -167,7 +167,8 @@ Flat-rate providers read as free to the `cost` strategy while staying quota-mana
 
 ## 🍎 Apple Silicon Optimization
 
-The point of this section is that the optimization is *checkable*:
+Everything here was measured on the target machine. The point of this section is that the
+optimization is *checkable*, not asserted:
 
 ```bash
 npm run mac:check
@@ -175,39 +176,106 @@ npm run mac:check
 
 ```
 PASS  taskpolicy clamps accepted — utility / background / maintenance all exec cleanly
-PASS  background QoS reaches the efficiency cluster — default 1344ms vs background 6110ms (4.55× slower)
-PASS  memory telemetry sampled — 82% free · 7.0GB available · 373MB swap · pressure=normal
+PASS  background QoS reaches the efficiency cluster — default 1338ms vs background 5817ms (4.35× slower)
+PASS  memory telemetry sampled — 82% free · 8.6GB available · 373MB swap · pressure=normal
 PASS  concurrency budget derived — remote=10 local=1 background=3 (power=ac, load=idle)
 PASS  sampler stays cheap — 19 forks / 12 ticks = 1.58 per tick → ~4.8/min idle
 PASS  wrapped subprocess executes (node) — stdout 42
+PASS  kernel containment available — 1536MB ceiling, jetsam band 3, kill on exhaustion
+PASS  runaway process is killed at the ceiling — Killed by the kernel memory limit (1536MB)
 ```
 
-**QoS is real, not decorative.** Background work is clamped with
-`taskpolicy -c background -b -t 1`, which relocates it to the efficiency cluster — a
-measured 4.5× slowdown on a pure-CPU loop, which is the *proof* it left the P-cores.
-A startup probe execs every clamp before the app relies on it; if any is rejected,
-wrapping is disabled and commands run bare. Userland cannot raise QoS, so the
-`interactive` level honestly wraps nothing instead of pretending to boost.
+### What makes this machine different, and what follows from it
 
-**The governor doesn't heat the machine itself.** It used to fork five processes every
-5s — 60/minute, forever, on battery, with nobody using the app. Now the hot path is a
-single `sysctl` carrying free %, kernel pressure level, swap and compressor state;
-`vm_stat`, thermal and power-source probes are staged across ticks; and the cadence
-backs off from 5s to 20s when no requests are in flight. ~4.8 forks/minute idle. The
-sampler reports its own measured cost at `/api/runtime`.
+| Hardware fact (this M5) | What the app does about it |
+|---|---|
+| **Unified memory** — CPU, GPU and ANE share one 16GB pool | Local model residency is enforced, not advised. There is no separate VRAM to absorb a mistake |
+| **4 P-cores + 6 E-cores**, scheduled by QoS class | Background work is clamped to the E-cluster; the request you are watching stays on P-cores |
+| **16MB L2** on the performance cluster, **128-byte** cache lines | The vector index is one contiguous `Float32Array` (8.8MB) so it fits in L2 and every line carries 32 useful values |
+| **16KB pages**, compressor before swap | Pressure is read from the kernel's own counters, and the compressor is watched rather than `os.freemem()` |
+| Jetsam kills by priority band under pressure | Helpers sit *below* the server, so the kernel sacrifices a sandbox rather than your stream |
 
-**Heat signal that works on ARM.** `pmset -g therm` almost never reports
-`CPU_Speed_Limit` on Apple Silicon, so the thermal gate read `nominal` no matter how hot
-the package got. Sustained CPU saturation from `os.loadavg()` (free, no fork) is the
-signal that actually tracks it, and it now drives local-vs-remote routing, the
-concurrency budget and the QoS clamps.
+### QoS is real, not decorative
+
+Background work is clamped with `taskpolicy -c background -b -t 1`, which relocates it to
+the efficiency cluster — a measured **4.35× slowdown** on a pure-CPU loop, which is the
+*proof* it left the P-cores. A startup probe execs every clamp before the app relies on
+it; if any is rejected, wrapping is disabled and commands run bare. Userland cannot raise
+QoS, so the `interactive` level honestly wraps nothing rather than pretending to boost.
+
+### Kernel-enforced containment
+
+QoS decides *where* work runs; containment decides how much damage it can do. Model-written
+code used to run with no ceiling — measured, an allocation loop reached **4GB** and was
+still climbing.
+
+| Workload | Memory ceiling | Jetsam band | On exhaustion |
+|---|---|---|---|
+| Generated code (`/api/execute`) | 1536MB | 3 | killed |
+| Background indexing | 1024MB | 1 | killed |
+| Swarm interns | 3072MB | 5 | killed |
+| **The server itself** | uncapped, P-cores | default | — |
+
+Ceilings scale down with available memory. Lower jetsam bands die first, so under real
+pressure macOS kills a code sandbox before it touches the process serving your request.
+
+### The governor doesn't heat the machine itself
+
+It used to fork five processes every 5s — 60/minute, forever, on battery, with nobody
+using the app. Now the hot path is a single `sysctl` carrying free %, kernel pressure
+level, swap and compressor state; `vm_stat`, thermal and power-source probes are staged
+across ticks; and the cadence backs off from 5s to 20s when no requests are in flight.
+**~4.8 forks/minute idle.** It reports its own measured cost at `/api/runtime`.
+
+### A heat signal that works on ARM
+
+`pmset -g therm` almost never reports `CPU_Speed_Limit` on Apple Silicon, so the thermal
+gate read `nominal` no matter how hot the package got. Sustained CPU saturation from
+`os.loadavg()` (free, no fork) is the signal that actually tracks it, and it drives
+local-vs-remote routing, the concurrency budget and the QoS clamps.
 
 | Machine state | Effect |
 |---------------|--------|
-| Memory pressure critical | Local generation suspended, background work stopped |
+| Memory pressure critical | Local models **evicted**, generation suspended, background stopped |
 | SoC saturated | Generation routed to a hosted provider, background clamped to `maintenance` |
 | On battery | Background concurrency reduced |
 | Healthy | Foreground work keeps full P-core priority |
+
+### Things I measured and chose *not* to ship
+
+Tuning folklore that turned out to be wrong on this machine:
+
+| Change | Measurement | Verdict |
+|---|---|---|
+| Raise `UV_THREADPOOL_SIZE` from 4 | 600 parallel reads × 5: **4→53ms, 6→58ms, 8→65ms, 10→67ms** | Rejected — reads aren't IO-bound on this NVMe; more threads only add contention |
+| `--max-semi-space-size=32` | 3M short-lived JSON strings: 160ms vs **159ms** | Rejected — no effect |
+| QoS-clamp the server process | — | Rejected — it streams what you are watching |
+
+---
+
+## 🦙 Local Inference (the unlimited-token fallback)
+
+Local models are what keep the IDE working when every cloud key is spent, so they have to
+actually run well on 16GB rather than merely exist.
+
+Ollama's defaults fight that: **`OLLAMA_MAX_LOADED_MODELS` defaults to 3**, and every
+`OLLAMA_NUM_PARALLEL` slot carries its own KV cache. Three resident models plus caches
+does not fit alongside the OS, a browser and Node — what happens instead is sustained
+compressor churn and swap.
+
+```bash
+curl -s localhost:3000/api/ollama/residency   # what's resident + the command to fix it
+curl -sX POST localhost:3000/api/ollama/evict # force an eviction pass
+```
+
+The governor **evicts for real** via `keep_alive: 0`, driven by the pressure transition
+rather than a poll, so memory is freed as the machine tips rather than after it starts
+swapping. It also refuses to load a model that will not fit — checked against real
+on-disk size, because a `7b` tag says nothing about quantization and q4 vs f16 is several
+gigabytes. If nothing fits, local is skipped and the fallback chain finds a hosted
+provider.
+
+---
 
 ---
 
@@ -234,15 +302,28 @@ decorator costs more than the tokens it saves.
 ## ✅ Verification
 
 ```bash
-npm run check              # all three suites
-npm run mac:check          # Apple Silicon QoS, telemetry, sampler cost  (7 checks)
-npm run routing:check      # circuit breaker, lockout, scoring, strategies (32 checks)
-npm run compression:check  # compression safety first, ratios second     (23 checks)
+npm run check              # everything below, 120 checks
+npm run mac:check          # QoS reaches E-cores, containment enforced, sampler cost   (9)
+npm run routing:check      # circuit breaker, model lockout, scoring, strategies      (32)
+npm run compression:check  # compression safety first, ratios second                  (23)
+npm run ollama:check       # eviction, fit checks, debounce, unreachable Ollama       (20)
+npm run vector:check       # ranking matches the reference + layout benchmark         (22)
+npm run sse:check          # no event lost or reordered + syscall reduction           (14)
 ```
 
-`mac:check` runs against the real machine and exits non-zero on failure, so a regression
-like the one that once made every wrapped subprocess exit 64 gets caught before it ships.
-`routing:check` and `compression:check` are pure logic — no network, no keys.
+`mac:check` and `vector:check` run against the real machine and exit non-zero on failure,
+so a regression like the one that once made every wrapped subprocess exit 64 is caught
+before it ships. The rest are pure logic — no network, no keys, no running Ollama.
+
+Measured on this M5:
+
+| | Before | After |
+|---|---|---|
+| Governor overhead (idle) | 60 forks/min | **~4.8 forks/min** |
+| RAG search, 6000 × 384d | 428ms / 200q, 17.6MB | **227ms, 8.8MB** (1.89×) |
+| SSE writes, 2000 tokens | 2002 | **253** (7.9× fewer) |
+| Runaway generated code | reached 4GB, climbing | **killed at 1536MB** |
+| Repeated-context prompt | — | **48% smaller** (85% stacked) |
 
 ---
 
@@ -258,6 +339,9 @@ like the one that once made every wrapped subprocess exit 64 gets caught before 
 | `BREAKER_WINDOW_MS` | `120000` | Rolling failure window |
 | `MAC_RUNTIME_SAMPLE_MS` | `5000` | Governor cadence while active |
 | `MAC_RUNTIME_IDLE_SAMPLE_MS` | `20000` | Governor cadence when idle |
+| `OLLAMA_GOVERNOR` | on | `off` disables local-model eviction |
+| `SWARM_HEAP_MB` | 2048 on ≤18GB | Node heap cap; the rest of unified memory is left for models |
+| `SSE_FRAME_MS` | `16` | Stream batching window |
 | `<PROVIDER>_DAILY_CAP` | per-provider | Daily request cap per account |
 
 ---
@@ -272,7 +356,11 @@ like the one that once made every wrapped subprocess exit 64 gets caught before 
 - `server/routing/model-lockout.js`: Per-`provider:model` isolation on 404/429.
 - `server/routing/catalog.js`: Cost tiers and flat-rate/free classification.
 - `server/context/compressor.js`: Prompt compression engines.
-- `server/runtime/mac-runtime.js`: Apple Silicon governor — pressure, saturation, QoS.
+- `server/sse-writer.js`: Frame-batched SSE writer.
+- `server/vector/store.js`: Packed float32 index — contiguous matrix, dot-product top-K.
+- `server/runtime/mac-runtime.js`: Apple Silicon governor — pressure, saturation, QoS, containment.
+- `server/runtime/ollama-governor.js`: Local model residency — eviction and fit checks.
+- `scripts/launch.js`: Sizes the Node runtime to the host before starting the server.
 - `server/moa/llm-call.js`: Resilient multi-agent LLM executor with keep-alive connection pooling.
 - `scripts/`: Executable verification for the three subsystems above.
 - `public/`: Simplified desktop IDE interface.
