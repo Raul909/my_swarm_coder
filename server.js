@@ -453,18 +453,24 @@ function resolveConvo(req, mode, rawModel) {
 // RAG: retrieve relevant context from a project's indexed codebase + the global knowledge
 // base for a given message. Returns a self-labeled block ready to drop into a system prompt.
 async function gatherRetrievedContext(projectId, message, { code = 6, kb = 3 } = {}) {
+  // These two searches are independent — the codebase index and the knowledge base share
+  // nothing but the query. Running them back to back put one vector scan plus one model
+  // pass in front of the other for no reason. They now overlap, and because both embed
+  // the same query text the embedder coalesces them into a single forward pass.
+  const codeSearch = projectId
+    ? projectManager.searchProject(projectId, message, code).catch(() => [])
+    : Promise.resolve([]);
+
+  const kbSearch = moa.knowledge.init()
+    .then(() => moa.knowledge.search(message, kb))
+    .catch(() => []);
+
+  const [hits, kbHits] = await Promise.all([codeSearch, kbSearch]);
+
   const parts = [];
-  if (projectId) {
-    try {
-      const hits = await projectManager.searchProject(projectId, message, code);
-      for (const h of hits) parts.push(`[code:${h.metadata?.file || 'code'}]\n${String(h.text).slice(0, 700)}`);
-    } catch (e) {}
-  }
-  try {
-    await moa.knowledge.init();
-    const kbHits = await moa.knowledge.search(message, kb);
-    for (const h of kbHits) parts.push(`[kb:${h.metadata?.category || h.metadata?.source || 'kb'}] ${String(h.text).slice(0, 400)}`);
-  } catch (e) {}
+  for (const h of hits) parts.push(`[code:${h.metadata?.file || 'code'}]\n${String(h.text).slice(0, 700)}`);
+  for (const h of kbHits) parts.push(`[kb:${h.metadata?.category || h.metadata?.source || 'kb'}] ${String(h.text).slice(0, 400)}`);
+
   if (!parts.length) return '';
   return '[RETRIEVED CONTEXT — indexed codebase & knowledge base (RAG)]\n' + parts.join('\n\n');
 }

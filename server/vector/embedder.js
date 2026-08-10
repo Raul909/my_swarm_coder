@@ -4,6 +4,18 @@ const logger = require('../logger');
 // every vector store — the global knowledge base AND each per-project codebase index —
 // so we never pay for the model twice. Falls back to a deterministic mock embedding when
 // @xenova/transformers is unavailable, keeping RAG functional (lower quality) offline.
+// A single request embeds the SAME query text more than once: the project RAG search,
+// the knowledge-base search and the semantic response cache all call embed() with the
+// last user message. Measured at ~3ms each, serially, on the critical path before the
+// upstream call — so two thirds of that is pure repetition.
+//
+// Embeddings are a pure function of their input, so a small LRU makes the repeats free.
+// Bounded by entry count and by text length: indexing a folder embeds thousands of
+// unique chunks, and those should pass through rather than evict the query vectors that
+// are about to be reused. Long documents skip the cache entirely for that reason.
+const EMBED_CACHE_MAX = 256;
+const EMBED_CACHE_MAX_CHARS = 1200;
+
 class Embedder {
   constructor() {
     this.dim = 384;
@@ -11,6 +23,9 @@ class Embedder {
     this._pipe = null;
     this._ready = false;
     this._initPromise = null;
+    this._cache = new Map();   // text → vector, insertion-ordered for LRU eviction
+    this._inflight = new Map(); // text → Promise, so concurrent callers share one pass
+    this.cacheStats = { hits: 0, misses: 0, coalesced: 0, skipped: 0 };
   }
 
   async init() {
@@ -38,6 +53,40 @@ class Embedder {
   async embed(text) {
     if (!this._ready) await this.init();
     if (!text || !text.trim()) return new Array(this.dim).fill(0);
+
+    const cacheable = text.length <= EMBED_CACHE_MAX_CHARS;
+    if (!cacheable) { this.cacheStats.skipped++; return this._embedUncached(text); }
+
+    const hit = this._cache.get(text);
+    if (hit) {
+      // Refresh recency: delete + set moves the key to the end of the insertion order.
+      this._cache.delete(text);
+      this._cache.set(text, hit);
+      this.cacheStats.hits++;
+      return hit;
+    }
+
+    // Two searches firing in parallel on the same query must not both run the model.
+    const pending = this._inflight.get(text);
+    if (pending) { this.cacheStats.coalesced++; return pending; }
+
+    this.cacheStats.misses++;
+    const p = this._embedUncached(text).then((vec) => {
+      this._cache.set(text, vec);
+      while (this._cache.size > EMBED_CACHE_MAX) {
+        this._cache.delete(this._cache.keys().next().value);
+      }
+      this._inflight.delete(text);
+      return vec;
+    }).catch((e) => {
+      this._inflight.delete(text);
+      throw e;
+    });
+    this._inflight.set(text, p);
+    return p;
+  }
+
+  async _embedUncached(text) {
     if (this._pipe) {
       try {
         const out = await this._pipe(text, { pooling: 'mean', normalize: true });
@@ -47,6 +96,12 @@ class Embedder {
       }
     }
     return this._mock(text);
+  }
+
+  /** Drop cached vectors — used when the backing model changes under us. */
+  clearCache() {
+    this._cache.clear();
+    this._inflight.clear();
   }
 
   _mock(text) {
