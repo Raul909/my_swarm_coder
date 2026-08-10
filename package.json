@@ -4,9 +4,9 @@
   "description": "High-performance Orchestrator & Coder with NIM & OpenRouter key pool, memory pipeline, and low-latency SSE streaming UI",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node server.js",
-    "dev:lan": "BIND_HOST=0.0.0.0 node server.js",
+    "start": "node scripts/launch.js",
+    "dev": "node scripts/launch.js",
+    "dev:lan": "BIND_HOST=0.0.0.0 node scripts/launch.js",
     "health-check": "node -e 'require(\"./keys-manager.js\").syncAndCheckKeys().then(console.log)'",
     "mac:check": "node scripts/mac-selftest.js",
     "routing:check": "node scripts/routing-test.js",
@@ -14,7 +14,8 @@
     "check": "npm run mac:check && npm run routing:check && npm run compression:check && npm run ollama:check && npm run vector:check && npm run sse:check",
     "ollama:check": "node scripts/ollama-governor-test.js",
     "vector:check": "node scripts/vector-test.js",
-    "sse:check": "node scripts/sse-test.js"
+    "sse:check": "node scripts/sse-test.js",
+    "start:raw": "node server.js"
   },
   "dependencies": {
     "@xenova/transformers": "^2.17.2",
