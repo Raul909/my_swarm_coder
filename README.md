@@ -243,12 +243,15 @@ local-vs-remote routing, the concurrency budget and the QoS clamps.
 
 ### Things I measured and chose *not* to ship
 
-Tuning folklore that turned out to be wrong on this machine:
+Every one of these was implemented or benchmarked first, then rejected on the number.
+Kept here so nobody re-litigates them from intuition:
 
 | Change | Measurement | Verdict |
 |---|---|---|
-| Raise `UV_THREADPOOL_SIZE` from 4 | 600 parallel reads × 5: **4→53ms, 6→58ms, 8→65ms, 10→67ms** | Rejected — reads aren't IO-bound on this NVMe; more threads only add contention |
-| `--max-semi-space-size=32` | 3M short-lived JSON strings: 160ms vs **159ms** | Rejected — no effect |
+| Raise `UV_THREADPOOL_SIZE` from 4 | 600 parallel reads × 5: **4→53ms, 6→58ms, 8→65ms, 10→67ms**. Separately, DNS under fs contention: 2ms → 3.5–8ms, and raising the pool did not reliably help | Rejected — but the *reason* was wrong the first time. These are page-cached reads, so the work is memcpy, not IO; extra threads only add contention. The genuine issue underneath (DNS sharing the pool) was fixed properly with a DNS cache instead |
+| `--max-semi-space-size=32/64` | Re-measured with allocations that **survive** across async ticks and GC instrumentation: **0.7ms total GC, 5 scavenges, 0 major collections** | Rejected — the first benchmark was a tight loop of immediately-dead strings, which proved nothing. The honest version still shows no headroom to win |
+| Index-scan SSE parsing instead of `split('\n')` | 20,000 tokens: 6.2ms → 5.3ms (**1.17×**) | Rejected — 0.0003ms/token, against real buffer-management complexity in a stream parser |
+| Async/batched chat persistence | Sync whole-file read+write per `appendMessage`: **0.10ms at 18KB, 0.17ms at 145KB** | Rejected — I expected this to be a major event-loop stall. APFS and the page cache absorb it; ~0.7ms per request does not justify restructuring persistence |
 | QoS-clamp the server process | — | Rejected — it streams what you are watching |
 
 ---
@@ -302,13 +305,14 @@ decorator costs more than the tokens it saves.
 ## ✅ Verification
 
 ```bash
-npm run check              # everything below, 120 checks
+npm run check              # everything below, 142 checks
 npm run mac:check          # QoS reaches E-cores, containment enforced, sampler cost   (9)
-npm run routing:check      # circuit breaker, model lockout, scoring, strategies      (32)
+npm run routing:check      # breaker, lockout, scoring, strategies, TTFT budget       (38)
 npm run compression:check  # compression safety first, ratios second                  (23)
 npm run ollama:check       # eviction, fit checks, debounce, unreachable Ollama       (20)
 npm run vector:check       # ranking matches the reference + layout benchmark         (22)
 npm run sse:check          # no event lost or reordered + syscall reduction           (14)
+npm run pool:check         # DNS cache contract, async callback, one shared agent     (16)
 ```
 
 `mac:check` and `vector:check` run against the real machine and exit non-zero on failure,
@@ -321,7 +325,11 @@ Measured on this M5:
 |---|---|---|
 | Governor overhead (idle) | 60 forks/min | **~4.8 forks/min** |
 | RAG search, 6000 × 384d | 428ms / 200q, 17.6MB | **227ms, 8.8MB** (1.89×) |
+| Query embeds per request | 3 × 3.2ms, serial | **1** (repeats 0.01ms) |
 | SSE writes, 2000 tokens | 2002 | **253** (7.9× fewer) |
+| Stalled fast provider | 9s before failover | **4s** (scaled to its own EWMA) |
+| Cold provider handshake | paid on first request | **pre-warmed at boot** (45–75ms) |
+| Socket pools | 2 (chat + MoA, unshared) | **1** |
 | Runaway generated code | reached 4GB, climbing | **killed at 1536MB** |
 | Repeated-context prompt | — | **48% smaller** (85% stacked) |
 
@@ -357,6 +365,7 @@ Measured on this M5:
 - `server/routing/catalog.js`: Cost tiers and flat-rate/free classification.
 - `server/context/compressor.js`: Prompt compression engines.
 - `server/sse-writer.js`: Frame-batched SSE writer.
+- `server/net/pool.js`: Shared agents, cached DNS, provider pre-warming.
 - `server/vector/store.js`: Packed float32 index — contiguous matrix, dot-product top-K.
 - `server/runtime/mac-runtime.js`: Apple Silicon governor — pressure, saturation, QoS, containment.
 - `server/runtime/ollama-governor.js`: Local model residency — eviction and fit checks.
