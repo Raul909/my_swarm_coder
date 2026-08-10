@@ -26,6 +26,7 @@ const moa = require('./server/moa');
 const projectManager = require('./server/projects');
 const providerRegistry = require('./server/providers/provider-registry');
 const macRuntime = require('./server/runtime/mac-runtime');
+const ollamaGovernor = require('./server/runtime/ollama-governor');
 const routingEngine = require('./server/routing/engine');
 const compressor = require('./server/context/compressor');
 const routingCatalog = require('./server/routing/catalog');
@@ -1477,7 +1478,39 @@ app.get('/api/runtime', (req, res) => {
       batch: macRuntime.qosFor('batch'),
       background: macRuntime.qosFor('background'),
     },
+    containment: {
+      supported: macRuntime.containmentSupported(),
+      exec: macRuntime.containmentFor('exec'),
+      background: macRuntime.containmentFor('background'),
+      intern: macRuntime.containmentFor('intern'),
+    },
+    ollama: ollamaGovernor.stats(),
   });
+});
+
+// Local model residency. GET reports what is resident and what this machine should be
+// running Ollama with; POST forces the eviction pass that pressure changes trigger.
+app.get('/api/ollama/residency', async (req, res) => {
+  const [loaded, installed] = await Promise.all([ollamaGovernor.loaded(), ollamaGovernor.installed()]);
+  res.json({
+    success: true,
+    reachable: loaded.reachable,
+    resident: loaded.models,
+    residentGb: Number(loaded.models.reduce((s, m) => s + m.sizeGb, 0).toFixed(2)),
+    installed: installed.models,
+    advice: macRuntime.getOllamaAdvice(loaded.models.map(m => m.name)),
+    governor: ollamaGovernor.stats(),
+    recommendedCommand: ollamaGovernor.recommendedCommand(),
+  });
+});
+
+app.post('/api/ollama/evict', async (req, res) => {
+  const { model } = req.body || {};
+  if (model) {
+    const ok = await ollamaGovernor.evict(model, 'manual');
+    return res.json({ success: ok, model });
+  }
+  res.json({ success: true, result: await ollamaGovernor.enforce('manual api call') });
 });
 
 
@@ -1606,5 +1639,6 @@ app.listen(PORT, BIND_HOST, () => {
   providerRegistry.load();         // Discover and load all keys
   providerHealth.startMonitor();   // Monitor latency/errors
   macRuntime.start();              // Start Apple Silicon governor
+  ollamaGovernor.attach();         // Act on eviction advice, don't just report it
 });
 

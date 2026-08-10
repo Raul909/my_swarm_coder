@@ -121,6 +121,27 @@ async function callLLM({
       const primary = (wanted && names.includes(wanted)) ? wanted
         : (providerHealth.bestOllamaModel('coder') || cfg.model);
       candidateModels = [...new Set([primary, providerHealth.bestOllamaModel('general'), cfg.model].filter(Boolean))];
+
+      // Loading a model that does not fit is the single most expensive mistake available
+      // on a 16GB Mac: Ollama will take it anyway, and the machine spends the next
+      // several minutes in the compressor. Check real on-disk sizes against the current
+      // budget and drop the ones that cannot fit; if none can, skip local entirely and
+      // let the fallback chain find a hosted provider.
+      try {
+        const ollamaGovernor = require('../runtime/ollama-governor');
+        const verdicts = await Promise.all(candidateModels.map(m => ollamaGovernor.canServe(m)));
+        const affordable = candidateModels.filter((_, i) => verdicts[i].ok);
+        if (affordable.length === 0) {
+          const why = verdicts[0]?.reason || 'no local model fits the current memory budget';
+          errors.push(`ollama: ${why}`);
+          logger.warn('Skipping local inference — no model fits', { candidates: candidateModels.join(', '), reason: why });
+          continue;
+        }
+        candidateModels = affordable;
+      } catch (e) {
+        // Governor unavailable — fall through with the unfiltered list rather than
+        // blocking local inference, which is the fallback of last resort.
+      }
     } else if (p === provider) {
       // On the primary provider, walk [requested model, ...fallbacks].
       candidateModels = [...new Set([model, ...fallbackModels].filter(Boolean))];
