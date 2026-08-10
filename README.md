@@ -325,6 +325,7 @@ npm run ollama:check       # eviction, fit checks, debounce, unreachable Ollama 
 npm run vector:check       # ranking matches the reference + layout benchmark         (22)
 npm run sse:check          # no event lost or reordered + syscall reduction           (14)
 npm run pool:check         # DNS cache contract, async callback, one shared agent     (16)
+npm run ui:check           # drives the real app in a browser (needs `npx playwright install chromium`)
 ```
 
 `mac:check` and `vector:check` run against the real machine and exit non-zero on failure,
