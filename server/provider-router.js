@@ -3,6 +3,7 @@ const engine = require('./routing/engine');
 const lockout = require('./routing/model-lockout');
 const breaker = require('./routing/circuit-breaker');
 const catalog = require('./routing/catalog');
+const pool = require('./net/pool');
 
 const PROVIDERS = {
   nvidia: {
@@ -194,6 +195,7 @@ class ProviderRouter {
           method: 'GET',
           headers: { 'Authorization': `Bearer ${key.key}` },
           timeout: 5000,
+          agent: pool.httpsAgent,
         }, res => {
           let data = '';
           res.on('data', c => data += c);
@@ -230,6 +232,7 @@ class ProviderRouter {
           method: 'GET',
           headers: { 'Authorization': `Bearer ${key.key}` },
           timeout: 5000,
+          agent: pool.httpsAgent,
         }, res => {
           const latency = Date.now() - start;
           resolve({ ok: res.statusCode === 200, latencyMs: latency, error: res.statusCode !== 200 ? `HTTP ${res.statusCode}` : null });
@@ -249,11 +252,12 @@ class ProviderRouter {
       const http = require('http');
       return new Promise(resolve => {
         const req = http.request({
-          hostname: 'localhost',
+          hostname: '127.0.0.1',
           port: 11434,
           path: '/api/tags',
           method: 'GET',
           timeout: 2000,
+          agent: pool.httpAgent,
         }, res => {
           const latency = Date.now() - start;
           resolve({ ok: res.statusCode === 200, latencyMs: latency, error: res.statusCode !== 200 ? `HTTP ${res.statusCode}` : null });
@@ -280,6 +284,7 @@ class ProviderRouter {
         const req = https.request({
           hostname: cfg.hostname, port: 443, path: cfg.path, method: 'GET',
           headers: { 'Authorization': `Bearer ${key.key}` }, timeout: 5000,
+          agent: pool.httpsAgent,
         }, res => {
           res.on('data', () => {});
           res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, latencyMs: Date.now() - start, error: res.statusCode < 300 ? null : `HTTP ${res.statusCode}` }));
@@ -530,6 +535,24 @@ class ProviderRouter {
       };
     }
     return statuses;
+  }
+
+  /**
+   * Hostnames worth opening a connection to before the first request. Only providers
+   * that actually have a key — warming a provider we can never call is a wasted request.
+   */
+  warmableHosts() {
+    const hosts = [];
+    for (const [name, provider] of Object.entries(this.providers)) {
+      if (!provider.baseUrl || provider.baseUrl === 'subprocess') continue;
+      if (!this._providerHasKeys(name)) continue;
+      try {
+        const url = new URL(provider.baseUrl);
+        if (url.protocol !== 'https:') continue;   // local Ollama needs no handshake
+        hosts.push(url.hostname);
+      } catch (e) { /* malformed baseUrl — nothing to warm */ }
+    }
+    return [...new Set(hosts)];
   }
 
   getRouteStats() {

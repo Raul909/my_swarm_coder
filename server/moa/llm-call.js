@@ -2,11 +2,12 @@ const http = require('http');
 const https = require('https');
 const logger = require('../logger');
 
-// Keep-alive pools shared across ALL MoA agent calls. The pipeline fires 4+
-// sequential HTTPS requests (planner→coder→critic→aggregator); reusing warm
-// TCP/TLS connections drops a full handshake (~100-300ms to Groq/NIM) off each.
-const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 128, scheduling: 'lifo' });
-const httpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 128, scheduling: 'lifo' });
+// Keep-alive pool shared across ALL MoA agent calls AND the streaming chat path. The
+// pipeline fires 4+ sequential HTTPS requests (planner→coder→critic→aggregator); reusing
+// warm TCP/TLS connections drops a full handshake off each. This used to be a second,
+// private pair of agents, which meant the pipeline could not reuse a socket the chat
+// endpoint had already warmed — and vice versa.
+const { httpsAgent, httpAgent } = require('../net/pool');
 
 const PROVIDER_CONFIG = {
   nvidia:    { hostname: 'integrate.api.nvidia.com',   port: 443,   path: '/v1/chat/completions',            timeout: 45000, model: 'meta/llama-3.1-70b-instruct' },

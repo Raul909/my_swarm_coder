@@ -5,13 +5,13 @@ const fs = require('fs');
 const https = require('https');
 const http = require('http');
 
-// ─── Shared keep-alive connection pools ──────────────────────────────────────
-// Every LLM/API call reuses a warm TCP+TLS connection instead of paying a fresh
-// handshake (~100-300ms to Groq/NIM/Gemini) on each request. On the sequential
-// MoA pipeline (planner→coder→critic→aggregator) that saved handshake compounds
-// into whole seconds. keepAliveMsecs keeps sockets warm through short idle gaps.
-const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 128, scheduling: 'lifo' });
-const httpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 128, scheduling: 'lifo' });
+// ─── Shared keep-alive connection pool ───────────────────────────────────────
+// One pool for the whole process — see server/net/pool.js. This used to be a local pair
+// of agents, with moa/llm-call.js keeping a second pair of its own, so a chat request and
+// an MoA request never reused each other's sockets and each paid its own TLS handshake
+// (measured cold: Groq 75ms, NVIDIA 45ms, OpenRouter 75ms).
+const connectionPool = require('./server/net/pool');
+const { httpsAgent, httpAgent } = connectionPool;
 
 const keysManager = require('./keys-manager');
 const memoryPipeline = require('./memory');
@@ -1488,6 +1488,7 @@ app.get('/api/runtime', (req, res) => {
       intern: macRuntime.containmentFor('intern'),
     },
     ollama: ollamaGovernor.stats(),
+    connections: connectionPool.getStats(),
   });
 });
 
@@ -1643,5 +1644,10 @@ app.listen(PORT, BIND_HOST, () => {
   providerHealth.startMonitor();   // Monitor latency/errors
   macRuntime.start();              // Start Apple Silicon governor
   ollamaGovernor.attach();         // Act on eviction advice, don't just report it
+
+  // Open connections to the providers that have keys, so the first request the user
+  // sends does not pay a 45-75ms TCP+TLS handshake in front of it. From then on the
+  // 60s health probe runs through the same pool and keeps the sockets warm for free.
+  connectionPool.prewarm(providerRouter.warmableHosts()).catch(() => {});
 });
 
