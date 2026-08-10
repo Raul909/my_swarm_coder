@@ -29,6 +29,7 @@ const macRuntime = require('./server/runtime/mac-runtime');
 const ollamaGovernor = require('./server/runtime/ollama-governor');
 const routingEngine = require('./server/routing/engine');
 const compressor = require('./server/context/compressor');
+const SSEWriter = require('./server/sse-writer');
 const routingCatalog = require('./server/routing/catalog');
 const { STRATEGIES } = require('./server/routing/engine');
 
@@ -715,6 +716,9 @@ app.post('/api/chat/stream', async (req, res) => {
   // the way OmniRoute does it — a client that never reads the SSE body can still see
   // which provider answered and why. Nothing writes to `res` before openSSE().
   let sseOpen = false;
+  // Frame-batched writer: control events and the first token go out immediately, the
+  // rest ride a ~16ms boundary instead of one syscall per token.
+  const sse = new SSEWriter(res);
   const openSSE = (extra = {}) => {
     if (sseOpen) return;
     sseOpen = true;
@@ -727,6 +731,9 @@ app.post('/api/chat/stream', async (req, res) => {
     }
     res.flushHeaders();
   };
+
+  // A client that navigates away mid-stream should not leave frames queued behind it.
+  res.on('close', () => { try { sse.end(); } catch (e) {} });
 
   // ── Resolve Model (Auto Mode Support) ────────────────────────────────────
   const resolved = resolveModel(mode, rawModel, message);
@@ -779,7 +786,7 @@ app.post('/api/chat/stream', async (req, res) => {
     tokenStats.totalCachedRequests++;
     const stats = cachedResponse.stats;
     openSSE({ 'X-Swarm-Decision': 'strategy=cache; provider=cache; score=1' });
-    res.write(`data: ${JSON.stringify({
+    sse.send({
       type: 'meta',
       cached: true,
       keyId: 'cache',
@@ -789,23 +796,22 @@ app.post('/api/chat/stream', async (req, res) => {
       sessionId: convo.id,
       projectId: convo.projectId,
       chatId: convo.chatId,
-    })}\n\n`);
+    });
 
     const text = cachedResponse.fullText;
     const chunkSize = Math.max(1, Math.floor(text.length / 20));
     for (let i = 0; i < text.length; i += chunkSize) {
-      res.write(`data: ${JSON.stringify({ type: 'chunk', content: text.substring(i, i + chunkSize), ttftMs: 0 })}\n\n`);
+      sse.send({ type: 'chunk', content: text.substring(i, i + chunkSize), ttftMs: 0 });
     }
 
-    res.write(`data: ${JSON.stringify({
+    sse.send({
       type: 'done',
       cached: true,
       stats: { ...stats, ttftMs: 0, tps: 0, cached: true }
-    })}\n\n`);
-    if (res.flush) res.flush();
+    });
     // Persist the cached answer into the conversation so history stays consistent.
     convo.append('assistant', text, { mode, cached: true });
-    res.end();
+    sse.end();
     return;
   }
 
@@ -829,8 +835,8 @@ app.post('/api/chat/stream', async (req, res) => {
   );
   if (!route) {
     openSSE({ 'X-Swarm-Decision': 'strategy=none; provider=none; reason=no-eligible-provider' });
-    res.write(`data: ${JSON.stringify({ error: 'No healthy provider available. All providers are down or rate limited.' })}\n\n`);
-    res.end();
+    sse.send({ error: 'No healthy provider available. All providers are down or rate limited.' });
+    sse.end();
     logger.error('No provider available', { mode, model: rawModel, sessionId: convo.id });
     return;
   }
@@ -902,7 +908,7 @@ app.post('/api/chat/stream', async (req, res) => {
   };
 
   const sendMeta = () => {
-    res.write(`data: ${JSON.stringify({
+    sse.send({
       type: 'meta',
       keyId: keyObj.id,
       keyName: keyObj.name,
@@ -925,18 +931,16 @@ app.post('/api/chat/stream', async (req, res) => {
         candidates: decision.candidates,
         rejected: decision.rejected,
       } : null,
-    })}\n\n`);
-    if (res.flush) res.flush();
+    });
   };
 
   // ── Rate Limit Check ─────────────────────────────────────────────────────
   if (!rateLimiter.canProceed(providerName, keyObj.id)) {
     tokenStats.totalRateLimited++;
-    res.write(`data: ${JSON.stringify({
+    sse.send({
       type: 'info',
       message: `Rate limit applied for ${providerName}, waiting...`,
-    })}\n\n`);
-    if (res.flush) res.flush();
+    });
   }
 
   // ── Send Metadata Event ──────────────────────────────────────────────────
@@ -960,24 +964,21 @@ app.post('/api/chat/stream', async (req, res) => {
       onReasoning: (reasoningContent, ttftMs) => {
         if (!reasoningStarted) {
           reasoningStarted = true;
-          res.write(`data: ${JSON.stringify({ type: 'reasoning_start' })}\n\n`);
+          sse.send({ type: 'reasoning_start' });
         }
         reasoningTokensCount++;
-        res.write(`data: ${JSON.stringify({ type: 'reasoning_token', content: reasoningContent, ttftMs })}\n\n`);
-        if (res.flush) res.flush();
+        sse.send({ type: 'reasoning_token', content: reasoningContent, ttftMs });
       },
       onThinkingEnd: (reasoningText, ttftMs) => {
-        res.write(`data: ${JSON.stringify({
+        sse.send({
           type: 'reasoning_end',
           totalReasoningTokens: reasoningTokensCount,
           reasoningText,
-        })}\n\n`);
-        if (res.flush) res.flush();
+        });
       },
       onChunk: (chunk, ttftMs) => {
         fullResponseText += chunk;
-        res.write(`data: ${JSON.stringify({ type: 'chunk', content: chunk, ttftMs })}\n\n`);
-        if (res.flush) res.flush();
+        sse.send({ type: 'chunk', content: chunk, ttftMs });
       },
       onError: (err) => {
         tokenStats.totalFailovers++;
@@ -999,9 +1000,8 @@ app.post('/api/chat/stream', async (req, res) => {
         if (fullResponseText || reasoningStarted) {
           logger.warn('Upstream error mid-stream; finishing with partial answer', { provider: providerName, error: (err.message || '').slice(0, 80) });
           if (fullResponseText) convo.append('assistant', fullResponseText, { mode, partial: true });
-          res.write(`data: ${JSON.stringify({ type: 'done', stats: { partial: true }, provider: providerName })}\n\n`);
-          if (res.flush) res.flush();
-          return res.end();
+          sse.send({ type: 'done', stats: { partial: true }, provider: providerName });
+          return sse.end();
         }
 
         const next = failovers < MAX_FAILOVERS ? pickNextRoute() : null;
@@ -1015,15 +1015,13 @@ app.post('/api/chat/stream', async (req, res) => {
           decision = next.decision || null;
           resolvedModel = reconcileModel(next);
           logger.warn('Auto-failover', { to: keyObj.id, provider: providerName, model: resolvedModel, attempt: failovers, error: (err.message || '').slice(0, 80) });
-          res.write(`data: ${JSON.stringify({ type: 'info', message: `Failover → ${providerName} (${resolvedModel})` })}\n\n`);
-          if (res.flush) res.flush();
+          sse.send({ type: 'info', message: `Failover → ${providerName} (${resolvedModel})` });
           sendMeta();          // update the UI badge to the provider actually answering
           attemptStream();
         } else {
           logger.error('All providers failed', { tried: [...triedKeyIds], failovers, error: err.message, sessionId: convo.id });
-          res.write(`data: ${JSON.stringify({ error: `All providers unavailable after ${failovers} failover attempt(s). Last error: ${err.message}` })}\n\n`);
-          if (res.flush) res.flush();
-          res.end();
+          sse.send({ error: `All providers unavailable after ${failovers} failover attempt(s). Last error: ${err.message}` });
+          sse.end();
         }
       },
       onEnd: (stats) => {
@@ -1037,7 +1035,7 @@ app.post('/api/chat/stream', async (req, res) => {
         });
 
         if (reasoningStarted && !stats.reasoningText) {
-          res.write(`data: ${JSON.stringify({ type: 'reasoning_end', totalReasoningTokens: reasoningTokensCount })}\n\n`);
+          sse.send({ type: 'reasoning_end', totalReasoningTokens: reasoningTokensCount });
         }
 
         const fullStats = { ...stats, tps: stats.tps || 0, ttftMs: stats.ttftMs || 0 };
@@ -1066,9 +1064,8 @@ app.post('/api/chat/stream', async (req, res) => {
         tokenStats.providerBreakdown[providerName].requests++;
         tokenStats.providerBreakdown[providerName].tokens += stats.totalTokens || 0;
 
-        res.write(`data: ${JSON.stringify({ type: 'done', stats: fullStats, provider: providerName })}\n\n`);
-        if (res.flush) res.flush();
-        res.end();
+        sse.send({ type: 'done', stats: fullStats, provider: providerName });
+        sse.end();
       }
     });
   };
