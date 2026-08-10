@@ -1,4 +1,8 @@
 const logger = require('./logger');
+const engine = require('./routing/engine');
+const lockout = require('./routing/model-lockout');
+const breaker = require('./routing/circuit-breaker');
+const catalog = require('./routing/catalog');
 
 const PROVIDERS = {
   nvidia: {
@@ -108,8 +112,8 @@ const PROVIDERS = {
   },
 };
 
-const MAX_CONSECUTIVE_FAILURES = 3;
-const COOLDOWN_MS = 60000;
+// Consecutive-failure and cooldown gating now lives in routing/circuit-breaker.js, which
+// tracks it per provider with tiered recovery instead of one global constant.
 const FAILURE_WINDOW_MS = 300000;
 
 class ProviderRouter {
@@ -309,28 +313,57 @@ class ProviderRouter {
     return { role: 'general', tier: 0, label: 'general' };
   }
 
-  selectProvider(mode, prompt, preferredModel) {
+  /**
+   * Pick a route for a request.
+   * `opts.strategy` overrides the configured strategy for this call only (the
+   * x-routing-strategy header), and `opts.exclude` holds providers already tried during
+   * failover so the engine never hands back the one that just failed.
+   */
+  selectProvider(mode, prompt, preferredModel, opts = {}) {
     const task = this.classifyTask(mode, prompt);
 
     if (preferredModel && preferredModel !== 'auto') {
-      return this.routeByModel(preferredModel, task);
+      const pinned = this.routeByModel(preferredModel, task, opts);
+      if (pinned) return pinned;
     }
 
-    return this.routeByTask(task);
+    return this.routeByTask(task, opts);
   }
 
-  routeByModel(model, task) {
+  /**
+   * Honour an explicitly requested model. Falls through to task routing when the model
+   * is unknown, its provider has no keys, or the pair is currently locked out — a pinned
+   * model that is 404ing should not pin the request to a dead end.
+   */
+  routeByModel(model, task, opts = {}) {
+    const exclude = new Set(opts.exclude || []);
     for (const [providerName, provider] of Object.entries(this.providers)) {
+      if (exclude.has(providerName)) continue;
       if (!this._providerHasKeys(providerName)) continue;   // skip keyless providers
+      if (breaker.state(providerName) === 'open') continue;
       for (const [modelName, info] of Object.entries(provider.models)) {
         if (model === modelName || model.endsWith(modelName.split('/').pop())) {
+          if (lockout.isLocked(providerName, model)) {
+            logger.info('Pinned model is locked out, falling back to task routing', {
+              provider: providerName, model, forSec: Math.round(lockout.remainingMs(providerName, model) / 1000),
+            });
+            return null;
+          }
           const route = this._selectKey(providerName, provider, task);
-          if (route) { route.model = model; return route; }  // honor the requested model
+          if (route) {
+            route.model = model;                            // honor the requested model
+            route.decision = {
+              strategy: 'pinned', provider: providerName, model, score: 1,
+              rationale: 'explicit model requested', candidates: [], rejected: [],
+            };
+            engine.noteDecision(route.decision);
+            return route;
+          }
         }
       }
     }
 
-    return this.routeByTask(task);
+    return null;
   }
 
   _providerHasKeys(providerName) {
@@ -338,39 +371,116 @@ class ProviderRouter {
     return keysManager.keys.some(k => k.provider === providerName && k.status !== 'error');
   }
 
-  routeByTask(task) {
+  /** Key-pool shape for a provider: how many accounts exist, and how many are usable now. */
+  _keyStats(providerName) {
+    const keysManager = require('../keys-manager');
+    const now = Date.now();
+    const live = keysManager.keys.filter(k => k.provider === providerName && k.status !== 'error');
+    const usable = live.filter(k => !(k.cooldownUntil > now));
+    return { total: live.length, usable: usable.length, cooling: live.length - usable.length };
+  }
+
+  /** Everything the scorer needs about the machine, gathered once per selection. */
+  _runtimeContext() {
     const macRuntime = require('./runtime/mac-runtime');
     const preferRemote = macRuntime.shouldPreferRemote();
-    const localConcurrency = macRuntime.concurrency().local;
+    const c = macRuntime.concurrency();
+    const localBlocked = c.local === 0;
+    return {
+      preferRemote,
+      localBlocked,
+      localReason: localBlocked
+        ? `local generation suspended (pressure=${c.pressure}, load=${c.load})`
+        : null,
+      pressure: c.pressure,
+      thermal: c.thermal,
+      load: c.load,
+    };
+  }
 
-    const available = Object.entries(this.providers)
-      .filter(([name, _]) => this._providerHasKeys(name))   // never route to a keyless provider
-      .filter(([name, _]) => {
-        // Skip Ollama if local concurrency is 0 or memory pressure requires remote preference
-        if (name === 'ollama' && (localConcurrency === 0 || preferRemote)) return false;
-        return true;
-      })
-      .filter(([_, p]) => p.status === 'healthy' || p.status === 'unknown')
-      .filter(([_, p]) => p.consecutiveFailures < MAX_CONSECUTIVE_FAILURES)
-      .sort((a, b) => {
-        const aMatch = Object.values(a[1].models).some(m => m.role === task.role);
-        const bMatch = Object.values(b[1].models).some(m => m.role === task.role);
-        if (aMatch && !bMatch) return -1;
-        if (!aMatch && bMatch) return 1;
-        return (a[1].latencyMs || 500) - (b[1].latencyMs || 500);
-      });
+  routeByTask(task, opts = {}) {
+    const rateLimiter = require('./rate-limiter');
+    const providerRegistry = require('./providers/provider-registry');
+    const exclude = new Set(opts.exclude || []);
+    const runtime = this._runtimeContext();
 
-    if (available.length === 0) {
-      Object.values(this.providers).forEach(p => p.consecutiveFailures = 0);
-      const fallback = Object.entries(this.providers)
-        .filter(([name, _]) => this._providerHasKeys(name))
-        .sort((a, b) => (b[1].latencyMs || 0) - (a[1].latencyMs || 0))[0];
-      if (fallback) return this._selectKey(fallback[0], fallback[1], task);
-      return null;
+    const scored = [];
+    for (const [name, provider] of Object.entries(this.providers)) {
+      if (exclude.has(name)) continue;
+      const models = Object.keys(provider.models || {});
+      scored.push(engine.score(name, {
+        task,
+        models,
+        runtime,
+        providerMeta: {
+          status: provider.status,
+          latencyMs: provider.latencyMs,
+          rolesServed: [...new Set(Object.values(provider.models || {}).map(m => m.role))],
+        },
+        keyStats: this._keyStats(name),
+        quota: providerRegistry.getDailyBudget(name),
+        rateHeadroom: rateLimiter.headroom(name),
+      }));
     }
 
-    const [providerName, provider] = available[0];
-    return this._selectKey(providerName, provider, task);
+    let decision = engine.select(scored, opts.strategy, { task });
+
+    if (!decision) {
+      // Nothing passed the gates. Before giving up, clear the soft state we own —
+      // per-key cooldowns and the failure counters — and re-score once. Circuit breakers
+      // and lockouts are deliberately NOT cleared here: those represent upstream verdicts
+      // we just observed, and stampeding back into them is how the old failover storms
+      // started.
+      logger.warn('No eligible provider — clearing cooldowns and re-scoring', {
+        rejected: scored.map(s => `${s.provider}:${s.reason}`).join(', '),
+      });
+      const keysManager = require('../keys-manager');
+      keysManager.keys.forEach(k => { if (k.status !== 'error') k.cooldownUntil = 0; });
+      Object.values(this.providers).forEach(p => { p.consecutiveFailures = 0; });
+
+      const rescored = scored.map(s => engine.score(s.provider, {
+        task,
+        models: Object.keys(this.providers[s.provider].models || {}),
+        runtime,
+        providerMeta: {
+          status: this.providers[s.provider].status,
+          latencyMs: this.providers[s.provider].latencyMs,
+          rolesServed: [...new Set(Object.values(this.providers[s.provider].models || {}).map(m => m.role))],
+        },
+        keyStats: this._keyStats(s.provider),
+        quota: providerRegistry.getDailyBudget(s.provider),
+        rateHeadroom: rateLimiter.headroom(s.provider),
+      }));
+      decision = engine.select(rescored, opts.strategy, { task });
+      if (!decision) return null;
+    }
+
+    const providerName = decision.provider;
+    const route = this._selectKey(providerName, this.providers[providerName], task);
+    if (!route) return null;
+
+    decision.model = route.model;
+    decision.task = task.label;
+    route.decision = decision;
+    engine.noteDecision(decision);
+    return route;
+  }
+
+  /**
+   * Report the outcome of a real call. Single entry point for every resilience layer —
+   * the breaker, the per-model lockout, the latency EWMA and the sticky path all update
+   * together, so there is no way to record a failure in one and forget another.
+   */
+  recordResult(providerName, model, result = {}) {
+    engine.recordResult(providerName, model, result);
+    const p = this.providers[providerName];
+    if (!p) return;
+    if (result.ok) {
+      p.consecutiveFailures = 0;
+      if (result.latencyMs) p.latencyMs = result.latencyMs;
+    } else {
+      this.recordFailure(providerName);
+    }
   }
 
   _selectKey(providerName, provider, task) {
@@ -402,11 +512,16 @@ class ProviderRouter {
     selected.calls = (selected.calls || 0) + 1;
 
     const modelMap = provider.models || {};
-    const modelKeys = Object.keys(modelMap);
-    const matchedModel = modelKeys.find(m => {
-      const info = modelMap[m];
-      return info.role === task.role || info.role === 'general';
-    }) || modelKeys[0];
+    const allModels = Object.keys(modelMap);
+    // Never hand back a model this provider has just told us it cannot serve. If every
+    // model is locked we fall back to the full list rather than returning nothing — the
+    // caller's failover is a better place to give up than here.
+    const routable = lockout.usable(providerName, allModels);
+    const modelKeys = routable.length ? routable : allModels;
+
+    const matchedModel = modelKeys.find(m => modelMap[m].role === task.role)
+      || modelKeys.find(m => modelMap[m].role === 'general')
+      || modelKeys[0];
 
     return {
       keyObj: selected,
@@ -436,6 +551,8 @@ class ProviderRouter {
       failureHistory: Object.fromEntries(
         Object.entries(this.failureHistory).map(([k, v]) => [k, v.length])
       ),
+      routing: engine.stats(),
+      catalog: catalog.all(),
     };
   }
 }

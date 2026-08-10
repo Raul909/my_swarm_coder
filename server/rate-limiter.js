@@ -131,6 +131,20 @@ class RateLimiter {
     throw new Error(`Rate limit exceeded for ${provider}:${keyId} after ${this.maxRetries} retries`);
   }
 
+  /**
+   * How much burst capacity is left for a provider, 0..1. The router uses this to steer
+   * away from a bucket that is nearly empty *before* it drains — waiting on a backoff is
+   * strictly worse than sending the request to a provider with room.
+   */
+  headroom(provider) {
+    const bucket = this.buckets[provider];
+    if (!bucket) return 1;
+    bucket._refill();
+    const fill = bucket.capacity > 0 ? bucket.tokens / bucket.capacity : 1;
+    if (!this._underDailyCap(provider)) return 0;
+    return Math.max(0, Math.min(1, fill));
+  }
+
   getStats() {
     const stats = {};
     for (const [name, bucket] of Object.entries(this.buckets)) {
