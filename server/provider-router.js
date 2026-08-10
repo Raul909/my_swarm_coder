@@ -404,14 +404,13 @@ class ProviderRouter {
     const exclude = new Set(opts.exclude || []);
     const runtime = this._runtimeContext();
 
-    const scored = [];
-    for (const [name, provider] of Object.entries(this.providers)) {
-      if (exclude.has(name)) continue;
-      const models = Object.keys(provider.models || {});
-      scored.push(engine.score(name, {
+    const scoreAll = (relaxed) => Object.entries(this.providers)
+      .filter(([name]) => !exclude.has(name))
+      .map(([name, provider]) => engine.score(name, {
         task,
-        models,
         runtime,
+        relaxed,
+        models: Object.keys(provider.models || {}),
         providerMeta: {
           status: provider.status,
           latencyMs: provider.latencyMs,
@@ -421,38 +420,26 @@ class ProviderRouter {
         quota: providerRegistry.getDailyBudget(name),
         rateHeadroom: rateLimiter.headroom(name),
       }));
-    }
 
+    const scored = scoreAll(false);
     let decision = engine.select(scored, opts.strategy, { task });
 
     if (!decision) {
-      // Nothing passed the gates. Before giving up, clear the soft state we own —
-      // per-key cooldowns and the failure counters — and re-score once. Circuit breakers
-      // and lockouts are deliberately NOT cleared here: those represent upstream verdicts
-      // we just observed, and stampeding back into them is how the old failover storms
-      // started.
-      logger.warn('No eligible provider — clearing cooldowns and re-scoring', {
+      // Nothing passed the gates. Before giving up, clear the soft state we own — per-key
+      // cooldowns and the failure counters — and re-score with the health gate relaxed to
+      // a penalty. Circuit breakers and per-model lockouts are deliberately NOT cleared:
+      // those are upstream verdicts we just observed, and stampeding back into them is
+      // exactly how the old failover storms started.
+      logger.warn('No eligible provider — clearing cooldowns and re-scoring relaxed', {
         rejected: scored.map(s => `${s.provider}:${s.reason}`).join(', '),
       });
       const keysManager = require('../keys-manager');
       keysManager.keys.forEach(k => { if (k.status !== 'error') k.cooldownUntil = 0; });
       Object.values(this.providers).forEach(p => { p.consecutiveFailures = 0; });
 
-      const rescored = scored.map(s => engine.score(s.provider, {
-        task,
-        models: Object.keys(this.providers[s.provider].models || {}),
-        runtime,
-        providerMeta: {
-          status: this.providers[s.provider].status,
-          latencyMs: this.providers[s.provider].latencyMs,
-          rolesServed: [...new Set(Object.values(this.providers[s.provider].models || {}).map(m => m.role))],
-        },
-        keyStats: this._keyStats(s.provider),
-        quota: providerRegistry.getDailyBudget(s.provider),
-        rateHeadroom: rateLimiter.headroom(s.provider),
-      }));
-      decision = engine.select(rescored, opts.strategy, { task });
+      decision = engine.select(scoreAll(true), opts.strategy, { task });
       if (!decision) return null;
+      decision.rationale += ' (relaxed: no provider passed the health gate)';
     }
 
     const providerName = decision.provider;

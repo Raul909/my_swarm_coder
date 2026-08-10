@@ -105,6 +105,7 @@ class RoutingEngine {
     const {
       task = {}, providerMeta = {}, models = [],
       keyStats = {}, quota = {}, rateHeadroom = 1, runtime = {},
+      relaxed = false,
     } = ctx;
 
     const factors = {};
@@ -117,7 +118,12 @@ class RoutingEngine {
     else if (breaker.state(provider) === 'open') ineligible = 'circuit open';
     else if (!lockout.hasUsableModel(provider, models)) ineligible = 'all models locked out';
     else if (provider === 'ollama' && runtime.localBlocked) ineligible = runtime.localReason || 'local generation unavailable';
+    // `degraded` means the health probe could not complete — an offline Ollama refuses
+    // the connection in about a millisecond, which would otherwise read as the fastest
+    // provider in the pool. Gate it out normally; the relaxed pass (nothing else is
+    // eligible) demotes this to a penalty so a key that exists is never unreachable.
     else if (providerMeta.status === 'down') ineligible = 'provider health down';
+    else if (providerMeta.status === 'degraded' && !relaxed) ineligible = 'provider health degraded';
 
     factors.circuit = breaker.healthFactor(provider);
     factors.health = providerMeta.status === 'healthy' ? 1
@@ -206,7 +212,10 @@ class RoutingEngine {
           const d = (b.factors.latency || 0) - (a.factors.latency || 0);
           return d !== 0 ? d : b.total - a.total;
         })[0];
-        rationale = `lowest observed latency (~${Math.round(this.latencyMs(chosen.provider))}ms EWMA)`;
+        const ewma = Math.round(this.latencyMs(chosen.provider));
+        rationale = ewma > 0
+          ? `lowest observed latency (~${ewma}ms EWMA over real traffic)`
+          : 'lowest latency — no traffic yet, ranked on health-probe timings';
         break;
       }
       case 'lkgp': {

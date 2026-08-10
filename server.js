@@ -26,6 +26,9 @@ const moa = require('./server/moa');
 const projectManager = require('./server/projects');
 const providerRegistry = require('./server/providers/provider-registry');
 const macRuntime = require('./server/runtime/mac-runtime');
+const routingEngine = require('./server/routing/engine');
+const routingCatalog = require('./server/routing/catalog');
+const { STRATEGIES } = require('./server/routing/engine');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -138,6 +141,16 @@ function resolveModel(mode, model, prompt) {
   return { model, temperature: mode === 'build' ? 0.1 : 0.2 };
 }
 
+// Retry-After is either delta-seconds or an HTTP date. When a provider tells us how long
+// its window is, that beats any backoff curve we could invent.
+function parseRetryAfter(header) {
+  if (!header) return 0;
+  const secs = parseInt(header, 10);
+  if (Number.isFinite(secs) && String(secs) === String(header).trim()) return Math.max(0, secs * 1000);
+  const at = Date.parse(header);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0;
+}
+
 // ─── Streaming LLM with Reasoning Support ──────────────────────────────────
 function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReasoning, onThinkingEnd, onError, onEnd, retryCount = 0 }) {
   const P = keyObj.provider;
@@ -228,7 +241,15 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
         const latencyMs = Date.now() - startTime;
         keysManager.reportKeyResult(keyObj, false, res.statusCode, latencyMs);
         try { providerHealth.record(keyObj.provider, false, latencyMs); } catch (e) {}
-        triggerFallback(new Error(`API returned HTTP ${res.statusCode}: ${errBody}`));
+        const err = new Error(`API returned HTTP ${res.statusCode}: ${errBody}`);
+        // The resilience layers need the status code to tell a dead model (404) apart
+        // from a spent quota window (429) apart from a revoked key (401). Carrying it on
+        // the Error keeps every caller's failover path able to make that distinction
+        // instead of regex-matching the message.
+        err.statusCode = res.statusCode;
+        err.retryAfterMs = parseRetryAfter(res.headers['retry-after']);
+        err.latencyMs = latencyMs;
+        triggerFallback(err);
       });
       return;
     }
@@ -346,7 +367,10 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
       try { req.destroy(); } catch (e) {}
       keysManager.reportKeyResult(keyObj, false, 408, TTFT_CUTOFF_MS);
       try { providerHealth.record(keyObj.provider, false, TTFT_CUTOFF_MS); } catch (e) {}
-      triggerFallback(new Error(`Key ${keyObj.id} delayed TTFT (>${TTFT_CUTOFF_MS}ms)`));
+      const err = new Error(`Key ${keyObj.id} delayed TTFT (>${TTFT_CUTOFF_MS}ms)`);
+      err.statusCode = 408;
+      err.latencyMs = TTFT_CUTOFF_MS;
+      triggerFallback(err);
     }
   }, TTFT_CUTOFF_MS);
 
@@ -365,6 +389,8 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     if (aborted) return;
     clearTimeout(fastCutoffTimer);
     keysManager.reportKeyResult(keyObj, false, 500, Date.now() - startTime);
+    err.statusCode = err.statusCode || 500;
+    err.latencyMs = Date.now() - startTime;
     triggerFallback(err);
   });
 
@@ -373,7 +399,10 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     clearTimeout(fastCutoffTimer);
     try { req.destroy(); } catch (e) {}
     keysManager.reportKeyResult(keyObj, false, 408, Date.now() - startTime);
-    triggerFallback(new Error(`Key ${keyObj.id} socket timeout`));
+    const err = new Error(`Key ${keyObj.id} socket timeout`);
+    err.statusCode = 408;
+    err.latencyMs = Date.now() - startTime;
+    triggerFallback(err);
   });
 
   req.write(reqBody);
@@ -680,11 +709,22 @@ app.post('/api/chat/stream', async (req, res) => {
   convo.append('user', message, { mode });
 
   // ── SSE Headers ──────────────────────────────────────────────────────────
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders();
+  // Deferred until the route is known so the routing decision can ride out on a header
+  // the way OmniRoute does it — a client that never reads the SSE body can still see
+  // which provider answered and why. Nothing writes to `res` before openSSE().
+  let sseOpen = false;
+  const openSSE = (extra = {}) => {
+    if (sseOpen) return;
+    sseOpen = true;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    for (const [k, v] of Object.entries(extra)) {
+      if (v != null) res.setHeader(k, String(v).slice(0, 900));
+    }
+    res.flushHeaders();
+  };
 
   // ── Resolve Model (Auto Mode Support) ────────────────────────────────────
   const resolved = resolveModel(mode, rawModel, message);
@@ -730,6 +770,7 @@ app.post('/api/chat/stream', async (req, res) => {
   if (cachedResponse) {
     tokenStats.totalCachedRequests++;
     const stats = cachedResponse.stats;
+    openSSE({ 'X-Swarm-Decision': 'strategy=cache; provider=cache; score=1' });
     res.write(`data: ${JSON.stringify({
       type: 'meta',
       cached: true,
@@ -761,8 +802,14 @@ app.post('/api/chat/stream', async (req, res) => {
   }
 
   // ── Provider-Routed Key Selection ────────────────────────────────────────
-  const route = providerRouter.selectProvider(mode, message, resolvedModel);
+  // Strategy is per-request: the x-routing-strategy header (or a body field) overrides
+  // ROUTING_STRATEGY for this call only, so a client can ask for cheapest or lowest
+  // latency without reconfiguring the server.
+  const requestedStrategy = req.headers['x-routing-strategy'] || req.body.strategy || undefined;
+  const triedProviders = [];
+  const route = providerRouter.selectProvider(mode, message, resolvedModel, { strategy: requestedStrategy });
   if (!route) {
+    openSSE({ 'X-Swarm-Decision': 'strategy=none; provider=none; reason=no-eligible-provider' });
     res.write(`data: ${JSON.stringify({ error: 'No healthy provider available. All providers are down or rate limited.' })}\n\n`);
     res.end();
     logger.error('No provider available', { mode, model: rawModel, sessionId: convo.id });
@@ -772,6 +819,8 @@ app.post('/api/chat/stream', async (req, res) => {
   // Mutable current route — failover reassigns these in place so the retry uses the new
   // provider AND a model that belongs to it.
   let { keyObj, providerName, task, model: routedModel } = route;
+  let decision = route.decision || null;
+  triedProviders.push(providerName);
   // Keep the explicitly resolved model (verified-available). Only adopt the router's
   // model if we somehow don't have one.
   if (!resolvedModel || resolvedModel === 'auto') resolvedModel = routedModel;
@@ -814,10 +863,18 @@ app.post('/api/chat/stream', async (req, res) => {
 
   // Next untried, non-errored route. Prefer the router's health-aware pick; else scan
   // providers in resilience order.
+  // Ask the engine again with the already-tried providers excluded, so the circuit
+  // breaker and per-model lockouts recorded by the failure we are reacting to actually
+  // shape the next pick. The flat scan below stays as a last resort for the case where
+  // every scored candidate is gated but a usable key still exists.
   const pickNextRoute = () => {
-    const r = providerRouter.selectProvider(mode, message, rawModel);
+    const r = providerRouter.selectProvider(mode, message, rawModel, {
+      strategy: requestedStrategy,
+      exclude: triedProviders,
+    });
     if (r && r.keyObj && !triedKeyIds.has(r.keyObj.id)) return r;
     for (const p of ['groq', 'gemini', 'moonshot', 'nvidia', 'cohere', 'ollama', 'claude', 'hf', 'openrouter']) {
+      if (triedProviders.includes(p)) continue;
       const k = keysManager.keys.find(x => x.provider === p && x.status !== 'error' && !triedKeyIds.has(x.id));
       if (k) return { keyObj: k, providerName: p, task, model: DEFAULT_MODEL[p] || k.recommendedModel };
     }
@@ -839,6 +896,14 @@ app.post('/api/chat/stream', async (req, res) => {
       supportsReasoning: computeSupportsReasoning(resolvedModel),
       autoMode: isAutoMode,
       taskType: task.label,
+      // Why this provider — strategy, score and the runners-up it beat.
+      decision: decision ? {
+        strategy: decision.strategy,
+        score: decision.score,
+        rationale: decision.rationale,
+        candidates: decision.candidates,
+        rejected: decision.rejected,
+      } : null,
     })}\n\n`);
     if (res.flush) res.flush();
   };
@@ -854,6 +919,7 @@ app.post('/api/chat/stream', async (req, res) => {
   }
 
   // ── Send Metadata Event ──────────────────────────────────────────────────
+  openSSE({ 'X-Swarm-Decision': routingEngine.headerFor({ ...(decision || {}), model: resolvedModel }) });
   sendMeta();
 
   // ── Stream LLM with Rate Limiting & Auto-Failover ────────────────────────
@@ -892,7 +958,17 @@ app.post('/api/chat/stream', async (req, res) => {
       onError: (err) => {
         tokenStats.totalFailovers++;
         rateLimiter.recordFailure(providerName, keyObj.id);
-        providerRouter.recordFailure(providerName);
+        // One call, and every resilience layer learns from it: the circuit breaker sees
+        // the provider failure, the lockout registry sees whether it was this *model*
+        // that was rejected, and the latency EWMA absorbs the cost.
+        providerRouter.recordResult(providerName, resolvedModel, {
+          ok: false,
+          statusCode: err.statusCode || 0,
+          retryAfterMs: err.retryAfterMs || 0,
+          latencyMs: err.latencyMs || 0,
+          error: err.message,
+          taskLabel: task.label,
+        });
 
         // Already streamed part of an answer? Never restart — that duplicates/garbles the
         // reply. End cleanly with whatever we have.
@@ -910,7 +986,9 @@ app.post('/api/chat/stream', async (req, res) => {
           triedKeyIds.add(next.keyObj.id);
           keyObj = next.keyObj;
           providerName = next.providerName;
+          if (!triedProviders.includes(providerName)) triedProviders.push(providerName);
           task = next.task || task;
+          decision = next.decision || null;
           resolvedModel = reconcileModel(next);
           logger.warn('Auto-failover', { to: keyObj.id, provider: providerName, model: resolvedModel, attempt: failovers, error: (err.message || '').slice(0, 80) });
           res.write(`data: ${JSON.stringify({ type: 'info', message: `Failover → ${providerName} (${resolvedModel})` })}\n\n`);
@@ -926,6 +1004,13 @@ app.post('/api/chat/stream', async (req, res) => {
       },
       onEnd: (stats) => {
         rateLimiter.recordSuccess(providerName, keyObj.id);
+        // Success closes the circuit, clears any lockout on this model, feeds the
+        // latency EWMA and makes this the last-known-good path for the task type.
+        providerRouter.recordResult(providerName, resolvedModel, {
+          ok: true,
+          latencyMs: stats.ttftMs || stats.durationMs || 0,
+          taskLabel: task.label,
+        });
 
         if (reasoningStarted && !stats.reasoningText) {
           res.write(`data: ${JSON.stringify({ type: 'reasoning_end', totalReasoningTokens: reasoningTokensCount })}\n\n`);
@@ -1306,6 +1391,52 @@ app.get('/api/providers/usage', (req, res) => {
   res.json({ success: true, usage: providerRegistry.getUsageSummary() });
 });
 
+// ─── Routing Observability & Control ─────────────────────────────────────────
+// Everything the router decided and why: live scores, circuit states, model lockouts
+// and the last decisions taken. This is the debugging surface for "why did my request
+// go to Cohere" — a question the old sort-by-two-fields router could not answer at all.
+app.get('/api/routing', (req, res) => {
+  res.json({
+    success: true,
+    routing: routingEngine.stats(),
+    catalog: routingCatalog.all(),
+    runtime: {
+      pressure: macRuntime.snapshot().pressure,
+      thermal: macRuntime.snapshot().thermal,
+      load: macRuntime.snapshot().load,
+      preferRemote: macRuntime.shouldPreferRemote(),
+    },
+  });
+});
+
+// Dry-run the router: score every provider for a hypothetical request and return the
+// decision without spending a call. Useful for tuning strategies and for confirming a
+// gate is doing what you think it is.
+app.post('/api/routing/preview', (req, res) => {
+  const { message = 'write a function', mode = 'build', model = 'auto', strategy } = req.body || {};
+  const route = providerRouter.selectProvider(mode, message, model, { strategy });
+  if (!route) return res.json({ success: false, error: 'No eligible provider', routing: routingEngine.stats() });
+  res.json({
+    success: true,
+    provider: route.providerName,
+    model: route.model,
+    account: route.keyObj?.id,
+    task: route.task,
+    decision: route.decision,
+    header: routingEngine.headerFor({ ...(route.decision || {}), model: route.model }),
+  });
+});
+
+app.post('/api/routing/strategy', (req, res) => {
+  const { strategy } = req.body || {};
+  if (!STRATEGIES.includes(strategy)) {
+    return res.status(400).json({ success: false, error: `Unknown strategy. Expected one of: ${STRATEGIES.join(', ')}` });
+  }
+  routingEngine.defaultStrategy = strategy;
+  logger.info('Routing strategy changed', { strategy });
+  res.json({ success: true, strategy });
+});
+
 app.get('/api/runtime', (req, res) => {
   const snapshot = macRuntime.snapshot();
   const concurrency = macRuntime.concurrency();
@@ -1376,6 +1507,11 @@ app.post('/api/dispatch', async (req, res) => {
     task.result = fullText;
     task.reasoning = reasoningText;
     task.finishedAt = Date.now();
+    // Dispatched work is real traffic too — it should shape routing the same way the
+    // interactive path does, not run against stale scores.
+    providerRouter.recordResult(route.providerName, task.usedModel, {
+      ok: true, latencyMs: stats?.ttftMs || 0, taskLabel: route.task?.label || 'general',
+    });
     if (stats) {
       task.ttftMs = stats.ttftMs;
       task.tps = stats.tps;
@@ -1386,6 +1522,15 @@ app.post('/api/dispatch', async (req, res) => {
     task.status = 'error';
     task.result = err.message;
     task.finishedAt = Date.now();
+    if (task.provider) {
+      providerRouter.recordResult(task.provider, task.usedModel, {
+        ok: false,
+        statusCode: err.statusCode || 0,
+        retryAfterMs: err.retryAfterMs || 0,
+        error: err.message,
+        taskLabel: mode,
+      });
+    }
   }
 });
 
