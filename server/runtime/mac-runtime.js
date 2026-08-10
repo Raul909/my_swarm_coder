@@ -20,6 +20,7 @@
 // something expensive — above all, before telling Ollama to resident another model.
 
 const os = require('os');
+const fs = require('fs');
 const { execFile, execFileSync } = require('child_process');
 const logger = require('../logger');
 
@@ -57,13 +58,56 @@ const run = (cmd, args, timeout = 3000) => new Promise((resolve) => {
 // rather than raw numbers, so the thresholds can be retuned in exactly one place.
 const LEVELS = { normal: 0, elevated: 1, critical: 2 };
 
-// Darwin Quality of Service (QoS) mappings for taskpolicy
-const QOS_FLAGS = {
-  interactive: '-u',  // User Interactive QoS (P-cores, highest priority)
-  initiated: '-i',    // User Initiated QoS (P-cores boost)
-  utility: '-m',      // Utility QoS (Balanced P/E cores)
-  background: '-b',   // Background QoS (E-cores only, IO throttled)
+// ─── Darwin QoS via taskpolicy(8) ────────────────────────────────────────────
+// The actual taskpolicy(8) grammar, verified against the binary on this machine:
+//
+//   spawn:       taskpolicy [-c utility|background|maintenance] [-b] [-t tier] [-l tier] <prog> [args…]
+//   running pid: taskpolicy [-b|-B] [-t tier] [-l tier] -p <pid>
+//
+// There is no `-u` and no `-i`, and `-m` takes a *memory limit in MiB* — so a wrapper
+// built from those exits 64 (EX_USAGE) and never execs the program at all. That turns
+// "optimized" into "silently broken", which is exactly what happened to the code
+// executor, so PROBE_TASKPOLICY below checks every clamp before we depend on it.
+//
+// Measured here (M5, 3e8-iteration integer loop, idle machine):
+//   default / -c utility → ~1.01s  (performance cluster)
+//   -c background / -b   → ~3.5s   (efficiency cluster, ~3.4× slower)
+// The background clamp genuinely relocates work onto the E-cores. That is the whole
+// point: indexing and subprocess work stops competing with the request being streamed
+// and stops driving the package power that heats the machine.
+//
+// Userland can only ever *lower* QoS — nothing here can promote a process to
+// user-interactive — so the interactive/initiated levels deliberately wrap nothing
+// rather than pretending to boost.
+const TASKPOLICY = '/usr/sbin/taskpolicy';
+const QOS_ARGS = {
+  interactive: null,                                    // default priority: no wrapper
+  initiated:   null,                                    // ditto — cannot raise from userland
+  utility:     ['-c', 'utility'],                       // P-cores while free, yields under load
+  background:  ['-c', 'background', '-b', '-t', '1'],   // E-cores + throttled disk IO
+  maintenance: ['-c', 'maintenance', '-b', '-t', '1'],  // lowest tier, opportunistic only
 };
+
+// One-time capability probe. If any clamp we intend to use is rejected we disable
+// wrapping entirely and run commands bare — a slightly hotter Mac beats a feature that
+// stops every subprocess from running.
+function probeTaskpolicy() {
+  if (!IS_DARWIN) return false;
+  try {
+    if (!fs.existsSync(TASKPOLICY)) return false;
+    for (const args of Object.values(QOS_ARGS)) {
+      if (!args) continue;
+      execFileSync(TASKPOLICY, [...args, '/usr/bin/true'], { timeout: 2000, stdio: 'ignore' });
+    }
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+const TASKPOLICY_OK = probeTaskpolicy();
+if (IS_DARWIN && !TASKPOLICY_OK) {
+  logger.warn('taskpolicy QoS unavailable — subprocesses will run unwrapped', { path: TASKPOLICY });
+}
 
 class MacRuntime {
   constructor() {
@@ -224,7 +268,15 @@ class MacRuntime {
 
   /** Cheap synchronous read of the last sample — safe to call per-request. */
   snapshot() {
-    return { ...this.state, totalGb: this.totalGb, cores: this.cores, arch: process.arch, platform: process.platform };
+    return {
+      ...this.state,
+      totalGb: this.totalGb,
+      cores: this.cores,
+      arch: process.arch,
+      platform: process.platform,
+      appleSilicon: IS_DARWIN && IS_ARM,
+      qosSupported: TASKPOLICY_OK,
+    };
   }
 
   /** Alias for snapshot() for backwards compatibility with API routes */
@@ -295,37 +347,64 @@ class MacRuntime {
   }
 
   /**
-   * Wrap a command with a macOS QoS level via taskpolicy.
-   * qosLevel: 'interactive' | 'initiated' | 'utility' | 'background'
+   * The QoS a workload should run at *right now*. Foreground work keeps default
+   * priority on a healthy machine and steps down as pressure or thermals rise, so a
+   * busy Mac stops handing P-core time — and package power — to work nobody is
+   * watching.
+   *   'foreground' — the user pressed a button and is waiting (code exec, previews)
+   *   'batch'      — useful but unwatched (swarm interns, MoA side tasks)
+   *   'background' — housekeeping (indexing, embedding)
+   */
+  qosFor(kind = 'batch') {
+    const degraded = this.state.pressure !== 'normal' || this.state.thermal !== 'nominal';
+    const hot = this.state.pressure === 'critical' || this.state.thermal === 'severe';
+    if (kind === 'background') return hot ? 'maintenance' : 'background';
+    if (kind === 'batch') return degraded ? 'background' : 'utility';
+    return degraded ? 'utility' : 'interactive';
+  }
+
+  /**
+   * Wrap a command with a macOS QoS clamp. Returns the command untouched for levels
+   * that cannot be expressed (interactive/initiated) or when the probe failed, so the
+   * caller can always spawn the result verbatim.
+   * qosLevel: 'interactive' | 'initiated' | 'utility' | 'background' | 'maintenance'
    */
   wrapCommand(qosLevel, command, args = []) {
-    if (!IS_DARWIN) return { command, args };
-    const flag = QOS_FLAGS[qosLevel] || QOS_FLAGS.background;
-    return { command: '/usr/sbin/taskpolicy', args: [flag, command, ...args] };
+    const level = qosLevel in QOS_ARGS ? qosLevel : 'background';
+    const clamp = QOS_ARGS[level];
+    if (!TASKPOLICY_OK || !clamp) return { command, args, qos: level, wrapped: false };
+    return { command: TASKPOLICY, args: [...clamp, command, ...args], qos: level, wrapped: true };
   }
 
   /**
    * Wrap a command so it runs at background QoS — macOS then prefers the efficiency
    * cluster and throttles its IO, keeping indexing off the cores serving the UI.
-   * `taskpolicy -b` is the supported userland entry point for this.
    */
   backgroundCommand(command, args = []) {
     return this.wrapCommand('background', command, args);
   }
 
   /**
-   * Apply Quality of Service level to a specific running PID on macOS.
-   * qosLevel: 'interactive' | 'initiated' | 'utility' | 'background'
+   * Retune an already-running pid. taskpolicy only accepts -b/-B/-t/-l with -p: a QoS
+   * clamp can't be applied after exec, so the two reachable states are darwin-background
+   * (E-cores, throttled IO) and normal. Levels at or below background demote; anything
+   * above pulls the process back out.
    */
   applyProcessQoS(pid, qosLevel = 'background') {
-    if (!IS_DARWIN || !pid) return false;
-    const flag = QOS_FLAGS[qosLevel] || QOS_FLAGS.background;
+    if (!IS_DARWIN || !TASKPOLICY_OK || !pid) return false;
+    const demote = qosLevel === 'background' || qosLevel === 'maintenance';
+    const args = demote ? ['-b', '-t', '1', '-p', String(pid)] : ['-B', '-p', String(pid)];
     try {
-      execFileSync('/usr/sbin/taskpolicy', [flag, '-p', String(pid)], { timeout: 2000 });
+      execFileSync(TASKPOLICY, args, { timeout: 2000, stdio: 'ignore' });
       return true;
     } catch (err) {
       return false;
     }
+  }
+
+  /** Is the QoS machinery actually usable on this host? Surfaced by /api/runtime. */
+  qosSupported() {
+    return TASKPOLICY_OK;
   }
 
   /**

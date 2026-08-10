@@ -63,8 +63,10 @@ function execute(language, code) {
       return resolve({ ok: false, unsupported: true, error: `Execution not supported for "${language}". Try python or javascript, or use Preview for HTML.` });
     }
 
+    // The user is watching this run, so it keeps default (P-core) priority on a healthy
+    // machine and only gets clamped down once the governor reports pressure or throttling.
     const macRuntime = require('./runtime/mac-runtime');
-    const { command: execCmd, args: execArgs } = macRuntime.wrapCommand('initiated', bin, args);
+    const { command: execCmd, args: execArgs } = macRuntime.wrapCommand(macRuntime.qosFor('foreground'), bin, args);
 
     const child = execFile(execCmd, execArgs, {
       cwd: runDir,
