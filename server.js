@@ -1647,9 +1647,10 @@ app.listen(PORT, BIND_HOST, () => {
   macRuntime.start();              // Start Apple Silicon governor
   ollamaGovernor.attach();         // Act on eviction advice, don't just report it
 
-  // Open connections to the providers that have keys, so the first request the user
-  // sends does not pay a 45-75ms TCP+TLS handshake in front of it. From then on the
-  // 60s health probe runs through the same pool and keeps the sockets warm for free.
-  connectionPool.prewarm(providerRouter.warmableHosts()).catch(() => {});
+  // No synthetic pre-warm here any more. The router's authenticated health probe runs
+  // through the same shared pool and opens exactly the same connections, so warming is a
+  // side effect of a request we were making anyway — one that returns real health rather
+  // than an unauthenticated HEAD that told us nothing. connectionPool.prewarm() remains
+  // available for hosts that have no probe.
 });
 

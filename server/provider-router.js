@@ -117,6 +117,10 @@ const PROVIDERS = {
 // tracks it per provider with tiered recovery instead of one global constant.
 const FAILURE_WINDOW_MS = 300000;
 
+// Providers that expose an authenticated models endpoint. Probed on a slower cadence
+// than the always-polled three, because each probe is a real request against a free tier.
+const PREMIUM_PROBED = ['groq', 'gemini', 'hf', 'moonshot', 'cohere'];
+
 class ProviderRouter {
   constructor() {
     this.providers = JSON.parse(JSON.stringify(PROVIDERS));
@@ -125,6 +129,10 @@ class ProviderRouter {
       if (!this.failureHistory[name]) this.failureHistory[name] = [];
     }
     this.roleCache = {};
+    this._lastDeepProbe = {};
+    // Provider health does not change minute to minute, and every probe costs a real
+    // request. Five minutes keeps the signal fresh without spending quota on it.
+    this.DEEP_PROBE_MS = parseInt(process.env.DEEP_PROBE_MS, 10) || 300000;
     this.startHealthCheck();
   }
 
@@ -135,28 +143,55 @@ class ProviderRouter {
   }
 
   async checkAllProviders() {
-    // Premium / non-polled providers: mark healthy on key presence and let real call
-    // failures (429/5xx) drive cooldowns via recordFailure() instead.
-    for (const p of ['groq', 'gemini', 'hf', 'moonshot', 'cohere', 'claude']) {
-      if (!this.providers[p]) continue;
-      this.providers[p].status = this._providerHasKeys(p) ? 'healthy' : 'down';
+    // Claude Code is a subprocess — there is no endpoint to probe, so key presence is
+    // genuinely the best signal available for it.
+    if (this.providers.claude) {
+      this.providers.claude.status = this._providerHasKeys('claude') ? 'healthy' : 'down';
     }
 
     const order = ['nvidia', 'openrouter', 'ollama'];
-    const results = await Promise.allSettled([
-      this.checkNvidia(),
-      this.checkOpenRouter(),
-      this.checkOllama(),
-    ]);
+    const jobs = [this.checkNvidia(), this.checkOpenRouter(), this.checkOllama()];
+
+    // Providers with a health endpoint used to be marked healthy purely because a key
+    // existed — checkOpenAICompat() was written and then never called, so the router was
+    // scoring five providers on an assumption. Probing them for real also opens the
+    // connection, which is a strictly better pre-warm than a synthetic unauthenticated
+    // HEAD: same warm socket, plus a health signal we can actually route on.
+    //
+    // On a slower cadence than the always-polled three, because this is a real request
+    // against someone's free tier and provider health does not change every minute.
+    const now = Date.now();
+    for (const p of PREMIUM_PROBED) {
+      const provider = this.providers[p];
+      if (!provider) continue;
+      if (!this._providerHasKeys(p)) { provider.status = 'down'; continue; }
+      if (provider.status === 'unknown') provider.status = 'healthy';   // optimistic until probed
+      if (now - (this._lastDeepProbe[p] || 0) < this.DEEP_PROBE_MS) continue;
+      this._lastDeepProbe[p] = now;
+      order.push(p);
+      jobs.push(this.checkOpenAICompat(p));
+    }
+
+    const results = await Promise.allSettled(jobs);
 
     for (let i = 0; i < results.length; i++) {
       const provider = order[i];
       const result = results[i];
       if (result.status === 'fulfilled') {
-        this.providers[provider].status = result.value.ok ? 'healthy' : 'degraded';
-        this.providers[provider].latencyMs = result.value.latencyMs;
-        this.providers[provider].lastError = result.value.ok ? null : result.value.error;
-        if (!result.value.ok) {
+        const v = result.value;
+        // A models endpoint that 404s means this provider does not expose one — that is
+        // a fact about the probe, not about the provider. Treating it as degraded would
+        // gate a perfectly good provider out of routing on our own bad assumption.
+        if (v.probeUnsupported) {
+          this.providers[provider].status = 'healthy';
+          this.providers[provider].lastError = null;
+          this.providers[provider].consecutiveFailures = 0;
+          continue;
+        }
+        this.providers[provider].status = v.ok ? 'healthy' : (v.authFailed ? 'down' : 'degraded');
+        this.providers[provider].latencyMs = v.latencyMs;
+        this.providers[provider].lastError = v.ok ? null : v.error;
+        if (!v.ok) {
           this.recordFailure(provider);
         } else {
           this.providers[provider].consecutiveFailures = 0;
@@ -287,7 +322,20 @@ class ProviderRouter {
           agent: pool.httpsAgent,
         }, res => {
           res.on('data', () => {});
-          res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, latencyMs: Date.now() - start, error: res.statusCode < 300 ? null : `HTTP ${res.statusCode}` }));
+          res.on('end', () => {
+            const code = res.statusCode;
+            resolve({
+              ok: code >= 200 && code < 300,
+              latencyMs: Date.now() - start,
+              // 401/403 is a real verdict about the key. 404/405 means this provider has
+              // no models endpoint, which says nothing about whether it can serve a
+              // completion — the caller must not read it as degraded.
+              authFailed: code === 401 || code === 403,
+              probeUnsupported: code === 404 || code === 405 || code === 501,
+              statusCode: code,
+              error: code < 300 ? null : `HTTP ${code}`,
+            });
+          });
         });
         req.on('error', e => resolve({ ok: false, latencyMs: Date.now() - start, error: e.message }));
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, latencyMs: Date.now() - start, error: 'Timeout' }); });
