@@ -94,6 +94,14 @@ document.addEventListener('DOMContentLoaded', () => {
   // Keyboard: Cmd+B toggle sidebar
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'b') { e.preventDefault(); toggleSidebar(); }
+    // Escape closes whatever overlay is open. Every modal could already be dismissed by
+    // clicking the backdrop or the X, but not by the key people actually reach for.
+    if (e.key === 'Escape') {
+      const open = [...document.querySelectorAll('.modal-overlay')]
+        .filter(m => m.style.display && m.style.display !== 'none');
+      if (open.length) { e.preventDefault(); open[open.length - 1].style.display = 'none'; return; }
+      if (isMobile() && sidebar.classList.contains('open')) sidebar.classList.remove('open');
+    }
   });
 
   // ═══ Mode Selector ═══
@@ -566,6 +574,15 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ═══ Key Pool ═══
+  // Adds a class when a scroller actually overflows, so the fade hint only appears when
+  // there is genuinely more content below.
+  function markScrollable(el) {
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.classList.toggle('is-scrollable', el.scrollHeight > el.clientHeight + 2);
+    });
+  }
+
   async function loadKeyPool() {
     try {
       const res = await fetch('/api/keys/stats');
@@ -573,6 +590,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!data.success || !data.keys) return;
 
       keyPoolList.innerHTML = '';
+      // Marked after render below — the list scrolls, but macOS hides overlay scrollbars,
+      // so a row clipped mid-text reads as broken rather than as "there is more".
       keyCountBadge.textContent = data.keys.length;
 
       data.keys.forEach(k => {
@@ -588,6 +607,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) {
       keyPoolList.innerHTML = '<div style="font-size:0.75rem;color:var(--text-3);">Unable to load</div>';
     }
+    markScrollable(keyPoolList);
   }
 
   // ═══ Key Sync (Modal) ═══

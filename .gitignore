@@ -25,3 +25,7 @@ Thumbs.db
 .swarm/knowledge/
 .swarm/projects/
 .swarm/memory.json
+# Per-machine resource budget, written by the Settings panel. Committing it would push
+# one machine's memory ceilings onto every other checkout.
+.swarm/settings.json
+.swarm/settings.json.*.tmp
