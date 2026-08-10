@@ -34,6 +34,11 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+// Tell the Apple Silicon governor someone is actually using the app. It samples on a
+// fast cadence while requests are flowing and backs off to a slow heartbeat when idle,
+// so a laptop sitting untouched isn't woken up twelve times a minute.
+app.use('/api', (req, res, next) => { macRuntime.noteActivity(); next(); });
+
 // ─── Token & Performance Tracker ─────────────────────────────────────────────
 const tokenStats = {
   totalPromptTokens: 0,
@@ -1309,6 +1314,15 @@ app.get('/api/runtime', (req, res) => {
     state: snapshot,
     concurrency,
     advice: macRuntime.getOllamaAdvice(),
+    // What the governor costs the machine, measured — so it can be held to account for
+    // its own overhead rather than only reporting on everyone else's.
+    sampler: macRuntime.samplerStats(),
+    qos: {
+      supported: snapshot.qosSupported,
+      foreground: macRuntime.qosFor('foreground'),
+      batch: macRuntime.qosFor('batch'),
+      background: macRuntime.qosFor('background'),
+    },
   });
 });
 

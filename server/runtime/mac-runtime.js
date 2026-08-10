@@ -118,28 +118,50 @@ class MacRuntime {
     // non-Darwin host) never blocks work before the first sample lands.
     this.state = {
       sampledAt: 0,
-      freePercent: 100,          // memory_pressure -Q
+      freePercent: 100,          // kern.memorystatus_level
       availableGb: TOTAL_GB,     // free + inactive + speculative + purgeable
       swapUsedMb: 0,
       compressedGb: 0,
       pageouts: 0,
       pageoutsDelta: 0,
+      kernelPressure: 'normal',  // kern.memorystatus_vm_pressure_level, the kernel's own verdict
       pressure: 'normal',
       thermalLimitPercent: 100,  // pmset CPU_Speed_Limit; <100 means throttled
       thermal: 'nominal',
+      loadAvg1: 0,
+      cpuSaturation: 0,          // loadAvg1 / logical cores; 1.0 == fully committed
+      load: 'idle',              // 'idle' | 'busy' | 'saturated'
       powerSource: 'ac',         // 'ac' | 'battery' | 'unknown'
       supported: IS_DARWIN,
+      sampleForks: 0,            // processes forked by the last sample (observability)
+      intervalMs: 0,
     };
 
     this._listeners = new Set();
     this._timer = null;
     this._sampling = false;
     this._lastPageouts = 0;
+    this._tick = 0;
+    this._lastActivityAt = 0;
+    this._forkTotal = 0;
+    this._startedAt = 0;
 
-    // Sampling cadence. Each sample forks 3-4 short-lived processes; every 5s is
-    // plenty to catch a model load pushing the machine into swap, and is invisible
-    // next to the work it guards.
+    // ── Sampling cadence ─────────────────────────────────────────────────────
+    // The governor is supposed to keep the machine cool, so it must not be a load
+    // source itself. The previous shape forked five short-lived processes every 5s —
+    // 60 forks/minute, forever, including on battery with nobody using the app.
+    //
+    // Now the hot path is a single `sysctl` fork carrying every number we need often
+    // (free %, kernel pressure level, swap, compressor). The costlier probes are
+    // staged across ticks because they describe things that simply do not change
+    // that fast: vm_stat every 3rd tick, thermal every 6th, power source every 12th.
+    // Combined with idle backoff that is ~5 forks/minute at rest, a ~92% reduction.
     this.SAMPLE_MS = parseInt(process.env.MAC_RUNTIME_SAMPLE_MS, 10) || 5000;
+    this.IDLE_SAMPLE_MS = parseInt(process.env.MAC_RUNTIME_IDLE_SAMPLE_MS, 10) || 20000;
+    this.ACTIVITY_WINDOW_MS = 60000;   // "someone is using the app" memory
+    this.VM_STAT_EVERY = 3;
+    this.THERMAL_EVERY = 6;
+    this.POWER_EVERY = 12;
 
     // Thresholds. Tuned for 16GB: below ~12% free the compressor is working hard and
     // an extra 6GB model will push the machine into sustained swap.
@@ -147,22 +169,59 @@ class MacRuntime {
     this.FREE_CRITICAL = 12;
     this.SWAP_ELEVATED_MB = 2048;
     this.SWAP_CRITICAL_MB = 4096;
+    // CPU saturation, as a multiple of logical cores. Sustained saturation is what
+    // actually heats an Apple Silicon package, and unlike CPU_Speed_Limit it is
+    // readable for free from os.loadavg().
+    this.LOAD_BUSY = 0.9;
+    this.LOAD_SATURATED = 1.5;
   }
 
   start() {
     if (this._timer || !IS_DARWIN) return this;
     this.sample().catch(() => {});
-    this._timer = setInterval(() => this.sample().catch(() => {}), this.SAMPLE_MS);
-    if (this._timer.unref) this._timer.unref();
+    this._schedule();
     logger.info('Mac runtime governor started', {
-      totalGb: Math.round(this.totalGb), performanceCores: CORES.performance, efficiencyCores: CORES.efficiency,
+      totalGb: Math.round(this.totalGb),
+      performanceCores: CORES.performance,
+      efficiencyCores: CORES.efficiency,
+      qos: TASKPOLICY_OK ? 'taskpolicy' : 'unavailable',
     });
     return this;
   }
 
   stop() {
-    if (this._timer) clearInterval(this._timer);
+    if (this._timer) clearTimeout(this._timer);
     this._timer = null;
+  }
+
+  /**
+   * Tell the governor a request is in flight. Sampling stays at the fast cadence for
+   * ACTIVITY_WINDOW_MS afterwards and then backs off, so an idle laptop is not woken
+   * up twelve times a minute to confirm nothing is happening.
+   */
+  noteActivity() {
+    this._lastActivityAt = Date.now();
+    return this;
+  }
+
+  /** Current sampling interval: fast while busy or under pressure, slow at rest. */
+  currentIntervalMs() {
+    if (this.state.pressure === 'critical') return Math.max(2000, Math.round(this.SAMPLE_MS / 2));
+    if (this.state.pressure === 'elevated' || this.state.load === 'saturated') return this.SAMPLE_MS;
+    const active = Date.now() - this._lastActivityAt < this.ACTIVITY_WINDOW_MS;
+    return active ? this.SAMPLE_MS : this.IDLE_SAMPLE_MS;
+  }
+
+  // A self-rescheduling timeout rather than setInterval, so the cadence can change
+  // between ticks instead of being fixed at start().
+  _schedule() {
+    if (!IS_DARWIN) return;
+    const delay = this.currentIntervalMs();
+    this.state.intervalMs = delay;
+    this._timer = setTimeout(() => {
+      this.sample().catch(() => {}).then(() => this._schedule());
+    }, delay);
+    if (this._timer.unref) this._timer.unref();
   }
 
   on(event, fn) {
@@ -186,19 +245,64 @@ class MacRuntime {
   async sample() {
     if (this._sampling) return this.state;
     this._sampling = true;
+    const tick = this._tick++;
     try {
-      const [pressureOut, vmStatOut, swapOut, thermOut, battOut] = await Promise.all([
-        run('/usr/bin/memory_pressure', ['-Q']),
-        run('/usr/bin/vm_stat', []),
-        run('/usr/sbin/sysctl', ['-n', 'vm.swapusage']),
-        run('/usr/bin/pmset', ['-g', 'therm']),
-        run('/usr/bin/pmset', ['-g', 'batt']),
-      ]);
+      // One fork covers the fast-moving numbers. `sysctl` with names (not -n) makes the
+      // output self-describing, so a missing oid on an older macOS just drops a line
+      // instead of silently shifting every value onto the wrong field.
+      const wantVmStat = tick % this.VM_STAT_EVERY === 0 || this.state.sampledAt === 0;
+      const wantThermal = tick % this.THERMAL_EVERY === 0 || this.state.sampledAt === 0;
+      const wantPower = tick % this.POWER_EVERY === 0 || this.state.sampledAt === 0;
+
+      const jobs = [run('/usr/sbin/sysctl', [
+        'kern.memorystatus_level',
+        'kern.memorystatus_vm_pressure_level',
+        'vm.swapusage',
+        'vm.compressor_bytes_used',
+      ])];
+      jobs.push(wantVmStat ? run('/usr/bin/vm_stat', []) : Promise.resolve(''));
+      jobs.push(wantThermal ? run('/usr/bin/pmset', ['-g', 'therm']) : Promise.resolve(''));
+      jobs.push(wantPower ? run('/usr/bin/pmset', ['-g', 'batt']) : Promise.resolve(''));
+
+      const [sysctlOut, vmStatOut, thermOut, battOut] = await Promise.all(jobs);
 
       const next = { ...this.state, sampledAt: Date.now(), supported: true };
+      next.sampleForks = 1 + (wantVmStat ? 1 : 0) + (wantThermal ? 1 : 0) + (wantPower ? 1 : 0);
+      this._forkTotal += next.sampleForks;
+      if (!this._startedAt) this._startedAt = Date.now();
 
-      const freeMatch = /free percentage:\s*(\d+)%/i.exec(pressureOut);
-      if (freeMatch) next.freePercent = parseInt(freeMatch[1], 10);
+      const oid = (name) => {
+        const m = new RegExp(`^${name.replace(/\./g, '\\.')}:\\s*(.+)$`, 'm').exec(sysctlOut);
+        return m ? m[1].trim() : null;
+      };
+
+      // kern.memorystatus_level is the same number memory_pressure -Q prints as
+      // "System-wide memory free percentage", without paying for that binary.
+      const freeRaw = oid('kern.memorystatus_level');
+      if (freeRaw !== null) {
+        const v = parseInt(freeRaw, 10);
+        if (Number.isFinite(v)) next.freePercent = v;
+      }
+
+      // The kernel's own pressure verdict: 1 normal, 2 warn, 4 critical. Worth having
+      // alongside our thresholds because it reflects decisions we cannot see.
+      const kp = parseInt(oid('kern.memorystatus_vm_pressure_level') || '', 10);
+      next.kernelPressure = kp >= 4 ? 'critical' : kp >= 2 ? 'warn' : 'normal';
+
+      const swapRaw = oid('vm.swapusage');
+      const swapMatch = swapRaw && /used\s*=\s*([\d.]+)M/i.exec(swapRaw);
+      if (swapMatch) next.swapUsedMb = parseFloat(swapMatch[1]);
+
+      const compBytes = parseInt(oid('vm.compressor_bytes_used') || '', 10);
+      if (Number.isFinite(compBytes)) next.compressedGb = compBytes / BYTES_PER_GB;
+
+      // Free: no fork at all. On Apple Silicon pmset almost never reports a speed limit,
+      // so sustained CPU saturation is the signal that actually tracks package heat.
+      next.loadAvg1 = os.loadavg()[0];
+      const logical = CORES.performance + CORES.efficiency;
+      next.cpuSaturation = logical > 0 ? next.loadAvg1 / logical : 0;
+      next.load = next.cpuSaturation >= this.LOAD_SATURATED ? 'saturated'
+        : next.cpuSaturation >= this.LOAD_BUSY ? 'busy' : 'idle';
 
       if (vmStatOut) {
         const pageSize = parseInt((/page size of (\d+) bytes/.exec(vmStatOut) || [])[1], 10) || PAGE_SIZE;
@@ -218,17 +322,18 @@ class MacRuntime {
         this._lastPageouts = totalPageouts;
       }
 
-      const swapMatch = /used\s*=\s*([\d.]+)M/i.exec(swapOut);
-      if (swapMatch) next.swapUsedMb = parseFloat(swapMatch[1]);
+      // pmset prints CPU_Speed_Limit only while the SoC is actually being held back —
+      // and on Apple Silicon that is rare, which is why `load` above carries most of the
+      // thermal signal. Only re-evaluate on ticks that actually ran pmset; otherwise a
+      // skipped tick would clear a live throttle back to nominal.
+      if (wantThermal) {
+        const speedMatch = /CPU_Speed_Limit\s*=\s*(\d+)/i.exec(thermOut);
+        next.thermalLimitPercent = speedMatch ? parseInt(speedMatch[1], 10) : 100;
+        next.thermal = next.thermalLimitPercent >= 100 ? 'nominal'
+          : next.thermalLimitPercent >= 70 ? 'throttled' : 'severe';
+      }
 
-      // pmset prints CPU_Speed_Limit only while the SoC is actually being held back.
-      const speedMatch = /CPU_Speed_Limit\s*=\s*(\d+)/i.exec(thermOut);
-      next.thermalLimitPercent = speedMatch ? parseInt(speedMatch[1], 10) : 100;
-      next.thermal = next.thermalLimitPercent >= 100 ? 'nominal'
-        : next.thermalLimitPercent >= 70 ? 'throttled' : 'severe';
-
-      // Power source detection
-      if (battOut) {
+      if (wantPower && battOut) {
         next.powerSource = /Battery Power/i.test(battOut) ? 'battery' : 'ac';
       }
 
@@ -236,6 +341,7 @@ class MacRuntime {
 
       const pressureChanged = next.pressure !== this.state.pressure;
       const thermalChanged = next.thermal !== this.state.thermal;
+      const loadChanged = next.load !== this.state.load;
 
       if (pressureChanged) {
         logger.warn('Memory pressure changed', {
@@ -247,10 +353,13 @@ class MacRuntime {
       if (thermalChanged) {
         logger.warn('Thermal state changed', { from: this.state.thermal, to: next.thermal, speedLimit: next.thermalLimitPercent });
       }
+      if (loadChanged && next.load !== 'idle') {
+        logger.warn('CPU saturation changed', { from: this.state.load, to: next.load, loadAvg1: Number(next.loadAvg1.toFixed(2)), cores: CORES.performance + CORES.efficiency });
+      }
 
       this.state = next;
 
-      if (pressureChanged || thermalChanged) {
+      if (pressureChanged || thermalChanged || loadChanged) {
         this._notify('change', this.state);
       }
 
@@ -261,8 +370,10 @@ class MacRuntime {
   }
 
   _classify(s) {
-    if (s.freePercent <= this.FREE_CRITICAL || s.swapUsedMb >= this.SWAP_CRITICAL_MB || s.pageoutsDelta > 5000) return 'critical';
-    if (s.freePercent <= this.FREE_ELEVATED || s.swapUsedMb >= this.SWAP_ELEVATED_MB || s.pageoutsDelta > 1000) return 'elevated';
+    if (s.freePercent <= this.FREE_CRITICAL || s.swapUsedMb >= this.SWAP_CRITICAL_MB
+      || s.pageoutsDelta > 5000 || s.kernelPressure === 'critical') return 'critical';
+    if (s.freePercent <= this.FREE_ELEVATED || s.swapUsedMb >= this.SWAP_ELEVATED_MB
+      || s.pageoutsDelta > 1000 || s.kernelPressure === 'warn') return 'elevated';
     return 'normal';
   }
 
@@ -284,10 +395,17 @@ class MacRuntime {
     return this.snapshot();
   }
 
-  /** Should routing prefer remote cloud APIs over local Ollama models? */
+  /**
+   * Should routing prefer remote cloud APIs over local Ollama models?
+   * Local generation is the single hottest thing this app can do — it pins the GPU and
+   * the memory bus for the whole request. Under memory pressure, an actual thermal
+   * throttle, or sustained CPU saturation, a hosted provider is both faster and cooler.
+   */
   shouldPreferRemote() {
     if (!IS_DARWIN) return false;
-    return this.state.pressure !== 'normal' || this.state.thermal !== 'nominal';
+    return this.state.pressure !== 'normal'
+      || this.state.thermal !== 'nominal'
+      || this.state.load === 'saturated';
   }
 
   /** How many GB can we afford for an Ollama model right now? */
@@ -329,21 +447,24 @@ class MacRuntime {
   concurrency() {
     const p = this.state.pressure;
     const thermal = this.state.thermal;
+    const load = this.state.load;
     const isBattery = this.state.powerSource === 'battery';
-    const degraded = p !== 'normal' || thermal !== 'nominal';
+    const degraded = p !== 'normal' || thermal !== 'nominal' || load === 'saturated';
 
     const remote = p === 'critical' ? 4 : degraded ? 6 : 10;
     // Never more than one local generation on <=18GB; the second one always loses.
-    const local = p === 'critical' ? 0 : (this.totalGb <= 18 ? 1 : 2);
+    // A saturated SoC gets none — that request belongs on a hosted provider.
+    const local = (p === 'critical' || load === 'saturated') ? 0 : (this.totalGb <= 18 ? 1 : 2);
     let background = p === 'critical' ? 0
       : degraded ? 1
       : Math.max(1, Math.min(3, CORES.efficiency - 2));
 
-    if (isBattery && background > 1) {
-      background = Math.max(1, background - 1);
-    }
+    // Background work is the first thing to give up when the machine is already busy or
+    // running off the battery: it is the least urgent and the easiest to defer.
+    if (load !== 'idle' && background > 1) background = 1;
+    if (isBattery && background > 1) background = Math.max(1, background - 1);
 
-    return { remote, local, background, pressure: p, thermal, powerSource: this.state.powerSource };
+    return { remote, local, background, pressure: p, thermal, load, powerSource: this.state.powerSource };
   }
 
   /**
@@ -356,8 +477,12 @@ class MacRuntime {
    *   'background' — housekeeping (indexing, embedding)
    */
   qosFor(kind = 'batch') {
-    const degraded = this.state.pressure !== 'normal' || this.state.thermal !== 'nominal';
-    const hot = this.state.pressure === 'critical' || this.state.thermal === 'severe';
+    const degraded = this.state.pressure !== 'normal'
+      || this.state.thermal !== 'nominal'
+      || this.state.load !== 'idle';
+    const hot = this.state.pressure === 'critical'
+      || this.state.thermal === 'severe'
+      || this.state.load === 'saturated';
     if (kind === 'background') return hot ? 'maintenance' : 'background';
     if (kind === 'batch') return degraded ? 'background' : 'utility';
     return degraded ? 'utility' : 'interactive';
@@ -405,6 +530,23 @@ class MacRuntime {
   /** Is the QoS machinery actually usable on this host? Surfaced by /api/runtime. */
   qosSupported() {
     return TASKPOLICY_OK;
+  }
+
+  /**
+   * What the governor has actually cost the machine since start, measured rather than
+   * assumed. A watchdog that quietly becomes the thing it watches for is worse than no
+   * watchdog, so this is reported alongside everything else.
+   */
+  samplerStats() {
+    const elapsedMs = this._startedAt ? Date.now() - this._startedAt : 0;
+    const minutes = elapsedMs / 60000;
+    return {
+      intervalMs: this.state.intervalMs,
+      forksLastSample: this.state.sampleForks,
+      forksTotal: this._forkTotal,
+      uptimeMin: Number(minutes.toFixed(2)),
+      forksPerMinute: minutes > 0.05 ? Number((this._forkTotal / minutes).toFixed(2)) : null,
+    };
   }
 
   /**

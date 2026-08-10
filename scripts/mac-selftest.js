@@ -77,9 +77,22 @@ async function main() {
   }
 
   const c = runtime.concurrency();
-  ok('concurrency budget derived', `remote=${c.remote} local=${c.local} background=${c.background} (power=${c.powerSource})`);
+  ok('concurrency budget derived', `remote=${c.remote} local=${c.local} background=${c.background} (power=${c.powerSource}, load=${c.load})`);
 
-  // 4. the regression that shipped: a wrapped subprocess must still run
+  // 4. the governor's own footprint. Most ticks should be a single sysctl fork, with the
+  //    staged probes landing periodically — so measure a whole 12-tick cycle rather than
+  //    one tick, which may or may not be the one where the probes coincide.
+  const CYCLE = 12;
+  let forks = 0;
+  for (let i = 0; i < CYCLE; i++) { await runtime.sample(); forks += runtime.snapshot().sampleForks; }
+  const perTick = forks / CYCLE;
+  const idleMs = runtime.currentIntervalMs();
+  const perMin = (60000 / idleMs) * perTick;
+  const detail = `${forks} forks / ${CYCLE} ticks = ${perTick.toFixed(2)} per tick → ~${perMin.toFixed(1)}/min at the ${idleMs}ms idle cadence`;
+  if (perTick <= 2) ok('sampler stays cheap', detail);
+  else fail('sampler stays cheap', `${detail} — probe staging is not kicking in`);
+
+  // 5. the regression that shipped: a wrapped subprocess must still run
   const py = await codeExecutor.execute('python', 'print(6*7)');
   const js = await codeExecutor.execute('javascript', 'console.log(6*7)');
   if (js.ok && js.stdout.trim() === '42') ok('wrapped subprocess executes (node)', 'stdout 42');
