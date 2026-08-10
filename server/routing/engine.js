@@ -97,6 +97,27 @@ class RoutingEngine {
   }
 
   /**
+   * How long to wait for a provider's FIRST token before giving up and failing over.
+   *
+   * This was a flat 9s for everyone, which is the wrong shape twice over. Groq answers in
+   * ~500ms, so a stalled Groq request burned 9 seconds before the failover that was
+   * always going to happen — and 9s of dead air is the single worst latency the user can
+   * experience. Meanwhile a genuinely slow provider needs every bit of that budget.
+   *
+   * Scaling the budget to the provider's own observed behaviour fixes both: a provider
+   * gets 4x its own average, which is a wide margin over normal variance, floored so a
+   * fast provider is never cut off by a single unlucky request and capped at the old
+   * value so nothing waits longer than it used to.
+   *
+   * Until a provider has produced real samples it keeps the full conservative budget.
+   */
+  ttftBudgetMs(provider, { floorMs = 4000, ceilingMs = 9000, multiple = 4 } = {}) {
+    const ewma = this._stat(provider).ewmaLatency;
+    if (!ewma) return ceilingMs;
+    return Math.round(Math.max(floorMs, Math.min(ceilingMs, ewma * multiple)));
+  }
+
+  /**
    * Score one candidate. `ctx` carries everything the factors need, gathered once per
    * selection by the caller so N candidates do not each re-derive the same state.
    * Returns { total, factors, eligible, reason }.

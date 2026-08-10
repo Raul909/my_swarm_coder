@@ -200,6 +200,38 @@ console.log('─'.repeat(70));
   breaker.reset();
 }
 
+// ── Adaptive TTFT budget ───────────────────────────────────────────────────
+// The failure this fixes: a flat 9s first-token cutoff meant a stalled Groq request
+// burned nine seconds of dead air before a failover that was always going to happen.
+{
+  const cold = new RoutingEngine();
+  check('an unmeasured provider keeps the full conservative budget',
+    cold.ttftBudgetMs('groq') === 9000, `${cold.ttftBudgetMs('groq')}ms`);
+
+  const fast = new RoutingEngine();
+  for (let i = 0; i < 10; i++) fast.recordResult('groq', 'm', { ok: true, latencyMs: 480 });
+  const fastBudget = fast.ttftBudgetMs('groq');
+  check('a fast provider fails over sooner', fastBudget < 9000, `${fastBudget}ms instead of 9000ms`);
+  check('but keeps a wide margin over its own average', fastBudget >= 480 * 4,
+    `${fastBudget}ms vs ~480ms observed — normal variance cannot trip it`);
+
+  const slow = new RoutingEngine();
+  for (let i = 0; i < 10; i++) slow.recordResult('hf', 'm', { ok: true, latencyMs: 3200 });
+  check('a genuinely slow provider keeps its room', slow.ttftBudgetMs('hf') === 9000,
+    `${slow.ttftBudgetMs('hf')}ms`);
+
+  const glacial = new RoutingEngine();
+  for (let i = 0; i < 10; i++) glacial.recordResult('x', 'm', { ok: true, latencyMs: 20000 });
+  check('nothing ever waits longer than the old ceiling', glacial.ttftBudgetMs('x') === 9000,
+    'the change can only reduce waiting, never increase it');
+
+  const mid = new RoutingEngine();
+  for (let i = 0; i < 10; i++) mid.recordResult('n', 'm', { ok: true, latencyMs: 1400 });
+  const midBudget = mid.ttftBudgetMs('n');
+  check('the budget scales with observed latency', midBudget > fastBudget && midBudget < 9000,
+    `480ms→${fastBudget}ms, 1400ms→${midBudget}ms, 3200ms→9000ms`);
+}
+
 // ── Decision telemetry ─────────────────────────────────────────────────────
 {
   const eng = new RoutingEngine();

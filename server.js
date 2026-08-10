@@ -360,9 +360,11 @@ function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReas
     });
   });
 
-  // TTFT cutoff: fail over to another key if no first token in time. Kept generous
-  // enough that strong 49B/70B models under load aren't killed prematurely.
-  const TTFT_CUTOFF_MS = 9000;
+  // TTFT cutoff: fail over to another key if no first token in time. Scaled to what THIS
+  // provider normally does rather than a flat 9s for everyone — a stalled Groq request
+  // used to burn nine seconds of dead air before a failover that was always going to
+  // happen. Falls back to the full 9s until the provider has produced real samples.
+  const TTFT_CUTOFF_MS = routingEngine.ttftBudgetMs(P);
   const fastCutoffTimer = setTimeout(() => {
     if (!ttftRecorded && !aborted) {
       logger.warn('TTFT cutoff', { keyId: keyObj.id, provider: keyObj.provider });
