@@ -75,17 +75,6 @@ if [ "$DIRTY" = "1" ]; then
   fi
 fi
 
-# Which local commits are genuinely YOUR work, as opposed to the old copies of commits
-# that also exist upstream under new SHAs?
-#
-# `rev-list UPSTREAM..LOCAL` is useless here: with no common ancestor it counts the entire
-# old history (all 67 commits), which both misreports "you have 67 unpushed commits" and
-# blocks the space reclaim. `git cherry` compares by patch-id instead of SHA, so a
-# rewritten commit whose diff is unchanged is correctly recognised as already upstream and
-# marked "-". Only "+" is real local work.
-UNIQUE="$(git cherry "$UPSTREAM" "$LOCAL" 2>/dev/null | grep -c '^+' || true)"
-UNIQUE="${UNIQUE:-0}"
-
 # ── Re-point ────────────────────────────────────────────────────────────────
 head2 "Re-pointing to the rewritten history"
 git checkout --quiet -B "$BRANCH" "${REMOTE}/${BRANCH}"
@@ -94,34 +83,46 @@ say "$BRANCH is now at ${UPSTREAM:0:9}"
 head2 "Reclaiming space"
 BEFORE="$(du -sh .git | cut -f1)"
 
-# Whether the backup can be dropped is decided by CONTENT, not by a heuristic. If the old
-# tip's tree is byte-identical to the new tip's tree, then nothing on that branch can be
-# lost by deleting it — provable, and immune to the false positives below.
+# Can the backup be dropped? Only if every commit on it also exists upstream.
 #
-# Patch-id alone would not do: the two commits that added and un-tracked node_modules have
-# genuinely different diffs after the rewrite, so `git cherry` marks them "+" even though
-# they are artifacts rather than anyone's work. Deleting a branch on a guess about someone
-# else's commits is not a trade worth making.
-if git diff --quiet "$LOCAL" "$UPSTREAM" 2>/dev/null; then
+# Three approaches, and why the first two are not enough on their own:
+#   rev-list UPSTREAM..LOCAL — useless: with no common ancestor it counts the entire old
+#     history, so it always says "you have 67 unpushed commits".
+#   git cherry (patch-id)    — better, but the two commits that added and un-tracked
+#     node_modules have genuinely different diffs after the rewrite, so they are flagged
+#     as unique even though they are artifacts.
+#   tree equality            — provable but too narrow: once the remote gains any commit
+#     after the rewrite, no stale clone matches, and everyone keeps the 110MB forever.
+#
+# So: identify a commit as "already upstream" by matching BOTH its subject and its author
+# date. filter-repo preserves author identity and timestamps exactly, so that pair is an
+# effectively unique fingerprint — far stronger than subject alone, and it does not care
+# that the diff changed. Anything unmatched is treated as the user's work and kept.
+#
+# Collected ONCE into a variable, deliberately. The obvious `git log … | grep -qxF` inside
+# the loop re-walks all history per commit AND is outright wrong under `set -o pipefail`:
+# grep -q exits on the first match, git log takes SIGPIPE, and the pipeline reports FAILURE
+# on success — so every match read as "not found".
+UPSTREAM_IDS="$(git log --format='%s%x09%aI' "$UPSTREAM")"
+UNMATCHED=0
+while read -r _ sha; do
+  [ -n "$sha" ] || continue
+  ID="$(git log -1 --format='%s%x09%aI' "$sha")"
+  grep -qxF -- "$ID" <<<"$UPSTREAM_IDS" || UNMATCHED=$((UNMATCHED + 1))
+done < <(git cherry "$UPSTREAM" "$LOCAL" 2>/dev/null | grep '^+' || true)
+
+if [ "$UNMATCHED" = "0" ]; then
   git branch -D "$BACKUP" >/dev/null 2>&1 || true
   git reflog expire --expire=now --all
   git gc --prune=now --quiet
-  say "Old and new tips have identical file contents — nothing to lose."
+  say "Every commit here also exists upstream — nothing unique to lose."
   say "Backup removed. .git: $BEFORE → $(du -sh .git | cut -f1)"
 else
-  say "Kept $BACKUP — this clone's files differ from the remote."
-  # Upstream subjects are collected ONCE, into a variable.
-  #
-  # The obvious `git log … | grep -qxF "$SUBJ"` inside the loop is wrong twice over: it
-  # re-walks the whole history per commit, and — because `grep -q` exits on the first
-  # match while `set -o pipefail` is in force — git log takes SIGPIPE and the pipeline
-  # reports FAILURE on success. Every match read as "not found", so real upstream commits
-  # were being labelled as the user's own work.
-  UPSTREAM_SUBJECTS="$(git log --format=%s "$UPSTREAM")"
+  say "Kept $BACKUP — $UNMATCHED commit(s) here are not upstream."
   while read -r _ sha; do
     [ -n "$sha" ] || continue
     SUBJ="$(git log -1 --format=%s "$sha")"
-    if grep -qxF -- "$SUBJ" <<<"$UPSTREAM_SUBJECTS"; then
+    if grep -qxF -- "$(git log -1 --format='%s%x09%aI' "$sha")" <<<"$UPSTREAM_IDS"; then
       printf '    %s %s  (rewrite artifact — already upstream)\n' "${sha:0:9}" "$SUBJ"
     else
       printf '    %s %s  <-- not on the remote, review before deleting\n' "${sha:0:9}" "$SUBJ"

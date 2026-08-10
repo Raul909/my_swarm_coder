@@ -57,9 +57,12 @@ changed and older clones have a history with no common ancestor. **`git clone` f
 run one command:**
 
 ```bash
-curl -sL https://raw.githubusercontent.com/Raul909/my_swarm_coder/main/scripts/resync.sh | bash
+git fetch origin && git show origin/main:scripts/resync.sh | bash
 # already on the new history? then just: npm run resync
 ```
+
+That uses the clone's own git credentials, so it works on a private repo — a
+`raw.githubusercontent.com` URL does not, it 404s without a token.
 
 It parks anything local on a `backup/pre-rewrite-*` branch (and stashes uncommitted
 edits), re-points you at the rewritten history, and prunes. On a clone with no local work
