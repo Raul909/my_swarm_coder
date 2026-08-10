@@ -23,6 +23,7 @@ const os = require('os');
 const fs = require('fs');
 const { execFile, execFileSync } = require('child_process');
 const logger = require('../logger');
+const settings = require('../settings');
 
 const IS_DARWIN = process.platform === 'darwin';
 const IS_ARM = process.arch === 'arm64';
@@ -105,14 +106,17 @@ const QOS_ARGS = {
 // Bands are deliberately low. Generated model code is the most likely thing to misbehave
 // and the cheapest thing to lose — losing it prints an error, losing the server drops
 // the stream you are watching.
+// Ceilings are user-owned (Settings → Memory); the jetsam bands are not, because their
+// ordering is the whole point — helpers must sit below the server so the kernel
+// sacrifices a sandbox rather than the process streaming your answer.
 const CONTAINMENT = {
   // The user is watching this one, so it gets the most room — but a matplotlib script
   // that allocates forever still dies before the machine starts swapping.
-  exec: { memoryLimitMb: 1536, jetsam: 3 },
+  exec: { setting: 'memory.execCeilingMb', jetsam: 3 },
   // Indexing and embedding: bounded, and first in line to be sacrificed.
-  background: { memoryLimitMb: 1024, jetsam: 1 },
+  background: { setting: 'memory.backgroundCeilingMb', jetsam: 1 },
   // Swarm interns are real work, so they get headroom, but still below the server.
-  intern: { memoryLimitMb: 3072, jetsam: 5 },
+  intern: { setting: 'memory.internCeilingMb', jetsam: 5 },
 };
 
 // One-time capability probe. If any clamp we intend to use is rejected we disable
@@ -196,24 +200,31 @@ class MacRuntime {
     // staged across ticks because they describe things that simply do not change
     // that fast: vm_stat every 3rd tick, thermal every 6th, power source every 12th.
     // Combined with idle backoff that is ~5 forks/minute at rest, a ~92% reduction.
-    this.SAMPLE_MS = parseInt(process.env.MAC_RUNTIME_SAMPLE_MS, 10) || 5000;
-    this.IDLE_SAMPLE_MS = parseInt(process.env.MAC_RUNTIME_IDLE_SAMPLE_MS, 10) || 20000;
     this.ACTIVITY_WINDOW_MS = 60000;   // "someone is using the app" memory
     this.VM_STAT_EVERY = 3;
     this.THERMAL_EVERY = 6;
     this.POWER_EVERY = 12;
 
-    // Thresholds. Tuned for 16GB: below ~12% free the compressor is working hard and
-    // an extra 6GB model will push the machine into sustained swap.
-    this.FREE_ELEVATED = 22;
-    this.FREE_CRITICAL = 12;
     this.SWAP_ELEVATED_MB = 2048;
     this.SWAP_CRITICAL_MB = 4096;
     // CPU saturation, as a multiple of logical cores. Sustained saturation is what
     // actually heats an Apple Silicon package, and unlike CPU_Speed_Limit it is
-    // readable for free from os.loadavg().
-    this.LOAD_BUSY = 0.9;
-    this.LOAD_SATURATED = 1.5;
+    // readable for free from os.loadavg(). LOAD_BUSY tracks the user-set saturation
+    // point rather than being a second dial nobody asked for.
+    this._applySettings();
+    // Re-read on every change so the settings screen takes effect immediately rather
+    // than at the next restart.
+    settings.onChange(() => this._applySettings());
+  }
+
+  /** Pull the user-owned thresholds out of settings. Called on load and on every change. */
+  _applySettings() {
+    this.SAMPLE_MS = settings.get('thermal.sampleMs');
+    this.IDLE_SAMPLE_MS = settings.get('thermal.idleSampleMs');
+    this.FREE_ELEVATED = settings.get('thermal.freeElevatedPercent');
+    this.FREE_CRITICAL = settings.get('thermal.freeCriticalPercent');
+    this.LOAD_SATURATED = settings.get('thermal.loadSaturated');
+    this.LOAD_BUSY = Math.max(0.3, this.LOAD_SATURATED * 0.6);
   }
 
   start() {
@@ -449,9 +460,10 @@ class MacRuntime {
   }
 
   /** How many GB can we afford for an Ollama model right now? */
-  getOllamaModelBudget(headroomGb = 2.5) {
+  getOllamaModelBudget(headroomGb) {
     if (!IS_DARWIN) return 16;
-    return Math.max(0, this.state.availableGb - headroomGb);
+    const reserve = headroomGb != null ? headroomGb : settings.get('memory.modelReserveGb');
+    return Math.max(0, this.state.availableGb - reserve);
   }
 
   atLeast(level) {
@@ -463,7 +475,8 @@ class MacRuntime {
    * Requires the model to fit in currently-available memory with a headroom margin
    * for the OS and the app itself, and refuses outright under critical pressure.
    */
-  canLoadModel(sizeGb, { headroomGb = 2.5 } = {}) {
+  canLoadModel(sizeGb, { headroomGb } = {}) {
+    if (headroomGb == null) headroomGb = settings.get('memory.modelReserveGb');
     if (!IS_DARWIN) return { ok: true, reason: 'non-darwin host: no gating' };
     if (this.state.pressure === 'critical') {
       return { ok: false, reason: `memory pressure critical (${this.state.freePercent}% free, ${Math.round(this.state.swapUsedMb)}MB swap)` };
@@ -491,18 +504,25 @@ class MacRuntime {
     const isBattery = this.state.powerSource === 'battery';
     const degraded = p !== 'normal' || thermal !== 'nominal' || load === 'saturated';
 
-    const remote = p === 'critical' ? 4 : degraded ? 6 : 10;
-    // Never more than one local generation on <=18GB; the second one always loses.
-    // A saturated SoC gets none — that request belongs on a hosted provider.
-    const local = (p === 'critical' || load === 'saturated') ? 0 : (this.totalGb <= 18 ? 1 : 2);
+    // Ceilings are user-owned; pressure only ever scales them DOWN from what was asked
+    // for, so the settings screen is an upper bound rather than an override of the
+    // governor.
+    const maxRemote = settings.get('cpu.maxRemoteConcurrency');
+    const maxLocal = settings.get('cpu.maxLocalConcurrency');
+    const maxBackground = settings.get('cpu.maxBackgroundConcurrency');
+
+    const remote = p === 'critical' ? Math.min(4, maxRemote) : degraded ? Math.min(6, maxRemote) : maxRemote;
+    // A saturated SoC gets no local generation — that request belongs on a hosted
+    // provider, which is both cooler and faster.
+    const local = (p === 'critical' || load === 'saturated') ? 0 : maxLocal;
     let background = p === 'critical' ? 0
-      : degraded ? 1
-      : Math.max(1, Math.min(3, CORES.efficiency - 2));
+      : degraded ? Math.min(1, maxBackground)
+      : maxBackground;
 
     // Background work is the first thing to give up when the machine is already busy or
     // running off the battery: it is the least urgent and the easiest to defer.
     if (load !== 'idle' && background > 1) background = 1;
-    if (isBattery && background > 1) background = Math.max(1, background - 1);
+    if (isBattery && settings.get('cpu.reduceOnBattery') && background > 1) background = Math.max(1, background - 1);
 
     return { remote, local, background, pressure: p, thermal, load, powerSource: this.state.powerSource };
   }
@@ -523,7 +543,7 @@ class MacRuntime {
     const hot = this.state.pressure === 'critical'
       || this.state.thermal === 'severe'
       || this.state.load === 'saturated';
-    if (kind === 'background') return hot ? 'maintenance' : 'background';
+    if (kind === 'background') return hot ? 'maintenance' : settings.get('cpu.backgroundQos');
     if (kind === 'batch') return degraded ? 'background' : 'utility';
     return degraded ? 'utility' : 'interactive';
   }
@@ -545,8 +565,8 @@ class MacRuntime {
     const guard = [];
     if (contain && CONTAINMENT_OK) {
       const budgetMb = Math.round(Math.max(256, Math.min(
-        contain.memoryLimitMb,
-        (this.state.availableGb - 1.5) * 1024,
+        settings.get(contain.setting),
+        (this.state.availableGb - settings.get('memory.modelReserveGb')) * 1024,
       )));
       guard.push('-m', String(opts.memoryLimitMb || budgetMb));
       guard.push('-P', 'kill');
@@ -606,10 +626,11 @@ class MacRuntime {
   containmentFor(kind) {
     const c = CONTAINMENT[kind];
     if (!c || !CONTAINMENT_OK) return null;
+    const ceilingMb = settings.get(c.setting);
     return {
       kind,
-      memoryLimitMb: Math.round(Math.max(256, Math.min(c.memoryLimitMb, (this.state.availableGb - 1.5) * 1024))),
-      ceilingMb: c.memoryLimitMb,
+      memoryLimitMb: Math.round(Math.max(256, Math.min(ceilingMb, (this.state.availableGb - settings.get('memory.modelReserveGb')) * 1024))),
+      ceilingMb,
       jetsamBand: c.jetsam,
       onExhaustion: 'kill',
     };
@@ -638,11 +659,12 @@ class MacRuntime {
    * and destroy performance. This advises on what to keep and what to evict.
    */
   getOllamaAdvice(currentModels = []) {
-    if (!IS_DARWIN || this.totalGb >= 32) return { action: 'none', keep: currentModels, maxConcurrent: 2 };
+    const configuredMax = settings.get('local.maxLoadedModels');
+    if (!IS_DARWIN || this.totalGb >= 32) return { action: 'none', keep: currentModels, maxConcurrent: configuredMax };
 
     const p = this.state.pressure;
     // Hard cap for 8/16GB Macs — do not try to run parallel requests locally
-    const maxConcurrent = p === 'critical' ? 0 : 1;
+    const maxConcurrent = p === 'critical' ? 0 : configuredMax;
 
     if (p === 'critical') {
       // Memory is exhausted — evict EVERYTHING. Unload all models.

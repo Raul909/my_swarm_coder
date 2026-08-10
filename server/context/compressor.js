@@ -21,6 +21,7 @@
 // the answer is actually about.
 
 const logger = require('../logger');
+const settings = require('../settings');
 
 const MODES = ['off', 'lite', 'balanced', 'aggressive'];
 
@@ -92,7 +93,7 @@ function rtk(text, cfg) {
  * what gets appended to conversation history.
  */
 function compress(messages, opts = {}) {
-  const mode = MODES.includes(opts.mode) ? opts.mode : (MODES.includes(process.env.COMPRESSION_MODE) ? process.env.COMPRESSION_MODE : 'balanced');
+  const mode = MODES.includes(opts.mode) ? opts.mode : settings.get('context.compressionMode');
   const cfg = { ...DEFAULTS, ...(opts.config || {}) };
   const before = chars(messages);
 

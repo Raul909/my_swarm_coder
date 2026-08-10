@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const embedder = require('./embedder');
 const logger = require('../logger');
+const settings = require('../settings');
 
 // ─── File-persisted vector store ─────────────────────────────────────────────
 // One instance per corpus: the global knowledge base, or a single project's codebase
@@ -39,7 +40,7 @@ class VectorStore {
     this.filePath = filePath;
     this.documents = [];
     this.dim = opts.dim || embedder.dim || 384;
-    this.maxDocs = opts.maxDocs || 6000;
+    this.maxDocs = opts.maxDocs || settings.get('memory.vectorMaxDocs');
 
     this._matrix = new Float32Array(0);   // count * dim, row-major
     this._count = 0;

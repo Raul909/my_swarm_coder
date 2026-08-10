@@ -23,6 +23,7 @@
 
 const http = require('http');
 const logger = require('../logger');
+const settings = require('../settings');
 
 const HOST = process.env.OLLAMA_HOST_ADDR || '127.0.0.1';
 const PORT = parseInt(process.env.OLLAMA_PORT, 10) || 11434;
@@ -60,12 +61,19 @@ class OllamaGovernor {
     // Injectable so the behaviour can be tested without a running Ollama.
     this._request = opts.request || request;
     this._runtime = opts.runtime || null;
-    this.enabled = process.env.OLLAMA_GOVERNOR !== 'off';
+    // Injectable for tests; otherwise user-owned via Settings → Local models.
+    this._enabledOverride = opts.enabled;
     this._lastEnforceAt = 0;
     this._evictions = [];       // recent evictions, for reporting
     this._bound = false;
     this.MIN_ENFORCE_GAP_MS = 5000;
   }
+
+  get enabled() {
+    return this._enabledOverride != null ? this._enabledOverride : settings.get('local.governorEnabled');
+  }
+
+  set enabled(v) { this._enabledOverride = v; }
 
   _mac() {
     if (!this._runtime) this._runtime = require('./mac-runtime');
@@ -209,7 +217,7 @@ class OllamaGovernor {
     return {
       // Default is 3. On 16GB that is three resident models plus KV caches, which does
       // not fit alongside the OS, a browser and Node.
-      OLLAMA_MAX_LOADED_MODELS: tight ? '1' : '2',
+      OLLAMA_MAX_LOADED_MODELS: String(settings.get('local.maxLoadedModels')),
       // Each parallel slot carries its own KV cache, so this multiplies memory per model.
       OLLAMA_NUM_PARALLEL: '1',
       // Default 5m. Shorter means a model used once stops occupying unified memory while

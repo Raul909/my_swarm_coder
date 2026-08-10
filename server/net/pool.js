@@ -24,8 +24,9 @@ const dns = require('dns');
 const http = require('http');
 const https = require('https');
 const logger = require('../logger');
+const settings = require('../settings');
 
-const DNS_TTL_MS = parseInt(process.env.DNS_CACHE_TTL_MS, 10) || 300000;
+const dnsTtlMs = () => settings.get('network.dnsCacheTtlMs');
 
 const dnsCache = new Map();   // `${hostname}|${family}` → { addresses, at }
 const stats = { dnsHits: 0, dnsMisses: 0, dnsErrors: 0, prewarmed: 0, prewarmFailed: 0 };
@@ -48,7 +49,7 @@ function cachedLookup(hostname, options, callback) {
   const key = `${hostname}|${family}`;
   const hit = dnsCache.get(key);
 
-  if (hit && Date.now() - hit.at < DNS_TTL_MS) {
+  if (hit && Date.now() - hit.at < dnsTtlMs()) {
     stats.dnsHits++;
     // Always resolve asynchronously — a sometimes-sync callback is a class of bug all
     // by itself, and Node's connect path does not expect one.
@@ -120,7 +121,7 @@ function getStats() {
   return {
     ...stats,
     dnsCached: dnsCache.size,
-    dnsTtlMs: DNS_TTL_MS,
+    dnsTtlMs: dnsTtlMs(),
     sockets: Object.keys(httpsAgent.sockets).length,
     freeSockets: Object.values(httpsAgent.freeSockets).reduce((n, arr) => n + arr.length, 0),
   };

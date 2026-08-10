@@ -37,21 +37,17 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
+// The launcher is the only place a heap limit can be applied, because V8 fixes it at
+// process start. So it reads the same settings store the UI writes to — otherwise the
+// "Node heap limit" slider would save a value that never took effect, which is worse
+// than not offering the setting at all.
+const settings = require('../server/settings');
+
 const BYTES_PER_GB = 1073741824;
 const totalGb = os.totalmem() / BYTES_PER_GB;
 
-// Leave the unified pool room for a local model plus the OS and a browser. On a 16GB
-// machine that means Node gets 2GB rather than the 4.2GB V8 would take by default.
-function heapLimitMb() {
-  const explicit = parseInt(process.env.SWARM_HEAP_MB, 10);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  if (totalGb <= 10) return 1024;
-  if (totalGb <= 18) return 2048;
-  if (totalGb <= 36) return 3072;
-  return 4096;
-}
-
-const heapMb = heapLimitMb();
+const heapMb = settings.get('memory.heapMb');
+const heapSource = settings.sourceOf('memory.heapMb');
 const nodeFlags = [`--max-old-space-size=${heapMb}`];
 
 // Respect anything the operator already put in NODE_OPTIONS.
@@ -62,8 +58,8 @@ const target = path.join(__dirname, '..', 'server.js');
 const args = [...flags, target, ...process.argv.slice(2)];
 
 if (process.env.SWARM_LAUNCH_QUIET !== '1') {
-  console.log(`[launch] ${Math.round(totalGb)}GB host · node heap capped at ${heapMb}MB `
-    + `(V8 default here is ~${Math.round(totalGb * 0.26 * 1024)}MB) · leaving the rest of unified memory for models`);
+  console.log(`[launch] ${Math.round(totalGb)}GB host · preset "${settings.preset}" · node heap capped at ${heapMb}MB (${heapSource}) `
+    + `· V8 default here would be ~${Math.round(totalGb * 0.26 * 1024)}MB · the rest of unified memory is left for models`);
 }
 
 const child = spawn(process.execPath, args, { stdio: 'inherit', env: process.env });

@@ -16,7 +16,7 @@
 //   - control frames (meta, errors, done, reasoning boundaries) are never batched. They
 //     change what the client displays, not just what it appends.
 
-const FRAME_MS = parseInt(process.env.SSE_FRAME_MS, 10) || 16;
+const settings = require('./settings');
 const MAX_PENDING_BYTES = 64 * 1024;
 
 // Events the client acts on rather than appends. Holding these for a frame would delay a
@@ -29,7 +29,9 @@ const IMMEDIATE_TYPES = new Set([
 class SSEWriter {
   constructor(res, opts = {}) {
     this.res = res;
-    this.frameMs = opts.frameMs != null ? opts.frameMs : FRAME_MS;
+    // Read per-stream rather than cached at module load, so changing it in Settings
+    // affects the next request instead of the next restart.
+    this.frameMs = opts.frameMs != null ? opts.frameMs : settings.get('network.sseFrameMs');
     this._pending = [];
     this._pendingBytes = 0;
     this._timer = null;

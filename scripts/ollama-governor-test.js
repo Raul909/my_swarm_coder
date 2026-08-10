@@ -159,8 +159,17 @@ async function main() {
     check('KV cache is quantized', env.OLLAMA_KV_CACHE_TYPE === 'q8_0' && env.OLLAMA_FLASH_ATTENTION === '1',
       'roughly halves KV memory');
 
-    const big = new OllamaGovernor({ request: fakeOllama().request, runtime: fakeRuntime({ totalGb: 64 }) });
-    check('a larger machine is allowed more', big.recommendedEnv().OLLAMA_MAX_LOADED_MODELS === '2');
+    // Resident-model count is user-owned now (Settings → Local models), defaulting to
+    // the machine-derived value, so the recommendation follows the setting rather than
+    // re-deriving it from RAM behind the user's back.
+    const settings = require('../server/settings');
+    const before = settings.get('local.maxLoadedModels');
+    settings.set({ 'local.maxLoadedModels': 2 });
+    check('the recommendation follows the user setting',
+      gov.recommendedEnv().OLLAMA_MAX_LOADED_MODELS === '2', 'Settings → Local models → Max resident models');
+    settings.set({ 'local.maxLoadedModels': before });
+    settings.reset('local.maxLoadedModels');
+
     check('a paste-able command is produced', /ollama serve/.test(gov.recommendedCommand()));
   }
 

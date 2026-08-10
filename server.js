@@ -10,6 +10,7 @@ const http = require('http');
 // of agents, with moa/llm-call.js keeping a second pair of its own, so a chat request and
 // an MoA request never reused each other's sockets and each paid its own TLS handshake
 // (measured cold: Groq 75ms, NVIDIA 45ms, OpenRouter 75ms).
+const settings = require('./server/settings');
 const connectionPool = require('./server/net/pool');
 const { httpsAgent, httpAgent } = connectionPool;
 
@@ -1418,6 +1419,40 @@ app.delete('/api/providers/keys/:id', (req, res) => {
 
 app.get('/api/providers/usage', (req, res) => {
   res.json({ success: true, usage: providerRegistry.getUsageSummary() });
+});
+
+// ─── Resource Settings ───────────────────────────────────────────────────────
+// How much of this machine the IDE may use, owned by the user. See server/settings.js
+// for why defaults are machine-derived and why `live: false` is surfaced honestly.
+app.get('/api/settings', (req, res) => {
+  res.json({ success: true, ...settings.describe() });
+});
+
+app.put('/api/settings', (req, res) => {
+  const patch = req.body && typeof req.body === 'object' ? req.body : {};
+  const result = settings.set(patch);
+  const rejectedKeys = Object.keys(result.rejected);
+  res.status(rejectedKeys.length && !Object.keys(result.applied).length ? 400 : 200).json({
+    success: rejectedKeys.length === 0,
+    ...result,
+    // Non-live keys are stored but cannot take effect until the process restarts. Saying
+    // so is the difference between a settings screen people trust and one they don't.
+    restartRequired: result.restartNeeded.length > 0,
+    effective: settings.effective(),
+    preset: settings.preset,
+  });
+});
+
+app.post('/api/settings/preset', (req, res) => {
+  const { preset } = req.body || {};
+  const result = settings.applyPreset(preset);
+  if (result.error) return res.status(400).json({ success: false, ...result });
+  res.json({ success: true, ...result, restartRequired: true });
+});
+
+app.post('/api/settings/reset', (req, res) => {
+  const { key } = req.body || {};
+  res.json({ success: true, effective: settings.reset(key), preset: settings.preset });
 });
 
 // ─── Routing Observability & Control ─────────────────────────────────────────

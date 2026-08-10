@@ -4,6 +4,7 @@ const lockout = require('./routing/model-lockout');
 const breaker = require('./routing/circuit-breaker');
 const catalog = require('./routing/catalog');
 const pool = require('./net/pool');
+const settings = require('./settings');
 
 const PROVIDERS = {
   nvidia: {
@@ -132,7 +133,7 @@ class ProviderRouter {
     this._lastDeepProbe = {};
     // Provider health does not change minute to minute, and every probe costs a real
     // request. Five minutes keeps the signal fresh without spending quota on it.
-    this.DEEP_PROBE_MS = parseInt(process.env.DEEP_PROBE_MS, 10) || 300000;
+    Object.defineProperty(this, 'DEEP_PROBE_MS', { get: () => settings.get('network.deepProbeMs') });
     this.startHealthCheck();
   }
 

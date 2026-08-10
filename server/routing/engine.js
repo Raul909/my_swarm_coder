@@ -30,6 +30,7 @@ const logger = require('../logger');
 const breaker = require('./circuit-breaker');
 const lockout = require('./model-lockout');
 const catalog = require('./catalog');
+const settings = require('../settings');
 
 const WEIGHTS = {
   circuit: 0.16,
@@ -71,9 +72,18 @@ class RoutingEngine {
     this.priority = (process.env.ROUTING_PRIORITY || '').split(',').map(s => s.trim()).filter(Boolean);
     if (!this.priority.length) this.priority = DEFAULT_PRIORITY;
 
-    this.defaultStrategy = STRATEGIES.includes(process.env.ROUTING_STRATEGY)
-      ? process.env.ROUTING_STRATEGY
-      : 'auto';
+    this._strategyOverride = null;   // set by POST /api/routing/strategy for this process
+  }
+
+  // Live from settings unless something explicitly overrode it at runtime.
+  get defaultStrategy() {
+    if (this._strategyOverride && STRATEGIES.includes(this._strategyOverride)) return this._strategyOverride;
+    const s = settings.get('context.routingStrategy');
+    return STRATEGIES.includes(s) ? s : 'auto';
+  }
+
+  set defaultStrategy(v) {
+    this._strategyOverride = v;
   }
 
   _stat(provider) {
