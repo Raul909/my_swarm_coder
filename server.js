@@ -27,6 +27,7 @@ const projectManager = require('./server/projects');
 const providerRegistry = require('./server/providers/provider-registry');
 const macRuntime = require('./server/runtime/mac-runtime');
 const routingEngine = require('./server/routing/engine');
+const compressor = require('./server/context/compressor');
 const routingCatalog = require('./server/routing/catalog');
 const { STRATEGIES } = require('./server/routing/engine');
 
@@ -758,11 +759,17 @@ app.post('/api/chat/stream', async (req, res) => {
     cleanHistory = cleanHistory.slice(0, -1);
   }
 
-  const formattedMessages = [
+  const rawMessages = [
     { role: 'system', content: systemContent },
     ...cleanHistory.slice(-6),
     { role: 'user', content: message }
   ];
+
+  // ── Compress ─────────────────────────────────────────────────────────────
+  // Before the cache lookup, so the cache key is computed on what we actually send.
+  // Off via the x-compression header when a caller needs byte-exact history.
+  const compression = compressor.compress(rawMessages, { mode: req.headers['x-compression'] });
+  const formattedMessages = compression.messages;
 
   // ── Check Cache ──────────────────────────────────────────────────────────
   const cachedResponse = await responseCache.get(formattedMessages, resolvedModel, mode, temperature);
@@ -807,7 +814,18 @@ app.post('/api/chat/stream', async (req, res) => {
   // latency without reconfiguring the server.
   const requestedStrategy = req.headers['x-routing-strategy'] || req.body.strategy || undefined;
   const triedProviders = [];
-  const route = providerRouter.selectProvider(mode, message, resolvedModel, { strategy: requestedStrategy });
+
+  // In auto mode `resolvedModel` is a suggestion the server derived, not a user pin — and
+  // passing it in pins the route to whichever provider owns that model, which would make
+  // an explicitly requested strategy inert. So: an explicit strategy outranks an
+  // auto-derived model, a user-pinned model outranks everything, and with neither the
+  // behaviour is unchanged.
+  const strategyDrivesRoute = isAutoMode && !!requestedStrategy;
+  const route = providerRouter.selectProvider(
+    mode, message,
+    strategyDrivesRoute ? 'auto' : resolvedModel,
+    { strategy: requestedStrategy },
+  );
   if (!route) {
     openSSE({ 'X-Swarm-Decision': 'strategy=none; provider=none; reason=no-eligible-provider' });
     res.write(`data: ${JSON.stringify({ error: 'No healthy provider available. All providers are down or rate limited.' })}\n\n`);
@@ -821,9 +839,10 @@ app.post('/api/chat/stream', async (req, res) => {
   let { keyObj, providerName, task, model: routedModel } = route;
   let decision = route.decision || null;
   triedProviders.push(providerName);
-  // Keep the explicitly resolved model (verified-available). Only adopt the router's
-  // model if we somehow don't have one.
-  if (!resolvedModel || resolvedModel === 'auto') resolvedModel = routedModel;
+  // Keep the explicitly resolved model (verified-available). Adopt the router's model
+  // when we don't have one, or when a strategy chose the provider — the auto-derived
+  // model belongs to a provider the strategy may not have picked.
+  if (!resolvedModel || resolvedModel === 'auto' || strategyDrivesRoute) resolvedModel = routedModel;
 
   // ── Coordinated, bounded failover ────────────────────────────────────────
   // Single authority: on any upstream failure, move to the next UNTRIED key and a model
@@ -896,6 +915,7 @@ app.post('/api/chat/stream', async (req, res) => {
       supportsReasoning: computeSupportsReasoning(resolvedModel),
       autoMode: isAutoMode,
       taskType: task.label,
+      compression: compression.stats,
       // Why this provider — strategy, score and the runners-up it beat.
       decision: decision ? {
         strategy: decision.strategy,
@@ -919,7 +939,10 @@ app.post('/api/chat/stream', async (req, res) => {
   }
 
   // ── Send Metadata Event ──────────────────────────────────────────────────
-  openSSE({ 'X-Swarm-Decision': routingEngine.headerFor({ ...(decision || {}), model: resolvedModel }) });
+  openSSE({
+    'X-Swarm-Decision': routingEngine.headerFor({ ...(decision || {}), model: resolvedModel }),
+    'X-Swarm-Compression': compressor.headerFor(compression.stats),
+  });
   sendMeta();
 
   // ── Stream LLM with Rate Limiting & Auto-Failover ────────────────────────
