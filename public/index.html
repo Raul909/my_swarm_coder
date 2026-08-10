@@ -74,6 +74,9 @@
         <button class="icon-btn" id="btn-stats" title="View stats">
           <i class="fa-solid fa-chart-bar"></i>
         </button>
+        <button class="icon-btn" id="btn-settings" title="Resource settings — how much of this Mac the IDE may use">
+          <i class="fa-solid fa-sliders"></i>
+        </button>
       </div>
     </header>
 
@@ -260,6 +263,33 @@
         </div>
         <div class="modal-body" id="stats-modal-body">
           <p>Loading stats...</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ Resource Settings ═══ -->
+    <div class="modal-overlay" id="settings-modal" style="display:none;">
+      <div class="modal modal-wide">
+        <div class="modal-head">
+          <h3><i class="fa-solid fa-sliders"></i> Resource Settings</h3>
+          <button class="icon-btn" id="close-settings-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-desc" id="settings-machine">Reading machine profile…</p>
+
+          <div class="preset-row" id="settings-presets"></div>
+
+          <div class="settings-banner" id="settings-restart" style="display:none;">
+            <i class="fa-solid fa-rotate-right"></i>
+            <span>Saved. <strong>Restart the server</strong> for this to take effect — V8 fixes the heap size at process start.</span>
+          </div>
+
+          <div id="settings-groups"></div>
+
+          <div class="settings-foot">
+            <button class="mini-btn danger" id="settings-reset"><i class="fa-solid fa-rotate-left"></i> Reset to machine defaults</button>
+            <span class="settings-status" id="settings-status"></span>
+          </div>
         </div>
       </div>
     </div>

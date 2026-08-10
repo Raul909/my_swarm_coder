@@ -199,6 +199,50 @@ async function main() {
       'rename(2) over the target rather than writing it in place');
   }
 
+  // ── UI contract ───────────────────────────────────────────────────────────
+  // public/app.js renders straight from this schema rather than keeping its own copy,
+  // which is the right call but means a renamed field silently breaks the panel. These
+  // assert the exact shape the panel reads, and that the markup it needs exists.
+  {
+    settings.reset();
+    const doc = settings.describe();
+    const items = Object.values(doc.groups).flat();
+
+    const required = ['key', 'label', 'type', 'value', 'source', 'live', 'help'];
+    const missing = items.filter(s => required.some(f => s[f] === undefined));
+    check('every setting carries the fields the panel renders', missing.length === 0,
+      missing.length ? missing.map(s => s.key).join(', ') : `${items.length} settings, ${required.length} fields each`);
+
+    const ranged = items.filter(s => s.type === 'int' || s.type === 'float');
+    check('sliders have min/max/step', ranged.every(s => s.min !== undefined && s.max !== undefined && s.step !== undefined),
+      `${ranged.length} ranged controls`);
+
+    const enums = items.filter(s => s.type === 'enum');
+    check('dropdowns have options', enums.every(s => Array.isArray(s.options) && s.options.length),
+      `${enums.length} enum controls`);
+
+    check('every value is representable by a control the panel can render',
+      items.every(s => ['int', 'float', 'bool', 'enum'].includes(s.type)));
+
+    // The panel maps group keys to a label and icon; an unmapped group renders untitled.
+    const KNOWN_GROUPS = ['memory', 'cpu', 'thermal', 'local', 'network', 'context'];
+    check('every group has UI metadata in app.js',
+      Object.keys(doc.groups).every(g => KNOWN_GROUPS.includes(g)),
+      Object.keys(doc.groups).join(', '));
+
+    check('presets carry key, label and description',
+      doc.presets.every(p => p.key && p.label && p.description));
+
+    const html = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const app = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const ids = ['btn-settings', 'settings-modal', 'settings-groups', 'settings-presets', 'settings-restart', 'settings-reset', 'settings-status', 'settings-machine'];
+    const absent = ids.filter(id => !html.includes(`id="${id}"`));
+    check('the panel markup exists for every id app.js binds', absent.length === 0,
+      absent.length ? `missing: ${absent.join(', ')}` : `${ids.length} elements`);
+    check('the panel talks to the real endpoints',
+      app.includes("'/api/settings'") && app.includes('/api/settings/preset') && app.includes('/api/settings/reset'));
+  }
+
   settings.reset();
   restore();
   settings.save();

@@ -923,6 +923,179 @@ document.addEventListener('DOMContentLoaded', () => {
   setInterval(fetchTokenStats, 15000);
   setInterval(loadKeyPool, 30000);
 
+  // ═══ Resource Settings ══════════════════════════════════════════════════
+  // Renders straight from the server's schema rather than duplicating it here, so adding
+  // a setting in server/settings.js makes it appear in the UI with its own range, help
+  // text and provenance badge — there is no second list to keep in sync.
+  const settingsModal = $('settings-modal');
+  let settingsDoc = null;
+  let settingsSaveTimer = null;
+
+  const GROUP_META = {
+    memory:  { label: 'Memory',        icon: 'fa-memory' },
+    cpu:     { label: 'CPU & workers', icon: 'fa-microchip' },
+    thermal: { label: 'Pressure & heat', icon: 'fa-temperature-half' },
+    local:   { label: 'Local models',  icon: 'fa-server' },
+    network: { label: 'Network',       icon: 'fa-tower-broadcast' },
+    context: { label: 'Context & routing', icon: 'fa-route' },
+  };
+
+  const fmtValue = (s) => {
+    if (s.type === 'bool') return s.value ? 'on' : 'off';
+    if (s.type === 'enum') return String(s.value);
+    if (s.unit === 'ms' && s.value >= 1000) return (s.value / 1000) + 's';
+    return `${s.value}${s.unit ? ' ' + s.unit : ''}`;
+  };
+
+  function setSettingsStatus(msg, kind) {
+    const el = $('settings-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'settings-status' + (kind ? ' ' + kind : '');
+  }
+
+  function renderSettings(doc) {
+    settingsDoc = doc;
+    const m = doc.machine;
+    $('settings-machine').textContent =
+      `${m.totalGb}GB unified memory · ${m.performanceCores}P + ${m.efficiencyCores}E cores · ${m.arch}. `
+      + 'Defaults are derived from this machine — changes apply immediately unless marked otherwise.';
+
+    $('settings-presets').innerHTML = doc.presets.map(p => `
+      <button class="preset-btn ${doc.preset === p.key ? 'active' : ''}" data-preset="${p.key}">
+        <span class="pb-label">${p.label}</span>
+        <span class="pb-desc">${p.description}</span>
+      </button>`).join('')
+      + (doc.preset === 'custom' ? '<button class="preset-btn active" disabled><span class="pb-label">Custom</span><span class="pb-desc">Your own mix of the values below.</span></button>' : '');
+
+    $('settings-groups').innerHTML = Object.entries(doc.groups).map(([g, items]) => {
+      const meta = GROUP_META[g] || { label: g, icon: 'fa-gear' };
+      return `<div class="settings-group">
+        <h4><i class="fa-solid ${meta.icon}"></i> ${meta.label}</h4>
+        ${items.map(s => `
+          <div class="setting-row">
+            <div>
+              <div class="setting-name">
+                ${s.label}
+                ${s.source === 'env' ? `<span class="setting-tag env" title="Set by ${s.env}">env</span>` : ''}
+                ${s.source === 'user' ? '<span class="setting-tag user">custom</span>' : ''}
+                ${s.live ? '' : '<span class="setting-tag restart">restart</span>'}
+              </div>
+              <div class="setting-help">${s.help}</div>
+            </div>
+            <div class="setting-control" data-key="${s.key}">
+              ${renderControl(s)}
+            </div>
+          </div>`).join('')}
+      </div>`;
+    }).join('');
+
+    settingsModal.querySelectorAll('[data-preset]').forEach(b => {
+      b.addEventListener('click', () => applyPreset(b.dataset.preset));
+    });
+    settingsModal.querySelectorAll('.setting-control input, .setting-control select').forEach(bindControl);
+  }
+
+  function renderControl(s) {
+    if (s.type === 'bool') {
+      return `<input type="checkbox" ${s.value ? 'checked' : ''}>`;
+    }
+    if (s.type === 'enum') {
+      return `<select>${s.options.map(o => `<option value="${o}" ${o === s.value ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+    }
+    return `<input type="range" min="${s.min}" max="${s.max}" step="${s.step || 1}" value="${s.value}">
+            <span class="setting-value">${fmtValue(s)}</span>`;
+  }
+
+  function bindControl(el) {
+    const key = el.closest('.setting-control').dataset.key;
+    const spec = Object.values(settingsDoc.groups).flat().find(s => s.key === key);
+
+    const read = () => {
+      if (spec.type === 'bool') return el.checked;
+      if (spec.type === 'enum') return el.value;
+      return spec.type === 'float' ? parseFloat(el.value) : parseInt(el.value, 10);
+    };
+
+    // Sliders update their readout on every drag but only save when you let go, so a
+    // drag across the range does not fire fifty writes.
+    if (el.type === 'range') {
+      el.addEventListener('input', () => {
+        const label = el.parentElement.querySelector('.setting-value');
+        if (label) label.textContent = fmtValue({ ...spec, value: read() });
+      });
+      el.addEventListener('change', () => saveSetting(key, read()));
+    } else {
+      el.addEventListener('change', () => saveSetting(key, read()));
+    }
+  }
+
+  async function saveSetting(key, value) {
+    clearTimeout(settingsSaveTimer);
+    setSettingsStatus('Saving…');
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [key]: value }),
+      });
+      const j = await res.json();
+      const rejected = Object.entries(j.rejected || {});
+      if (rejected.length) {
+        setSettingsStatus(`${rejected[0][0]}: ${rejected[0][1]}`, 'err');
+      } else {
+        const applied = j.applied[key];
+        // The server clamps to what this machine can honour, so echo back what was
+        // actually stored rather than what was asked for.
+        setSettingsStatus(applied !== value ? `Clamped to ${applied}` : 'Saved', 'ok');
+        if (j.restartRequired) $('settings-restart').style.display = 'flex';
+      }
+      await loadSettings({ keepStatus: true });
+    } catch (e) {
+      setSettingsStatus('Could not save: ' + e.message, 'err');
+    }
+  }
+
+  async function applyPreset(preset) {
+    setSettingsStatus('Applying…');
+    try {
+      await fetch('/api/settings/preset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preset }),
+      });
+      $('settings-restart').style.display = 'flex';
+      await loadSettings({ keepStatus: true });
+      setSettingsStatus('Preset applied', 'ok');
+    } catch (e) {
+      setSettingsStatus('Could not apply preset: ' + e.message, 'err');
+    }
+  }
+
+  async function loadSettings(opts = {}) {
+    try {
+      const doc = await (await fetch('/api/settings')).json();
+      renderSettings(doc);
+      if (!opts.keepStatus) setSettingsStatus('');
+    } catch (e) {
+      $('settings-groups').innerHTML = `<p class="modal-desc">Could not load settings: ${e.message}</p>`;
+    }
+  }
+
+  $('btn-settings')?.addEventListener('click', async () => {
+    settingsModal.style.display = 'flex';
+    $('settings-restart').style.display = 'none';
+    await loadSettings();
+  });
+  $('close-settings-modal')?.addEventListener('click', () => { settingsModal.style.display = 'none'; });
+  settingsModal?.addEventListener('click', (e) => { if (e.target === settingsModal) settingsModal.style.display = 'none'; });
+  $('settings-reset')?.addEventListener('click', async () => {
+    await fetch('/api/settings/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    $('settings-restart').style.display = 'flex';
+    await loadSettings({ keepStatus: true });
+    setSettingsStatus('Reset to machine defaults', 'ok');
+  });
+
   // Focus input
   userInput.focus();
 });
