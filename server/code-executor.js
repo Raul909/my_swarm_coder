@@ -65,8 +65,12 @@ function execute(language, code) {
 
     // The user is watching this run, so it keeps default (P-core) priority on a healthy
     // machine and only gets clamped down once the governor reports pressure or throttling.
+    // It is also model-generated code, so it runs under a kernel-enforced memory ceiling
+    // and a low jetsam band: if something has to die when memory runs out, it should be
+    // this and not the server streaming the answer.
     const macRuntime = require('./runtime/mac-runtime');
-    const { command: execCmd, args: execArgs } = macRuntime.wrapCommand(macRuntime.qosFor('foreground'), bin, args);
+    const wrapped = macRuntime.wrapCommand(macRuntime.qosFor('foreground'), bin, args, { contain: 'exec' });
+    const { command: execCmd, args: execArgs } = wrapped;
 
     const child = execFile(execCmd, execArgs, {
       cwd: runDir,
@@ -84,11 +88,23 @@ function execute(language, code) {
 
       let error = null;
       if (err) {
-        if (err.killed || err.signal === 'SIGTERM') error = `Timed out after ${TIMEOUT_MS / 1000}s`;
-        else error = (err.code != null ? `Exited with code ${err.code}` : err.message);
+        // SIGKILL with a containment ceiling in force is the kernel enforcing it, not a
+        // crash — say so, because "Exited with code null" sends people debugging their
+        // code when the real answer is that it asked for too much memory.
+        if (err.signal === 'SIGKILL' && wrapped.contained) {
+          error = `Killed by the kernel memory limit (${wrapped.memoryLimitMb}MB). Reduce allocation or process the data in chunks.`;
+        } else if (err.killed || err.signal === 'SIGTERM') {
+          error = `Timed out after ${TIMEOUT_MS / 1000}s`;
+        } else {
+          error = (err.code != null ? `Exited with code ${err.code}` : err.message);
+        }
       }
       cleanup();
-      resolve({ ok: !err, language: lang, stdout: clip(stdout), stderr: clip(stderr), images, error, pythonBin: lang.startsWith('py') ? bin : undefined });
+      resolve({
+        ok: !err, language: lang, stdout: clip(stdout), stderr: clip(stderr), images, error,
+        limits: wrapped.contained ? { memoryLimitMb: wrapped.memoryLimitMb, timeoutMs: TIMEOUT_MS } : { timeoutMs: TIMEOUT_MS },
+        pythonBin: lang.startsWith('py') ? bin : undefined,
+      });
     });
 
     child.on('error', (e) => { logger.warn('exec spawn failed', { error: e.message }); });

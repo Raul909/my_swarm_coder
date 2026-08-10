@@ -100,6 +100,23 @@ async function main() {
   if (py.ok && py.stdout.trim() === '42') ok('wrapped subprocess executes (python)', 'stdout 42');
   else fail('wrapped subprocess executes (python)', `ok=${py.ok} stderr=${(py.stderr || py.error || '').slice(0, 120)}`);
 
+  // 6. containment. The point is not that the limit is configured — it is that the
+  //    kernel enforces it on a process genuinely trying to exhaust memory.
+  if (runtime.containmentSupported()) {
+    const profile = runtime.containmentFor('exec');
+    ok('kernel containment available', `${profile.memoryLimitMb}MB ceiling, jetsam band ${profile.jetsamBand}, kill on exhaustion`);
+
+    const hog = await codeExecutor.execute('javascript',
+      'const a=[];for(;;){a.push(Buffer.alloc(16*1024*1024));}');
+    if (!hog.ok && /kernel memory limit/i.test(hog.error || '')) {
+      ok('runaway process is killed at the ceiling', hog.error);
+    } else {
+      fail('runaway process is killed at the ceiling', `ok=${hog.ok} error=${(hog.error || 'none').slice(0, 120)}`);
+    }
+  } else {
+    fail('kernel containment available', 'taskpolicy rejected -m/-P/-j on this host');
+  }
+
   console.log('');
   const failed = results.filter(r => !r.pass);
   console.log(`  ${results.length - failed.length}/${results.length} checks passed`);

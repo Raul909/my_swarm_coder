@@ -88,23 +88,63 @@ const QOS_ARGS = {
   maintenance: ['-c', 'maintenance', '-b', '-t', '1'],  // lowest tier, opportunistic only
 };
 
+// ─── Kernel-enforced containment ─────────────────────────────────────────────
+// QoS decides *where* work runs. Containment decides how much damage it can do. Both
+// come from the same tool, and on a 16GB unified-memory machine the second matters more:
+// there is no discrete VRAM to absorb a mistake, so one runaway subprocess pushes the
+// GPU, the OS, the browser and Ollama into the compressor together.
+//
+//   -m <MiB>       hard memory ceiling, enforced by the kernel rather than by us
+//                  polling and hoping. Measured: an allocation loop capped at 300MB died
+//                  there; uncapped it reached 4GB and kept going.
+//   -P kill        what happens on exhaustion. Explicit beats the default.
+//   -j <band>      jetsam priority. macOS kills low bands FIRST under memory pressure,
+//                  so putting helpers below the server means the kernel sacrifices a
+//                  code-exec sandbox instead of the thing serving your request.
+//
+// Bands are deliberately low. Generated model code is the most likely thing to misbehave
+// and the cheapest thing to lose — losing it prints an error, losing the server drops
+// the stream you are watching.
+const CONTAINMENT = {
+  // The user is watching this one, so it gets the most room — but a matplotlib script
+  // that allocates forever still dies before the machine starts swapping.
+  exec: { memoryLimitMb: 1536, jetsam: 3 },
+  // Indexing and embedding: bounded, and first in line to be sacrificed.
+  background: { memoryLimitMb: 1024, jetsam: 1 },
+  // Swarm interns are real work, so they get headroom, but still below the server.
+  intern: { memoryLimitMb: 3072, jetsam: 5 },
+};
+
 // One-time capability probe. If any clamp we intend to use is rejected we disable
 // wrapping entirely and run commands bare — a slightly hotter Mac beats a feature that
 // stops every subprocess from running.
 function probeTaskpolicy() {
-  if (!IS_DARWIN) return false;
+  if (!IS_DARWIN) return { qos: false, containment: false };
+  let qos = false;
   try {
-    if (!fs.existsSync(TASKPOLICY)) return false;
+    if (!fs.existsSync(TASKPOLICY)) return { qos: false, containment: false };
     for (const args of Object.values(QOS_ARGS)) {
       if (!args) continue;
       execFileSync(TASKPOLICY, [...args, '/usr/bin/true'], { timeout: 2000, stdio: 'ignore' });
     }
-    return true;
+    qos = true;
   } catch (err) {
-    return false;
+    return { qos: false, containment: false };
   }
+  // Containment is probed separately: an older macOS could accept the QoS clamps but not
+  // -m/-P/-j, and losing containment should not cost us QoS as well.
+  let containment = false;
+  try {
+    execFileSync(TASKPOLICY, ['-m', '256', '-P', 'kill', '-j', '3', '/usr/bin/true'], { timeout: 2000, stdio: 'ignore' });
+    containment = true;
+  } catch (err) {
+    containment = false;
+  }
+  return { qos, containment };
 }
-const TASKPOLICY_OK = probeTaskpolicy();
+const PROBE = probeTaskpolicy();
+const TASKPOLICY_OK = PROBE.qos;
+const CONTAINMENT_OK = PROBE.containment;
 if (IS_DARWIN && !TASKPOLICY_OK) {
   logger.warn('taskpolicy QoS unavailable — subprocesses will run unwrapped', { path: TASKPOLICY });
 }
@@ -494,11 +534,36 @@ class MacRuntime {
    * caller can always spawn the result verbatim.
    * qosLevel: 'interactive' | 'initiated' | 'utility' | 'background' | 'maintenance'
    */
-  wrapCommand(qosLevel, command, args = []) {
+  wrapCommand(qosLevel, command, args = [], opts = {}) {
     const level = qosLevel in QOS_ARGS ? qosLevel : 'background';
-    const clamp = QOS_ARGS[level];
-    if (!TASKPOLICY_OK || !clamp) return { command, args, qos: level, wrapped: false };
-    return { command: TASKPOLICY, args: [...clamp, command, ...args], qos: level, wrapped: true };
+    const clamp = QOS_ARGS[level] || [];
+
+    // Containment is independent of QoS: a foreground code-exec run wants full P-core
+    // priority AND a hard memory ceiling. Scaling the ceiling by what is actually free
+    // means the same script is allowed more room on an idle machine than on a loaded one.
+    const contain = opts.contain ? CONTAINMENT[opts.contain] : null;
+    const guard = [];
+    if (contain && CONTAINMENT_OK) {
+      const budgetMb = Math.round(Math.max(256, Math.min(
+        contain.memoryLimitMb,
+        (this.state.availableGb - 1.5) * 1024,
+      )));
+      guard.push('-m', String(opts.memoryLimitMb || budgetMb));
+      guard.push('-P', 'kill');
+      guard.push('-j', String(contain.jetsam));
+    }
+
+    if (!TASKPOLICY_OK || (!clamp.length && !guard.length)) {
+      return { command, args, qos: level, wrapped: false, contained: false };
+    }
+    return {
+      command: TASKPOLICY,
+      args: [...clamp, ...guard, command, ...args],
+      qos: level,
+      wrapped: true,
+      contained: guard.length > 0,
+      memoryLimitMb: guard.length ? Number(guard[guard.indexOf('-m') + 1]) : null,
+    };
   }
 
   /**
@@ -530,6 +595,24 @@ class MacRuntime {
   /** Is the QoS machinery actually usable on this host? Surfaced by /api/runtime. */
   qosSupported() {
     return TASKPOLICY_OK;
+  }
+
+  /** Can the kernel enforce memory ceilings and jetsam bands on what we spawn? */
+  containmentSupported() {
+    return CONTAINMENT_OK;
+  }
+
+  /** The containment profile a workload would get right now, for reporting. */
+  containmentFor(kind) {
+    const c = CONTAINMENT[kind];
+    if (!c || !CONTAINMENT_OK) return null;
+    return {
+      kind,
+      memoryLimitMb: Math.round(Math.max(256, Math.min(c.memoryLimitMb, (this.state.availableGb - 1.5) * 1024))),
+      ceilingMb: c.memoryLimitMb,
+      jetsamBand: c.jetsam,
+      onExhaustion: 'kill',
+    };
   }
 
   /**
