@@ -33,6 +33,7 @@ const compressor = require('./server/context/compressor');
 const SSEWriter = require('./server/sse-writer');
 const routingCatalog = require('./server/routing/catalog');
 const { STRATEGIES } = require('./server/routing/engine');
+const tokenSaver = require('./server/utils/token-saver');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -1341,18 +1342,100 @@ app.get('/api/projects/:id/tree', (req, res) => {
   res.json({ success: true, tree });
 });
 
+// path.join alone doesn't stop an escape: a sibling dir like "<folder>-evil" still passes
+// a raw fullPath.startsWith(project.folderPath) check, since there's no separator between
+// them. Resolve both sides and require an exact match or a match followed by path.sep.
+function resolveProjectPath(project, relPath) {
+  const base = path.resolve(project.folderPath);
+  const full = path.resolve(base, relPath);
+  if (full !== base && !full.startsWith(base + path.sep)) return null;
+  return full;
+}
+
 app.get('/api/projects/:id/file', (req, res) => {
   const project = projectManager.get(req.params.id);
   if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
   const relPath = req.query.path;
   if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
-  const fullPath = path.join(project.folderPath, relPath);
-  if (!fullPath.startsWith(project.folderPath)) {
-    return res.status(403).json({ success: false, error: 'Access denied' });
-  }
+  const fullPath = resolveProjectPath(project, relPath);
+  if (!fullPath) return res.status(403).json({ success: false, error: 'Access denied' });
   try {
     const content = fs.readFileSync(fullPath, 'utf8');
     res.json({ success: true, path: relPath, content });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.put('/api/projects/:id/file', (req, res) => {
+  const project = projectManager.get(req.params.id);
+  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+  const relPath = req.body.path;
+  if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
+  const fullPath = resolveProjectPath(project, relPath);
+  if (!fullPath) return res.status(403).json({ success: false, error: 'Access denied' });
+  try {
+    fs.writeFileSync(fullPath, req.body.content || '', 'utf8');
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// Create a new file or directory (parents created as needed).
+app.post('/api/projects/:id/file', (req, res) => {
+  const project = projectManager.get(req.params.id);
+  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+  const relPath = req.body.path;
+  if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
+  const fullPath = resolveProjectPath(project, relPath);
+  if (!fullPath) return res.status(403).json({ success: false, error: 'Access denied' });
+  if (fs.existsSync(fullPath)) return res.status(409).json({ success: false, error: 'Already exists' });
+  try {
+    if (req.body.isDir) {
+      fs.mkdirSync(fullPath, { recursive: true });
+    } else {
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, req.body.content || '', 'utf8');
+    }
+    res.json({ success: true, path: relPath });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// Rename or move a file/directory within the project.
+app.patch('/api/projects/:id/file', (req, res) => {
+  const project = projectManager.get(req.params.id);
+  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+  const relPath = req.body.path;
+  const newRelPath = req.body.newPath;
+  if (!relPath || !newRelPath) return res.status(400).json({ success: false, error: 'path and newPath required' });
+  const fullPath = resolveProjectPath(project, relPath);
+  const newFullPath = resolveProjectPath(project, newRelPath);
+  if (!fullPath || !newFullPath) return res.status(403).json({ success: false, error: 'Access denied' });
+  if (fs.existsSync(newFullPath)) return res.status(409).json({ success: false, error: 'Target already exists' });
+  try {
+    fs.mkdirSync(path.dirname(newFullPath), { recursive: true });
+    fs.renameSync(fullPath, newFullPath);
+    res.json({ success: true, path: newRelPath });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.delete('/api/projects/:id/file', (req, res) => {
+  const project = projectManager.get(req.params.id);
+  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+  const relPath = req.query.path;
+  if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
+  const fullPath = resolveProjectPath(project, relPath);
+  if (!fullPath || fullPath === path.resolve(project.folderPath)) {
+    return res.status(403).json({ success: false, error: 'Access denied' });
+  }
+  try {
+    fs.rmSync(fullPath, { recursive: true, force: true });
+    res.json({ success: true });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }

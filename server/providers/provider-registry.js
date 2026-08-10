@@ -76,10 +76,11 @@ class ProviderRegistry {
 
     for (const [varName, val] of Object.entries(allVars)) {
       if (!val || val.includes('replace-with')) continue;
+      let matched = false;
       for (const { provider, rx } of PATTERNS) {
         const m = rx.exec(varName);
         if (!m) continue;
-        if (seen.has(`${provider}:${val}`)) break;
+        if (seen.has(`${provider}:${val}`)) { matched = true; break; }
         seen.add(`${provider}:${val}`);
         if (!this.accounts[provider]) this.accounts[provider] = [];
         const n = this.accounts[provider].length + 1;
@@ -96,7 +97,31 @@ class ProviderRegistry {
           tokensUsed: 0,
           dailyUsage: { day: '', count: 0 },
         });
+        matched = true;
         break; // first pattern match wins
+      }
+      if (!matched) {
+        const dyn = /^([A-Z][A-Z0-9]+)_(?:API_KEY|ACCESS_TOKEN|TOKEN|KEY)(?:_(\d+))?$/.exec(varName);
+        if (dyn) {
+          const provider = dyn[1].toLowerCase();
+          if (seen.has(`${provider}:${val}`)) continue;
+          seen.add(`${provider}:${val}`);
+          if (!this.accounts[provider]) this.accounts[provider] = [];
+          const n = this.accounts[provider].length + 1;
+          this.accounts[provider].push({
+            id: `${provider.toUpperCase()}_ACCOUNT_${n}`,
+            envVar: varName,
+            key: val,
+            masked: val.length > 12 ? `${val.substring(0, 8)}...${val.substring(val.length - 4)}` : '***',
+            provider,
+            calls: 0,
+            errors: 0,
+            cooldownUntil: 0,
+            latencyMs: 0,
+            tokensUsed: 0,
+            dailyUsage: { day: '', count: 0 },
+          });
+        }
       }
     }
 
@@ -227,6 +252,15 @@ class ProviderRegistry {
       } else if (statusCode === 401 || statusCode === 403) {
         acct.errors = 10; // permanent disable
         logger.error('Account auth failure, disabling', { provider, account: acct.id });
+      } else if (statusCode >= 500 && statusCode < 600) {
+        // Transient server error — short cooldown scaled by consecutive failures.
+        // This prevents failover storms: instead of instantly burning through every
+        // key, we back off geometrically (2s, 4s, 8s, …) up to 30s.
+        const backoff = Math.min(30000, 2000 * Math.pow(2, Math.min(acct.errors, 4)));
+        acct.cooldownUntil = Date.now() + backoff;
+        logger.warn('Transient 5xx, brief cooldown', {
+          provider, account: acct.id, statusCode, backoffMs: backoff,
+        });
       } else {
         acct.cooldownUntil = Date.now() + 60000; // 1 min for transient errors
       }

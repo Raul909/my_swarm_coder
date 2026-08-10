@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const logger = require('./logger');
+const { compressToolOutput } = require('./utils/token-saver');
 
 // Prefer a dedicated venv (with matplotlib/numpy) for Python; fall back to python3.
 const VENV_PY = path.join(os.homedir(), '.swarm-exec-venv', 'bin', 'python');
@@ -33,7 +34,9 @@ except Exception:
     pass
 `;
 
-function clip(s) { s = s || ''; return s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) + '\n…[truncated]' : s; }
+// Middle-strip (head+tail) instead of a flat tail cut: a long run keeps both its early
+// setup/errors and its final result, instead of losing whichever half runs past MAX_OUTPUT.
+function clip(s, label) { return compressToolOutput(s || '', { maxTokens: MAX_OUTPUT / 4, label }); }
 
 /**
  * Execute a code snippet and capture stdout/stderr plus any matplotlib figures.
@@ -101,7 +104,7 @@ function execute(language, code) {
       }
       cleanup();
       resolve({
-        ok: !err, language: lang, stdout: clip(stdout), stderr: clip(stderr), images, error,
+        ok: !err, language: lang, stdout: clip(stdout, 'stdout'), stderr: clip(stderr, 'stderr'), images, error,
         limits: wrapped.contained ? { memoryLimitMb: wrapped.memoryLimitMb, timeoutMs: TIMEOUT_MS } : { timeoutMs: TIMEOUT_MS },
         pythonBin: lang.startsWith('py') ? bin : undefined,
       });

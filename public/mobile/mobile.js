@@ -82,6 +82,23 @@ document.addEventListener('DOMContentLoaded', () => {
   checkConnection();
   setInterval(checkConnection, 15000);
 
+  // ═══ Model List (dynamic, mirrors desktop's /api/providers-driven picker) ═══
+  async function loadModels() {
+    try {
+      const res = await fetch('/api/providers');
+      const data = await res.json();
+      if (!data.success) return;
+      const providersList = Object.keys(data.providers?.providers || {});
+      if (!providersList.length) return;
+      const currentVal = modelSelect.value;
+      let html = `<optgroup label="Auto"><option value="auto">Auto — Smart Provider</option></optgroup>`;
+      html += providersList.map(p => `<option value="${p}">${p.charAt(0).toUpperCase() + p.slice(1)}</option>`).join('');
+      modelSelect.innerHTML = html;
+      modelSelect.value = Array.from(modelSelect.options).some(o => o.value === currentVal) ? currentVal : 'auto';
+    } catch (e) {}
+  }
+  loadModels();
+
   // ═══ Send Message ═══
   async function send() {
     const text = input.value.trim();

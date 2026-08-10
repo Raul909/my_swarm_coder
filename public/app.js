@@ -35,6 +35,44 @@ document.addEventListener('DOMContentLoaded', () => {
   let sessionId = localStorage.getItem('swarm_session_id');
   let activeProjectId = null;
   let activeChatId = null;
+  let abortController = null;
+
+  // ═══ IDE State ═══
+  window.editor = null;
+  let currentOpenPath = null;
+
+  if ($('code-editor')) {
+    window.editor = CodeMirror.fromTextArea($('code-editor'), {
+      lineNumbers: true,
+      theme: 'monokai',
+      mode: 'javascript'
+    });
+    // Save shortcut
+    window.editor.setOption("extraKeys", {
+      "Cmd-S": function(cm) { saveCurrentFile(); },
+      "Ctrl-S": function(cm) { saveCurrentFile(); }
+    });
+  }
+
+  async function saveCurrentFile() {
+    if (!activeProjectId || !currentOpenPath) return;
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}/file`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: currentOpenPath, content: window.editor.getValue() })
+      });
+      const data = await res.json();
+      if (data.success) {
+        const tab = openTabs.get(currentOpenPath);
+        if (tab) { tab.dirty = false; renderTabs(); }
+        statusIndicator.innerHTML = '<i class="fa-solid fa-check"></i> Saved';
+        setTimeout(() => statusIndicator.innerHTML = '<i class="fa-solid fa-circle-check"></i> Ready', 2000);
+      }
+    } catch (e) {
+      console.error('Save error:', e);
+    }
+  }
 
   // ═══ Markdown Renderer ═══
   if (typeof marked !== 'undefined' && marked.setOptions) {
@@ -173,12 +211,32 @@ document.addEventListener('DOMContentLoaded', () => {
 
     isGenerating = true;
     sendBtn.disabled = true;
+    sendBtn.style.display = 'none';
+    const stopBtn = $('stop-btn');
+    if (stopBtn) stopBtn.style.display = 'flex';
     userInput.value = '';
     userInput.style.height = 'auto';
 
     // Remove welcome
     const welcome = messagesContainer.querySelector('.welcome');
     if (welcome) welcome.remove();
+
+    if (activeProjectId && !activeChatId) {
+      try {
+        const res = await fetch(`/api/projects/${activeProjectId}/chats`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: message.substring(0, 40) + (message.length > 40 ? '...' : '') || 'New Chat' }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          activeChatId = data.chat.id;
+          loadChats(activeProjectId);
+        }
+      } catch (e) {
+        console.warn('Failed to auto-create chat', e);
+      }
+    }
 
     // Add user message
     addMessage('user', message);
@@ -194,9 +252,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     isGenerating = false;
     sendBtn.disabled = false;
+    sendBtn.style.display = 'flex';
+    if (stopBtn) stopBtn.style.display = 'none';
     setStatus('ready', 'Ready');
     userInput.focus();
   }
+
+  $('stop-btn')?.addEventListener('click', () => {
+    if (abortController) {
+      abortController.abort();
+      abortController = null;
+    }
+  });
 
   // ═══ Simple Chat Stream ═══
   async function streamSimple(message) {
@@ -208,15 +275,24 @@ document.addEventListener('DOMContentLoaded', () => {
     let thinkingEl = null;
 
     try {
+      if (abortController) abortController.abort();
+      abortController = new AbortController();
+
       const res = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: getHeaders(),
+        signal: abortController.signal,
         body: JSON.stringify({
           message,
           mode: activeMode === 'moa' ? 'simple' : activeMode,
           model: modelSelect.value,
         }),
       });
+
+      if (!res.ok) {
+        const err = await res.json().catch(()=>({}));
+        throw new Error(err.error || 'Server error');
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -303,7 +379,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
     } catch (err) {
-      bodyEl.innerHTML = `<span style="color:var(--red);">Connection error: ${err.message}</span>`;
+      if (err.name === 'AbortError') {
+        bodyEl.innerHTML += `<div style="color:var(--amber);margin-top:8px;"><i class="fa-solid fa-stop"></i> Stopped by user</div>`;
+      } else if (err.message.toLowerCase().includes('api key') || err.message.toLowerCase().includes('provider')) {
+        bodyEl.innerHTML = `<span style="color:var(--red);">${err.message}</span>
+        <button class="mini-btn primary" onclick="document.getElementById('key-modal').style.display='flex';" style="margin-top:8px;">Add API Key</button>`;
+      } else {
+        bodyEl.innerHTML = `<span style="color:var(--red);">Connection error: ${err.message}</span>`;
+      }
     }
 
     // Final render
@@ -322,15 +405,24 @@ document.addEventListener('DOMContentLoaded', () => {
     let bodyEl = null;
 
     try {
+      if (abortController) abortController.abort();
+      abortController = new AbortController();
+
       const res = await fetch('/api/moa/stream', {
         method: 'POST',
         headers: getHeaders(),
+        signal: abortController.signal,
         body: JSON.stringify({
           message,
           model: modelSelect.value,
           speed,
         }),
       });
+
+      if (!res.ok) {
+        const err = await res.json().catch(()=>({}));
+        throw new Error(err.error || 'Server error');
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -384,7 +476,19 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
     } catch (err) {
-      addInlineStatus(`Connection error: ${err.message}`, 'error');
+      if (err.name === 'AbortError') {
+         addInlineStatus('Stopped by user', 'info');
+      } else if (err.message.toLowerCase().includes('api key') || err.message.toLowerCase().includes('provider')) {
+         const div = document.createElement('div');
+         div.className = 'moa-status-card';
+         div.style.borderColor = 'rgba(248,113,113,0.2)';
+         div.style.color = 'var(--red)';
+         div.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> <span>${err.message}</span>
+         <button class="mini-btn primary" onclick="document.getElementById('key-modal').style.display='flex';" style="margin-left:auto;">Add API Key</button>`;
+         messagesContainer.appendChild(div);
+      } else {
+         addInlineStatus(`Connection error: ${err.message}`, 'error');
+      }
     }
 
     if (assistantEl && finalText) {
@@ -414,20 +518,24 @@ document.addEventListener('DOMContentLoaded', () => {
     return el;
   }
 
+  let renderRaf = null;
   function renderStreamingContent(bodyEl, text, thinkingEl) {
     if (!bodyEl) return;
-    const rendered = renderMarkdown(text);
-    // Preserve thinking block if it exists
-    if (thinkingEl && thinkingEl.parentNode === bodyEl) {
-      // Remove all children except thinking, then re-add
-      const children = Array.from(bodyEl.children);
-      children.forEach(c => { if (c !== thinkingEl) c.remove(); });
-      const wrapper = document.createElement('div');
-      wrapper.innerHTML = rendered;
-      while (wrapper.firstChild) bodyEl.appendChild(wrapper.firstChild);
-    } else {
-      bodyEl.innerHTML = rendered;
-    }
+    if (renderRaf) cancelAnimationFrame(renderRaf);
+    renderRaf = requestAnimationFrame(() => {
+      const rendered = renderMarkdown(text);
+      // Preserve thinking block if it exists
+      if (thinkingEl && thinkingEl.parentNode === bodyEl) {
+        // Remove all children except thinking, then re-add
+        const children = Array.from(bodyEl.children);
+        children.forEach(c => { if (c !== thinkingEl) c.remove(); });
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = rendered;
+        while (wrapper.firstChild) bodyEl.appendChild(wrapper.firstChild);
+      } else {
+        bodyEl.innerHTML = rendered;
+      }
+    });
   }
 
   function renderFinalContent(bodyEl, text, thinkingEl) {
@@ -741,28 +849,358 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = await res.json();
       if (!data.success) return;
 
+      const projects = data.projects || [];
       projectSelect.innerHTML = '<option value="">No workspace — global session</option>';
-      (data.projects || []).forEach(p => {
+      projects.forEach(p => {
         const opt = document.createElement('option');
         opt.value = p.id;
         opt.textContent = p.name || p.folderPath;
         projectSelect.appendChild(opt);
       });
 
-      if (activeProjectId) projectSelect.value = activeProjectId;
+      if (activeProjectId) {
+        if (projects.some(p => p.id === activeProjectId)) {
+          projectSelect.value = activeProjectId;
+        } else {
+          activeProjectId = null;
+          activeChatId = null;
+          projectSelect.value = '';
+        }
+      }
+      projectSelect.dispatchEvent(new Event('change'));
     } catch (e) {}
   }
 
   projectSelect.addEventListener('change', () => {
     activeProjectId = projectSelect.value || null;
     activeChatId = null;
-    if (activeProjectId) loadChats(activeProjectId);
-    else $('chats-block').style.display = 'none';
+    if (activeProjectId) {
+      loadChats(activeProjectId);
+      loadProjectTree(activeProjectId);
+    } else {
+      $('chats-block').style.display = 'none';
+      loadProjectTree(null);
+    }
   });
+
+  async function loadProjectTree(id) {
+    if (id !== tabsProjectId) {
+      closeAllTabs();
+      tabsProjectId = id;
+    }
+    if (!id) {
+      if ($('file-explorer')) $('file-explorer').style.display = 'none';
+      if ($('editor-pane')) $('editor-pane').style.display = 'none';
+      return;
+    }
+    try {
+      const res = await fetch(`/api/projects/${id}/tree`);
+      const data = await res.json();
+      if (data.success && data.tree) {
+        if ($('file-explorer')) $('file-explorer').style.display = 'flex';
+        renderTree(data.tree, $('file-tree'));
+      }
+    } catch (e) { console.error('Tree error:', e); }
+  }
+
+  function renderTree(items, container, level = 0) {
+    container.innerHTML = '';
+    const buildNode = (n, lv) => {
+      const el = document.createElement('div');
+      el.className = 'tree-item';
+      el.style.setProperty('--indent', (12 + lv * 12) + 'px');
+      const icon = document.createElement('i');
+      icon.className = n.type === 'directory' ? 'fa-solid fa-folder' : 'fa-regular fa-file';
+      el.appendChild(icon);
+      const text = document.createTextNode(n.name);
+      el.appendChild(text);
+
+      const actions = document.createElement('span');
+      actions.className = 'tree-item-actions';
+      const renameBtn = document.createElement('i');
+      renameBtn.className = 'fa-solid fa-pen tree-action';
+      renameBtn.title = 'Rename';
+      renameBtn.addEventListener('click', (e) => { e.stopPropagation(); renameEntry(n.path); });
+      const deleteBtn = document.createElement('i');
+      deleteBtn.className = 'fa-solid fa-trash-can tree-action';
+      deleteBtn.title = 'Delete';
+      deleteBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteEntry(n.path); });
+      actions.appendChild(renameBtn);
+      actions.appendChild(deleteBtn);
+      el.appendChild(actions);
+
+      if (n.type === 'directory') {
+        const childrenContainer = document.createElement('div');
+        childrenContainer.style.display = 'none';
+        
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const isHidden = childrenContainer.style.display === 'none';
+          childrenContainer.style.display = isHidden ? 'block' : 'none';
+          icon.className = isHidden ? 'fa-solid fa-folder-open' : 'fa-solid fa-folder';
+        });
+        
+        const frag = document.createDocumentFragment();
+        frag.appendChild(el);
+        frag.appendChild(childrenContainer);
+        if (n.children) {
+          n.children.forEach(child => {
+            const childEl = buildNode(child, lv + 1);
+            if (childEl) childrenContainer.appendChild(childEl);
+          });
+        }
+        return frag;
+      } else {
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          document.querySelectorAll('.tree-item').forEach(i => i.classList.remove('active'));
+          el.classList.add('active');
+          openFile(n.path);
+        });
+        return el;
+      }
+    };
+
+    items.forEach(child => {
+      const childEl = buildNode(child, level);
+      if (childEl) container.appendChild(childEl);
+    });
+  }
+
+  const MODE_BY_EXT = {
+    js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: { name: 'javascript', jsx: true },
+    ts: 'text/typescript', tsx: { name: 'javascript', jsx: true, typescript: true },
+    json: { name: 'javascript', json: true },
+    py: 'python', rb: 'ruby', rs: 'rust', go: 'go', php: 'application/x-httpd-php',
+    css: 'css', scss: 'css', less: 'css',
+    html: 'htmlmixed', htm: 'htmlmixed', xml: 'xml', svg: 'xml',
+    c: 'text/x-csrc', h: 'text/x-csrc', cpp: 'text/x-c++src', cc: 'text/x-c++src',
+    cxx: 'text/x-c++src', hpp: 'text/x-c++src', java: 'text/x-java', cs: 'text/x-csharp',
+    sh: 'shell', bash: 'shell', zsh: 'shell', ps1: 'powershell',
+    sql: 'sql', md: 'markdown', markdown: 'markdown',
+    yml: 'yaml', yaml: 'yaml', toml: 'toml', pl: 'perl',
+  };
+
+  /** CodeMirror mode spec for a file path, by extension (falling back to filename for Dockerfile). */
+  function modeForPath(filePath) {
+    const base = filePath.split('/').pop() || '';
+    if (/^dockerfile$/i.test(base)) return 'dockerfile';
+    const ext = base.includes('.') ? base.split('.').pop().toLowerCase() : '';
+    return MODE_BY_EXT[ext] || null;
+  }
+
+  // ═══ Editor Tabs ═══
+  // One CodeMirror instance, one Doc per open file — swapDoc keeps each tab's own undo
+  // history and cursor position instead of just swapping a content string.
+  const openTabs = new Map();  // path -> { doc, dirty }
+  let activeTabPath = null;
+  let tabsProjectId = undefined;
+
+  function tabLabel(p) { return p.split('/').pop(); }
+
+  function renderTabs() {
+    const bar = $('editor-tabs');
+    if (!bar) return;
+    bar.innerHTML = '';
+    for (const [p, tab] of openTabs) {
+      const el = document.createElement('div');
+      el.className = 'editor-tab' + (p === activeTabPath ? ' active' : '');
+      el.title = p;
+      if (tab.dirty) {
+        const dot = document.createElement('span');
+        dot.className = 'tab-dirty-dot';
+        el.appendChild(dot);
+      }
+      const name = document.createElement('span');
+      name.className = 'tab-name';
+      name.textContent = tabLabel(p);
+      el.appendChild(name);
+      const close = document.createElement('i');
+      close.className = 'fa-solid fa-xmark tab-close';
+      close.title = 'Close';
+      close.addEventListener('click', (e) => { e.stopPropagation(); closeTab(p); });
+      el.appendChild(close);
+      el.addEventListener('click', () => switchTab(p));
+      bar.appendChild(el);
+    }
+  }
+
+  function switchTab(p) {
+    const tab = openTabs.get(p);
+    if (!tab || !window.editor) return;
+    activeTabPath = p;
+    currentOpenPath = p;
+    window.editor.swapDoc(tab.doc);
+    setTimeout(() => window.editor.refresh(), 10);
+    renderTabs();
+  }
+
+  function closeTab(p) {
+    const tab = openTabs.get(p);
+    if (!tab) return;
+    if (tab.dirty && !confirm(`Discard unsaved changes to "${tabLabel(p)}"?`)) return;
+    openTabs.delete(p);
+    if (activeTabPath === p) {
+      const remaining = Array.from(openTabs.keys());
+      if (remaining.length) {
+        switchTab(remaining[remaining.length - 1]);
+      } else {
+        activeTabPath = null;
+        currentOpenPath = null;
+        if ($('editor-pane')) $('editor-pane').style.display = 'none';
+      }
+    }
+    renderTabs();
+  }
+
+  function closeAllTabs() {
+    openTabs.clear();
+    activeTabPath = null;
+    currentOpenPath = null;
+    renderTabs();
+  }
+
+  async function openFile(filePath) {
+    if (!activeProjectId) return;
+    if (openTabs.has(filePath)) {
+      if ($('editor-pane')) $('editor-pane').style.display = 'flex';
+      switchTab(filePath);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}/file?path=${encodeURIComponent(filePath)}`);
+      const data = await res.json();
+      if (data.success) {
+        if ($('editor-pane')) $('editor-pane').style.display = 'flex';
+        const doc = new CodeMirror.Doc(data.content || '', modeForPath(filePath));
+        doc.on('change', () => {
+          const tab = openTabs.get(filePath);
+          if (tab && !tab.dirty) { tab.dirty = true; renderTabs(); }
+        });
+        openTabs.set(filePath, { doc, dirty: false });
+        switchTab(filePath);
+      }
+    } catch (e) { console.error('Open file error:', e); }
+  }
+
+  const RUNNABLE_EXT = { py: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript' };
+
+  function renderExecOutput(result) {
+    const out = $('preview-output');
+    if (!out) return;
+    if (result.running) { out.textContent = 'Running…'; return; }
+    let html = '';
+    if (result.stdout) html += `<pre class="exec-stdout">${escapeHtml(result.stdout)}</pre>`;
+    if (result.stderr) html += `<pre class="exec-stderr">${escapeHtml(result.stderr)}</pre>`;
+    if (result.error) html += `<div class="exec-error"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(result.error)}</div>`;
+    if (Array.isArray(result.images)) {
+      html += result.images.map(src => `<img class="exec-image" src="${src}">`).join('');
+    }
+    out.innerHTML = html || '<span class="exec-empty">No output.</span>';
+  }
+
+  async function runCurrentFile() {
+    if (!window.editor || !currentOpenPath) return;
+    const ext = (currentOpenPath.split('.').pop() || '').toLowerCase();
+    const language = RUNNABLE_EXT[ext];
+    if ($('preview-panel')) $('preview-panel').style.display = 'flex';
+    if ($('preview-tab-output')) $('preview-tab-output').style.display = '';
+    setPreviewTab('output');
+    if (!language) {
+      renderExecOutput({ error: `Running ".${ext}" files isn't supported yet — try a .py or .js file.` });
+      return;
+    }
+    renderExecOutput({ running: true });
+    try {
+      const res = await fetch('/api/execute', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ language, code: window.editor.getValue() }),
+      });
+      const data = await res.json();
+      renderExecOutput(data.success ? data.result : { error: data.error || 'Execution failed' });
+    } catch (e) {
+      renderExecOutput({ error: e.message });
+    }
+  }
+  $('btn-run-file')?.addEventListener('click', runCurrentFile);
+
+  async function createEntry(isDir) {
+    if (!activeProjectId) return;
+    const label = isDir ? 'folder' : 'file';
+    const relPath = prompt(`New ${label} path (e.g. src/utils/helper.js):`);
+    if (!relPath) return;
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}/file`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: relPath, isDir }),
+      });
+      const data = await res.json();
+      if (!data.success) { alert(data.error || `Could not create ${label}`); return; }
+      await loadProjectTree(activeProjectId);
+      if (!isDir) openFile(relPath);
+    } catch (e) { alert(e.message); }
+  }
+  $('btn-new-file')?.addEventListener('click', () => createEntry(false));
+  $('btn-new-folder')?.addEventListener('click', () => createEntry(true));
+
+  async function renameEntry(relPath) {
+    const newRelPath = prompt('Rename / move to:', relPath);
+    if (!newRelPath || newRelPath === relPath) return;
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}/file`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: relPath, newPath: newRelPath }),
+      });
+      const data = await res.json();
+      if (!data.success) { alert(data.error || 'Rename failed'); return; }
+      await loadProjectTree(activeProjectId);
+      if (openTabs.has(relPath)) {
+        const tab = openTabs.get(relPath);
+        openTabs.delete(relPath);
+        openTabs.set(newRelPath, tab);
+        if (activeTabPath === relPath) activeTabPath = newRelPath;
+        if (currentOpenPath === relPath) currentOpenPath = newRelPath;
+        renderTabs();
+      }
+    } catch (e) { alert(e.message); }
+  }
+
+  async function deleteEntry(relPath) {
+    if (!confirm(`Delete "${relPath}"? This cannot be undone.`)) return;
+    try {
+      const res = await fetch(`/api/projects/${activeProjectId}/file?path=${encodeURIComponent(relPath)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!data.success) { alert(data.error || 'Delete failed'); return; }
+      for (const p of Array.from(openTabs.keys())) {
+        if (p === relPath || p.startsWith(relPath + '/')) {
+          openTabs.delete(p);
+          if (activeTabPath === p) activeTabPath = null;
+        }
+      }
+      if (!activeTabPath) {
+        const remaining = Array.from(openTabs.keys());
+        if (remaining.length) {
+          switchTab(remaining[remaining.length - 1]);
+        } else {
+          currentOpenPath = null;
+          if ($('editor-pane')) $('editor-pane').style.display = 'none';
+        }
+      }
+      renderTabs();
+      await loadProjectTree(activeProjectId);
+    } catch (e) { alert(e.message); }
+  }
 
   // New project
   $('btn-new-project')?.addEventListener('click', () => {
-    $('new-project-form').style.display = $('new-project-form').style.display === 'none' ? 'flex' : 'none';
+    const form = $('new-project-form');
+    const err = $('np-error');
+    if (form.style.display === 'none') {
+      form.style.display = 'flex';
+      if (err) err.style.display = 'none';
+    } else {
+      form.style.display = 'none';
+    }
   });
   $('np-cancel')?.addEventListener('click', () => { $('new-project-form').style.display = 'none'; });
 
@@ -919,7 +1357,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // ═══ Utilities ═══
   function scrollToBottom() {
     requestAnimationFrame(() => {
-      messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      const isScrolledUp = messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight > 150;
+      if (!isScrolledUp) {
+        messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      }
     });
   }
 
@@ -934,7 +1375,45 @@ document.addEventListener('DOMContentLoaded', () => {
     return el.innerHTML;
   }
 
+  async function loadProviders() {
+    try {
+      const res = await fetch('/api/providers');
+      const data = await res.json();
+      if (!data.success) return;
+
+      const pData = data.providers;
+      const providersList = Object.keys(pData.providers || {});
+      
+      if (providersList.length > 0) {
+        const newKeySelect = $('new-key-provider');
+        if (newKeySelect) {
+          newKeySelect.innerHTML = providersList.map(p => `<option value="${p}">${p.charAt(0).toUpperCase() + p.slice(1)}</option>`).join('');
+        }
+
+        const modelSelect = $('model-select');
+        if (modelSelect) {
+          const currentVal = modelSelect.value;
+          let html = `<optgroup label="🔄 Auto (Recommended)">
+            <option value="auto">Auto — Smart Provider</option>
+          </optgroup>`;
+          
+          providersList.forEach(p => {
+            html += `<option value="${p}">${p.charAt(0).toUpperCase() + p.slice(1)}</option>`;
+          });
+          
+          modelSelect.innerHTML = html;
+          if (currentVal && Array.from(modelSelect.options).some(o => o.value === currentVal)) {
+            modelSelect.value = currentVal;
+          } else {
+            modelSelect.value = 'auto';
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
   // ═══ Init ═══
+  loadProviders();
   loadKeyPool();
   loadProjects();
   fetchTokenStats();

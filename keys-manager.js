@@ -1,3 +1,8 @@
+/**
+ * @deprecated This file is deprecated. All server-side routing and key selection 
+ * now uses server/providers/provider-registry.js. This file is retained ONLY 
+ * for the legacy `npm run health-check` CLI script.
+ */
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -347,7 +352,29 @@ class KeysManager {
   }
 
   async syncAndCheckKeys() {
-    this.loadKeys();
+    const providerRegistry = require('./server/providers/provider-registry');
+    if (!providerRegistry._loaded) providerRegistry.load();
+    
+    this.keys = [];
+    for (const [provider, accts] of Object.entries(providerRegistry.accounts)) {
+      for (const a of accts) {
+        this.keys.push({
+          id: a.id,
+          name: a.id,
+          capability: 'General AI Workload',
+          recommendedModel: 'auto',
+          provider: a.provider,
+          key: a.key,
+          masked: a.masked,
+          status: 'healthy',
+          latencyMs: 0,
+          calls: 0,
+          errors: 0,
+          cooldownUntil: 0
+        });
+      }
+    }
+
     console.log(`[KeysManager] Parallel key health check starting for ${this.keys.length} key(s)...`);
 
     const results = await Promise.all(this.keys.map(async (k) => {

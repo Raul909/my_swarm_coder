@@ -16,7 +16,30 @@
   <!-- Syntax Highlighting -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/11.1.1/marked.min.js"></script>
+  <!-- CodeMirror 5 -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/monokai.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/css/css.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/xml/xml.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/htmlmixed/htmlmixed.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/clike/clike.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/php/php.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/shell/shell.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/sql/sql.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/markdown/markdown.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/yaml/yaml.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/ruby/ruby.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/rust/rust.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/go/go.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/dockerfile/dockerfile.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/toml/toml.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/perl/perl.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/powershell/powershell.min.js"></script>
+
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -38,31 +61,6 @@
         <select id="model-select" class="model-select" title="Select AI model">
           <optgroup label="🔄 Auto (Recommended)">
             <option value="auto" selected>Auto — Smart Provider</option>
-          </optgroup>
-          <optgroup label="⚡ Groq LPU (fastest)">
-            <option value="groq/llama-3.3-70b-versatile">Groq: Llama 3.3 70B</option>
-            <option value="groq/llama-3.1-8b-instant">Groq: Llama 3.1 8B</option>
-          </optgroup>
-          <optgroup label="Google Gemini">
-            <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
-            <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-          </optgroup>
-          <optgroup label="Moonshot Kimi">
-            <option value="moonshot/kimi-k3">Kimi K3</option>
-          </optgroup>
-          <optgroup label="Cohere Command">
-            <option value="cohere/command-r-plus">Command R+</option>
-          </optgroup>
-          <optgroup label="NVIDIA NIM">
-            <option value="nvidia/llama-3.3-nemotron-super-49b-v1">NIM: Nemotron Super 49B</option>
-            <option value="meta/llama-3.1-70b-instruct">NIM: Llama 3.1 70B</option>
-          </optgroup>
-          <optgroup label="Ollama (Local)">
-            <option value="ollama/llama3.1">Ollama: Llama 3.1</option>
-            <option value="ollama/qwen2.5-coder">Ollama: Qwen Coder</option>
-          </optgroup>
-          <optgroup label="OpenRouter">
-            <option value="openrouter/auto">OpenRouter Auto</option>
           </optgroup>
         </select>
       </div>
@@ -180,6 +178,27 @@
         </div>
       </aside>
 
+      <!-- File Explorer Column -->
+      <aside id="file-explorer" class="file-explorer" style="display:none;">
+        <div class="fe-header">
+          <span>Explorer</span>
+          <span class="fe-actions">
+            <button class="mini-btn" id="btn-new-file" title="New file"><i class="fa-solid fa-file-circle-plus"></i></button>
+            <button class="mini-btn" id="btn-new-folder" title="New folder"><i class="fa-solid fa-folder-plus"></i></button>
+          </span>
+        </div>
+        <div id="file-tree" class="file-tree"></div>
+      </aside>
+
+      <!-- Editor Column -->
+      <div class="editor-pane" id="editor-pane" style="display:none;">
+        <div class="editor-toolbar">
+          <div class="editor-tabs" id="editor-tabs"></div>
+          <button class="mini-btn primary" id="btn-run-file" title="Run this file"><i class="fa-solid fa-play"></i> Run</button>
+        </div>
+        <textarea id="code-editor"></textarea>
+      </div>
+
       <!-- ═══ Chat Area ═══ -->
       <main class="chat-main" id="chat-main">
         <!-- Active agent badge -->
@@ -216,6 +235,9 @@
             <button id="send-btn" class="send-btn" title="Send (Cmd+Enter)">
               <i class="fa-solid fa-arrow-up"></i>
             </button>
+            <button id="stop-btn" class="send-btn stop-btn" title="Stop generation" style="display:none;">
+              <i class="fa-solid fa-square"></i>
+            </button>
           </div>
           <div class="input-hint">
             <span><kbd>⌘↵</kbd> send · <kbd>⇧↵</kbd> newline</span>
@@ -238,12 +260,6 @@
           <div class="add-key-row">
             <select id="new-key-provider" class="sb-select" style="width:auto;">
               <option value="groq">Groq</option>
-              <option value="gemini">Gemini</option>
-              <option value="moonshot">Moonshot</option>
-              <option value="cohere">Cohere</option>
-              <option value="hf">HuggingFace</option>
-              <option value="nvidia">NVIDIA NIM</option>
-              <option value="openrouter">OpenRouter</option>
             </select>
             <input type="password" id="new-key-value" class="key-input" placeholder="Paste API key...">
             <button id="btn-add-key" class="mini-btn primary">Add</button>

@@ -10,6 +10,7 @@ const PROVIDERS = {
   nvidia: {
     name: 'NVIDIA NIM',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
+    capabilities: { vision: false, audio: false, reasoning: false },
     models: {
       // Verified-available on the NIM key pool (nemotron-70b / deepseek-r1 return 404).
       'nvidia/llama-3.3-nemotron-super-49b-v1': { role: 'coder', tier: 1 },
@@ -25,6 +26,7 @@ const PROVIDERS = {
   openrouter: {
     name: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
+    capabilities: { vision: true, audio: false, reasoning: true },
     models: {
       'openrouter/auto': { role: 'auto', tier: 0 },
       'deepseek/deepseek-coder': { role: 'coder', tier: 1 },
@@ -40,6 +42,7 @@ const PROVIDERS = {
   ollama: {
     name: 'Ollama Local',
     baseUrl: 'http://localhost:11434/v1',
+    capabilities: { vision: true, audio: false, reasoning: true },
     models: {
       'llama3.1': { role: 'general', tier: 0 },
       'qwen2.5-coder': { role: 'coder', tier: 1 },
@@ -54,6 +57,7 @@ const PROVIDERS = {
     name: 'Groq LPU',
     baseUrl: 'https://api.groq.com/openai/v1',
     health: { hostname: 'api.groq.com', path: '/openai/v1/models' },
+    capabilities: { vision: true, audio: true, reasoning: true },
     models: {
       'groq/llama-3.3-70b-versatile': { role: 'coder', tier: 2 },
       'groq/llama-3.1-8b-instant': { role: 'general', tier: 0 },
@@ -64,6 +68,7 @@ const PROVIDERS = {
     name: 'Google Gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     health: { hostname: 'generativelanguage.googleapis.com', path: '/v1beta/openai/models' },
+    capabilities: { vision: true, audio: true, reasoning: true },
     models: {
       'gemini-2.0-flash': { role: 'general', tier: 1 },
       'gemini-2.5-flash': { role: 'orchestrator', tier: 2 },
@@ -74,6 +79,7 @@ const PROVIDERS = {
     name: 'HuggingFace',
     baseUrl: 'https://router.huggingface.co/v1',
     health: { hostname: 'router.huggingface.co', path: '/v1/models' },
+    capabilities: { vision: false, audio: false, reasoning: false },
     models: {
       'meta-llama/Llama-3.3-70B-Instruct': { role: 'orchestrator', tier: 2 },
       'Qwen/Qwen2.5-Coder-32B-Instruct': { role: 'coder', tier: 1 },
@@ -84,6 +90,7 @@ const PROVIDERS = {
     name: 'Moonshot Kimi',
     baseUrl: 'https://api.moonshot.ai/v1',
     health: { hostname: 'api.moonshot.ai', path: '/v1/models' },
+    capabilities: { vision: true, audio: false, reasoning: true },
     models: {
       'kimi-k3': { role: 'coder', tier: 2 },
       'kimi-k2.6': { role: 'general', tier: 1 },
@@ -96,6 +103,7 @@ const PROVIDERS = {
     name: 'Cohere Command',
     baseUrl: 'https://api.cohere.com/compatibility/v1',
     health: { hostname: 'api.cohere.com', path: '/v2/models' },
+    capabilities: { vision: false, audio: false, reasoning: true },
     models: {
       'command-a-03-2025': { role: 'coder', tier: 2 },
       'command-r-plus': { role: 'orchestrator', tier: 2 },
@@ -106,6 +114,7 @@ const PROVIDERS = {
   claude: {
     name: 'Claude Code',
     baseUrl: 'subprocess',
+    capabilities: { vision: true, audio: false, reasoning: false },
     models: {
       'claude-sonnet-4-20250514': { role: 'coder', tier: 2 },
       'claude-opus-4-20250514': { role: 'orchestrator', tier: 2 },
@@ -125,6 +134,20 @@ const PREMIUM_PROBED = ['groq', 'gemini', 'hf', 'moonshot', 'cohere'];
 class ProviderRouter {
   constructor() {
     this.providers = JSON.parse(JSON.stringify(PROVIDERS));
+    
+    const providerRegistry = require('./providers/provider-registry');
+    if (!providerRegistry._loaded) providerRegistry.load();
+    for (const providerName of providerRegistry.activeProviders()) {
+      if (!this.providers[providerName]) {
+        this.providers[providerName] = {
+          name: providerName,
+          baseUrl: process.env[`${providerName.toUpperCase()}_BASE_URL`] || `https://api.${providerName}.com/v1`,
+          models: { [`${providerName}/default`]: { role: 'general', tier: 1 } },
+          status: 'unknown', latencyMs: 0, lastError: null, consecutiveFailures: 0,
+        };
+      }
+    }
+
     this.failureHistory = {};
     for (const name of Object.keys(this.providers)) {
       if (!this.failureHistory[name]) this.failureHistory[name] = [];
@@ -219,7 +242,8 @@ class ProviderRouter {
   async checkNvidia() {
     const start = Date.now();
     try {
-      const key = require('../keys-manager').keys.find(k => k.provider === 'nvidia');
+      const providerRegistry = require('./providers/provider-registry');
+      const key = providerRegistry.nextKey('nvidia');
       if (!key) return { ok: false, latencyMs: Date.now() - start, error: 'No NVIDIA key' };
 
       const https = require('https');
@@ -256,7 +280,8 @@ class ProviderRouter {
   async checkOpenRouter() {
     const start = Date.now();
     try {
-      const key = require('../keys-manager').keys.find(k => k.provider === 'openrouter');
+      const providerRegistry = require('./providers/provider-registry');
+      const key = providerRegistry.nextKey('openrouter');
       if (!key) return { ok: true, latencyMs: 0, data: null };
 
       const https = require('https');
@@ -312,7 +337,8 @@ class ProviderRouter {
   async checkOpenAICompat(providerName) {
     const start = Date.now();
     try {
-      const key = require('../keys-manager').keys.find(k => k.provider === providerName && k.status !== 'error');
+      const providerRegistry = require('./providers/provider-registry');
+      const key = providerRegistry.nextKey(providerName);
       if (!key) return { ok: false, latencyMs: 0, error: `No ${providerName} key` };
       const cfg = this.providers[providerName].health;
       const https = require('https');
@@ -348,7 +374,15 @@ class ProviderRouter {
   }
 
   classifyTask(mode, prompt) {
-    const lower = (prompt || '').toLowerCase();
+    const lower = (typeof prompt === 'string' ? prompt : JSON.stringify(prompt) || '').toLowerCase();
+
+    // ── Vision adapter: detect image content in messages ──
+    const hasImage = lower.includes('data:image/')
+      || lower.includes('"type":"image_url"')
+      || lower.includes('"type": "image_url"');
+    if (hasImage) {
+      return { role: 'vision', tier: 2, label: 'vision-adapter', requiredCap: 'vision' };
+    }
 
     if (mode === 'build') return { role: 'coder', tier: 1, label: 'code' };
     if (mode === 'plan') return { role: 'orchestrator', tier: 2, label: 'plan' };
@@ -421,17 +455,15 @@ class ProviderRouter {
   }
 
   _providerHasKeys(providerName) {
-    const keysManager = require('../keys-manager');
-    return keysManager.keys.some(k => k.provider === providerName && k.status !== 'error');
+    const providerRegistry = require('./providers/provider-registry');
+    return providerRegistry.usableCount(providerName) > 0;
   }
 
-  /** Key-pool shape for a provider: how many accounts exist, and how many are usable now. */
   _keyStats(providerName) {
-    const keysManager = require('../keys-manager');
-    const now = Date.now();
-    const live = keysManager.keys.filter(k => k.provider === providerName && k.status !== 'error');
-    const usable = live.filter(k => !(k.cooldownUntil > now));
-    return { total: live.length, usable: usable.length, cooling: live.length - usable.length };
+    const providerRegistry = require('./providers/provider-registry');
+    const accts = providerRegistry.accounts[providerName] || [];
+    const usable = providerRegistry.usableCount(providerName);
+    return { total: accts.length, usable: usable, cooling: accts.length - usable };
   }
 
   /** Everything the scorer needs about the machine, gathered once per selection. */
@@ -460,6 +492,13 @@ class ProviderRouter {
 
     const scoreAll = (relaxed) => Object.entries(this.providers)
       .filter(([name]) => !exclude.has(name))
+      .filter(([, provider]) => {
+        // If the task requires a capability, skip providers that lack it
+        if (task.requiredCap && provider.capabilities) {
+          return provider.capabilities[task.requiredCap] !== false;
+        }
+        return true;
+      })
       .map(([name, provider]) => engine.score(name, {
         task,
         runtime,
@@ -487,8 +526,6 @@ class ProviderRouter {
       logger.warn('No eligible provider — clearing cooldowns and re-scoring relaxed', {
         rejected: scored.map(s => `${s.provider}:${s.reason}`).join(', '),
       });
-      const keysManager = require('../keys-manager');
-      keysManager.keys.forEach(k => { if (k.status !== 'error') k.cooldownUntil = 0; });
       Object.values(this.providers).forEach(p => { p.consecutiveFailures = 0; });
 
       decision = engine.select(scoreAll(true), opts.strategy, { task });
@@ -525,32 +562,10 @@ class ProviderRouter {
   }
 
   _selectKey(providerName, provider, task) {
-    const keysManager = require('../keys-manager');
-    const keys = keysManager.keys.filter(k =>
-      k.provider === providerName && k.status !== 'error'
-    );
+    const providerRegistry = require('./providers/provider-registry');
+    const selected = providerRegistry.nextKey(providerName);
 
-    if (keys.length === 0) return null;
-
-    const now = Date.now();
-    const healthyKeys = keys.filter(k => k.cooldownUntil < now);
-
-    if (healthyKeys.length === 0) {
-      keys.forEach(k => k.cooldownUntil = 0);
-      return keys[0];
-    }
-
-    const roleMatched = healthyKeys.filter(k => {
-      const caps = require('../keys-manager').KEY_CAPABILITIES || {};
-      const cap = caps[k.id];
-      return cap && cap.role === task.role;
-    });
-
-    const pool = roleMatched.length > 0 ? roleMatched : healthyKeys;
-    pool.sort((a, b) => (a.latencyMs || 500) - (b.latencyMs || 500));
-
-    const selected = pool[Math.floor(Math.random() * Math.min(pool.length, 3))];
-    selected.calls = (selected.calls || 0) + 1;
+    if (!selected) return null;
 
     const modelMap = provider.models || {};
     const allModels = Object.keys(modelMap);
@@ -566,8 +581,8 @@ class ProviderRouter {
 
     return {
       keyObj: selected,
-      model: matchedModel || selected.recommendedModel,
-      providerName: selected.provider,
+      model: matchedModel || selected.recommendedModel || `${providerName}/default`,
+      providerName: selected.provider || providerName,
       task,
     };
   }

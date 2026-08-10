@@ -29,3 +29,7 @@ Thumbs.db
 # one machine's memory ceilings onto every other checkout.
 .swarm/settings.json
 .swarm/settings.json.*.tmp
+
+# Cloned repos (local reference only)
+OmniRoute/
+9router/

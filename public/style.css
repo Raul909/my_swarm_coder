@@ -390,10 +390,11 @@ body {
 
 /* ── Chat Main ──────────────────────────────────────────────── */
 .chat-main {
-  flex: 1;
+  width: 400px;
+  flex: none;
   display: flex;
   flex-direction: column;
-  min-width: 0;
+  border-left: 1px solid var(--border);
   position: relative;
 }
 
@@ -1027,6 +1028,164 @@ body {
   gap: 10px; padding-top: 12px; border-top: 1px solid var(--border);
 }
 .settings-status { font-size: 0.74rem; color: var(--text-3); }
+
+/* ── IDE Additions ──────────────────────────────────────────── */
+.file-explorer {
+  width: 250px;
+  background: var(--bg-card);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.fe-header {
+  padding: 10px 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  background: var(--bg-card);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.fe-actions { display: flex; gap: 4px; }
+.fe-actions .mini-btn { padding: 3px 6px; }
+
+.file-tree {
+  padding: 8px 0;
+}
+
+.tree-item {
+  display: flex;
+  align-items: center;
+  padding: 4px 12px 4px var(--indent, 12px);
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 0.85rem;
+  transition: background var(--transition);
+}
+
+.tree-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tree-item.active {
+  background: var(--accent-g);
+  color: var(--accent);
+}
+
+.tree-item-actions {
+  margin-left: auto;
+  display: none;
+  gap: 8px;
+  padding-left: 8px;
+}
+.tree-item:hover .tree-item-actions { display: flex; }
+.tree-action {
+  font-size: 0.75rem !important;
+  width: auto !important;
+  margin: 0 !important;
+  opacity: 0.65;
+}
+.tree-action:hover { opacity: 1; color: var(--accent); }
+
+.tree-item i {
+  margin-right: 6px;
+  font-size: 0.8rem;
+  width: 14px;
+  text-align: center;
+}
+
+.editor-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg);
+}
+
+.CodeMirror {
+  flex: 1;
+  height: 100% !important;
+  font-family: var(--mono);
+  font-size: 14px;
+}
+
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.editor-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  flex: 1;
+  min-width: 0;
+}
+.editor-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--text-3);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.editor-tab:hover { background: var(--bg-hover); color: var(--text-2); }
+.editor-tab.active { background: var(--accent-g); color: var(--accent); }
+.tab-dirty-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; opacity: 0.7; flex-shrink: 0;
+}
+.tab-close {
+  font-size: 0.7rem;
+  opacity: 0.5;
+  padding: 2px;
+  border-radius: 3px;
+}
+.tab-close:hover { opacity: 1; background: rgba(0,0,0,0.1); }
+
+.exec-stdout, .exec-stderr {
+  margin: 0 0 8px;
+  padding: 10px;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg-card);
+}
+.exec-stderr { color: var(--red); border: 1px solid rgba(248,113,113,0.25); }
+.exec-error {
+  padding: 10px;
+  border-radius: 6px;
+  background: rgba(248,113,113,0.1);
+  color: var(--red);
+  font-size: 0.85rem;
+}
+.exec-image { max-width: 100%; border-radius: 6px; margin-top: 8px; display: block; }
+.exec-empty { color: var(--text-3); font-size: 0.85rem; }
+
 .settings-status.ok { color: var(--accent); }
 .settings-status.err { color: var(--red); }
 
