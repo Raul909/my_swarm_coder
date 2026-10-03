@@ -1,22 +1,16 @@
 const express = require('express');
-const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
-const https = require('https');
 const http = require('http');
 
 // ─── Shared keep-alive connection pool ───────────────────────────────────────
-// One pool for the whole process — see server/net/pool.js. This used to be a local pair
-// of agents, with moa/llm-call.js keeping a second pair of its own, so a chat request and
-// an MoA request never reused each other's sockets and each paid its own TLS handshake
-// (measured cold: Groq 75ms, NVIDIA 45ms, OpenRouter 75ms).
+// One pool for the whole process — see server/net/pool.js.
 const settings = require('./server/settings');
 const connectionPool = require('./server/net/pool');
-const { httpsAgent, httpAgent } = connectionPool;
 
-const keysManager = require('./keys-manager');
 const memoryPipeline = require('./memory');
 const logger = require('./server/logger');
+const paths = require('./server/paths');
 const sessionManager = require('./server/session-manager');
 const responseCache = require('./server/upstash-cache');
 const providerRouter = require('./server/provider-router');
@@ -26,6 +20,8 @@ const codeExecutor = require('./server/code-executor');
 const moa = require('./server/moa');
 const projectManager = require('./server/projects');
 const providerRegistry = require('./server/providers/provider-registry');
+const modelCatalog = require('./server/providers/model-catalog');
+const keyHealth = require('./server/providers/key-health');
 const macRuntime = require('./server/runtime/mac-runtime');
 const ollamaGovernor = require('./server/runtime/ollama-governor');
 const routingEngine = require('./server/routing/engine');
@@ -33,36 +29,50 @@ const compressor = require('./server/context/compressor');
 const SSEWriter = require('./server/sse-writer');
 const routingCatalog = require('./server/routing/catalog');
 const { STRATEGIES } = require('./server/routing/engine');
-const tokenSaver = require('./server/utils/token-saver');
+const gateway = require('./server/llm/gateway');
+const ledger = require('./server/usage/ledger');
+const guard = require('./server/auth/guard');
+const account = require('./server/routes/account');
+const workbench = require('./server/routes/workbench');
+const terminals = require('./server/terminal/manager');
+const claudeAgents = require('./server/claude/agent');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = parseInt(process.env.PORT, 10) || 3000;
 
-app.use(cors());
-app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+app.disable('x-powered-by');
+// Host allowlist, cross-site checks and sign-in come before anything else — including
+// static files, so a rebinding attack cannot even fetch the page. There is deliberately
+// no CORS middleware: the UI is served from this origin and needs none, and the old
+// allow-everything CORS let any open web page drive this API.
+app.use(guard.middleware);
+app.use(express.json({ limit: '8mb' }));
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+
+// Browser libraries are served from node_modules, so the IDE works offline and on a LAN
+// with no internet access — the page used to pull from six different CDNs.
+const VENDOR = {
+  xterm: 'node_modules/@xterm/xterm',
+  'xterm-fit': 'node_modules/@xterm/addon-fit',
+  'xterm-links': 'node_modules/@xterm/addon-web-links',
+  dompurify: 'node_modules/dompurify/dist',
+  marked: 'node_modules/marked',
+  hljs: 'node_modules/@highlightjs/cdn-assets',
+  codemirror: 'node_modules/codemirror',
+};
+for (const [name, dir] of Object.entries(VENDOR)) {
+  app.use(`/vendor/${name}`, express.static(path.join(__dirname, dir), { maxAge: '7d', fallthrough: false }));
+}
 
 // Tell the Apple Silicon governor someone is actually using the app. It samples on a
 // fast cadence while requests are flowing and backs off to a slow heartbeat when idle,
 // so a laptop sitting untouched isn't woken up twelve times a minute.
 app.use('/api', (req, res, next) => { macRuntime.noteActivity(); next(); });
 
-// ─── Token & Performance Tracker ─────────────────────────────────────────────
-const tokenStats = {
-  totalPromptTokens: 0,
-  totalCompletionTokens: 0,
-  totalTokens: 0,
-  totalRequests: 0,
-  totalCachedRequests: 0,
-  totalRateLimited: 0,
-  totalFailovers: 0,
-  estimatedCostUsd: 0,
-  estimatedSavingsUsd: 0,
-  lastTtftMs: 0,
-  lastTps: 0,
-  modelBreakdown: {},
-  providerBreakdown: {},
-};
+app.get('/api/ping', (req, res) => res.json({ ok: true, version: require('./package.json').version, pid: process.pid }));
+app.use('/api', account.router);
+app.use('/api', require('./server/routes/usage').router);
+app.use('/api', workbench.router);
 
 // ─── System Prompts ─────────────────────────────────────────────────────────
 const SYSTEM_PROMPTS = {
@@ -103,318 +113,11 @@ Behave like a senior pair-programmer:
 - Use the conversation memory/context provided to stay consistent across turns.`
 };
 
-// ─── Auto Mode Model Mapper ────────────────────────────────────────────────
-// Verified-available NIM models only (nemotron-70b / deepseek-r1 return 404 on this pool).
-const AUTO_MODE_MODELS = {
-  plan: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.2 },
-  build: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.1 },
-  reasoning: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.2 },
-  chat: { model: 'meta/llama-3.1-8b-instruct', temperature: 0.3 },
-  swarm: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.15 },
-  simple: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.2 },
-  general: { model: 'nvidia/llama-3.3-nemotron-super-49b-v1', temperature: 0.3 },
-};
-
-function resolveModel(mode, model, prompt) {
-  if (model && model !== 'auto') return { model, temperature: mode === 'build' ? 0.1 : 0.2 };
-
-  if (model === 'auto') {
-    // Prefer Groq (LPU, fastest) for auto when a key is USABLE — huge latency win.
-    // Skip a key that's errored OR still cooling down from a 429, so free-tier rate
-    // limits route us straight to the next provider instead of burning a doomed call.
-    const keys = require('./keys-manager').keys;
-    const now = Date.now();
-    if (keys.some(k => k.provider === 'groq' && k.status !== 'error' && (k.cooldownUntil || 0) < now)) {
-      const t = providerRouter.classifyTask(mode, prompt);
-      const groqModel = (t.role === 'coder' || t.role === 'reasoning' || t.role === 'orchestrator')
-        ? 'groq/llama-3.3-70b-versatile'
-        : 'groq/llama-3.1-8b-instant';
-      return { model: groqModel, temperature: mode === 'build' ? 0.1 : 0.2 };
-    }
-    // Auto-switch: if NIM is degraded and local Ollama is up, run locally.
-    if (providerHealth.preferredProvider() === 'ollama') {
-      const bestModel = typeof providerHealth.bestOllamaModel === 'function' ? providerHealth.bestOllamaModel('coder') : null;
-      const localModel = 'ollama/' + (bestModel || require('./keys-manager').keys.find(k => k.provider === 'ollama')?.recommendedModel || 'llama3.1');
-      return { model: localModel, temperature: 0.2, switched: true };
-    }
-    const task = providerRouter.classifyTask(mode, prompt);
-    const autoKey = task.label;
-    const autoConfig = AUTO_MODE_MODELS[autoKey] || AUTO_MODE_MODELS[mode] || AUTO_MODE_MODELS.plan;
-    return autoConfig;
-  }
-
-  return { model, temperature: mode === 'build' ? 0.1 : 0.2 };
-}
-
-// Retry-After is either delta-seconds or an HTTP date. When a provider tells us how long
-// its window is, that beats any backoff curve we could invent.
-function parseRetryAfter(header) {
-  if (!header) return 0;
-  const secs = parseInt(header, 10);
-  if (Number.isFinite(secs) && String(secs) === String(header).trim()) return Math.max(0, secs * 1000);
-  const at = Date.parse(header);
-  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0;
-}
-
-// ─── Streaming LLM with Reasoning Support ──────────────────────────────────
-function streamLLM({ keyObj, model, messages, temperature = 0.2, onChunk, onReasoning, onThinkingEnd, onError, onEnd, retryCount = 0 }) {
-  const P = keyObj.provider;
-  const isNvidia = P === 'nvidia';
-  const isOllama = P === 'ollama';
-  const isFree = ['nvidia', 'ollama', 'groq', 'gemini', 'hf', 'moonshot', 'cohere', 'claude'].includes(P);  // free / free-tier providers
-
-  // All providers below are OpenAI-compatible; only host/path differ.
-  let hostname = 'integrate.api.nvidia.com';
-  let port = 443;
-  let path = '/v1/chat/completions';
-  let requestModule = https;
-
-  if (isOllama) {
-    // 127.0.0.1 (not 'localhost') avoids Node's IPv6/IPv4 race → AggregateError.
-    hostname = '127.0.0.1'; port = 11434; path = '/v1/chat/completions'; requestModule = http;
-  } else if (P === 'groq') {
-    hostname = 'api.groq.com'; path = '/openai/v1/chat/completions';
-  } else if (P === 'gemini') {
-    hostname = 'generativelanguage.googleapis.com'; path = '/v1beta/openai/chat/completions';
-  } else if (P === 'hf') {
-    hostname = 'router.huggingface.co'; path = '/v1/chat/completions';
-  } else if (P === 'moonshot') {
-    hostname = 'api.moonshot.ai'; path = '/v1/chat/completions';
-    // Moonshot temperature range is [0, 1]
-    temperature = Math.min(temperature, 1);
-  } else if (P === 'cohere') {
-    hostname = 'api.cohere.com'; path = '/compatibility/v1/chat/completions';
-  } else if (!isNvidia) {
-    hostname = 'openrouter.ai'; path = '/api/v1/chat/completions';
-  }
-
-  let targetModel = model || 'meta/llama-3.1-70b-instruct';
-  if (isNvidia && !targetModel.includes('/')) {
-    targetModel = `meta/${targetModel}`;
-  } else if (isOllama && targetModel.startsWith('ollama/')) {
-    targetModel = targetModel.replace(/^ollama\//, '');
-  } else if (P === 'groq') {
-    targetModel = targetModel.replace(/^groq\//, '');   // Groq model IDs have no vendor prefix
-  } else if (P === 'moonshot') {
-    targetModel = targetModel.replace(/^moonshot\//, '');
-  }
-
-  const reqBody = JSON.stringify({
-    model: targetModel,
-    messages,
-    temperature,
-    stream: true,
-    max_tokens: 4096
-  });
-
-  const startTime = Date.now();
-  let ttftRecorded = false;
-  let ttftMs = 0;
-  let totalChunks = 0;
-  let fullText = '';
-  let reasoningText = '';
-  let thinkingActive = false;
-  let aborted = false;
-  let settled = false;   // onEnd/onError fire at most once — no double-failover storms.
-
-  const headers = {
-    'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(reqBody)
-  };
-  if (!isOllama) {
-    headers['Authorization'] = `Bearer ${keyObj.key}`;
-  }
-
-  const options = {
-    hostname,
-    port,
-    path,
-    method: 'POST',
-    headers,
-    agent: isOllama ? httpAgent : httpsAgent,
-    timeout: isOllama ? 90000 : 30000
-  };
-
-  const req = requestModule.request(options, (res) => {
-    if (aborted) return;
-
-    if (res.statusCode !== 200) {
-      let errBody = '';
-      res.on('data', c => errBody += c);
-      res.on('end', () => {
-        if (aborted) return;
-        const latencyMs = Date.now() - startTime;
-        keysManager.reportKeyResult(keyObj, false, res.statusCode, latencyMs);
-        try { providerHealth.record(keyObj.provider, false, latencyMs); } catch (e) {}
-        const err = new Error(`API returned HTTP ${res.statusCode}: ${errBody}`);
-        // The resilience layers need the status code to tell a dead model (404) apart
-        // from a spent quota window (429) apart from a revoked key (401). Carrying it on
-        // the Error keeps every caller's failover path able to make that distinction
-        // instead of regex-matching the message.
-        err.statusCode = res.statusCode;
-        err.retryAfterMs = parseRetryAfter(res.headers['retry-after']);
-        err.latencyMs = latencyMs;
-        triggerFallback(err);
-      });
-      return;
-    }
-
-    let buffer = '';
-    let hasReasoned = false;
-
-    res.on('data', (chunk) => {
-      if (aborted) return;
-
-      if (!ttftRecorded) {
-        ttftRecorded = true;
-        clearTimeout(fastCutoffTimer);
-        ttftMs = Date.now() - startTime;
-        tokenStats.lastTtftMs = ttftMs;
-        try { providerHealth.record(keyObj.provider, true, ttftMs); } catch (e) {}
-      }
-
-      buffer += chunk.toString();
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('data: ')) {
-          const dataStr = trimmed.substring(6);
-          if (dataStr === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(dataStr);
-            const delta = parsed.choices?.[0]?.delta || {};
-
-            if (delta.reasoning_content) {
-              hasReasoned = true;
-              if (!thinkingActive) {
-                thinkingActive = true;
-              }
-              reasoningText += delta.reasoning_content;
-              if (onReasoning) onReasoning(delta.reasoning_content, ttftMs);
-            }
-
-            if (delta.content) {
-              if (thinkingActive && hasReasoned) {
-                thinkingActive = false;
-                if (onThinkingEnd) onThinkingEnd(reasoningText, ttftMs);
-              }
-              totalChunks++;
-              fullText += delta.content;
-              if (onChunk) onChunk(delta.content, ttftMs);
-            }
-          } catch (e) {}
-        }
-      }
-    });
-
-    res.on('end', () => {
-      if (aborted || settled) return;
-      settled = true;
-      clearTimeout(fastCutoffTimer);
-      const durationMs = Date.now() - startTime;
-      keysManager.reportKeyResult(keyObj, true, 200, durationMs);
-
-      if (thinkingActive) {
-        thinkingActive = false;
-        if (onThinkingEnd) onThinkingEnd(reasoningText, ttftMs);
-      }
-
-      const promptChars = JSON.stringify(messages).length;
-      const completionChars = fullText.length;
-      const reasoningChars = reasoningText.length;
-      const promptTokens = Math.ceil(promptChars / 4);
-      const completionTokens = Math.ceil(completionChars / 4);
-      const reasoningTokens = Math.ceil(reasoningChars / 4);
-      const totalTokens = promptTokens + completionTokens;
-
-      const durationSec = Math.max(0.1, (durationMs - ttftMs) / 1000);
-      const tps = Math.round(completionTokens / durationSec);
-
-      tokenStats.lastTps = tps;
-      tokenStats.totalPromptTokens += promptTokens;
-      tokenStats.totalCompletionTokens += completionTokens;
-      tokenStats.totalTokens += totalTokens;
-      tokenStats.totalRequests++;
-
-      const costPer1k = 0.0015;
-      const cost = (totalTokens / 1000) * costPer1k;
-      if (isFree) tokenStats.estimatedSavingsUsd += cost;
-      else tokenStats.estimatedCostUsd += cost;
-
-      if (!tokenStats.modelBreakdown[targetModel]) tokenStats.modelBreakdown[targetModel] = 0;
-      tokenStats.modelBreakdown[targetModel] += totalTokens;
-
-      memoryPipeline.recordTask(keyObj.provider, messages[messages.length - 1]?.content || '', fullText, totalTokens);
-
-      if (onEnd) onEnd({
-        promptTokens,
-        completionTokens,
-        reasoningTokens,
-        totalTokens,
-        ttftMs,
-        tps,
-        durationMs,
-        fullText,
-        reasoningText,
-      });
-    });
-  });
-
-  // TTFT cutoff: fail over to another key if no first token in time. Scaled to what THIS
-  // provider normally does rather than a flat 9s for everyone — a stalled Groq request
-  // used to burn nine seconds of dead air before a failover that was always going to
-  // happen. Falls back to the full 9s until the provider has produced real samples.
-  const TTFT_CUTOFF_MS = routingEngine.ttftBudgetMs(P);
-  const fastCutoffTimer = setTimeout(() => {
-    if (!ttftRecorded && !aborted) {
-      logger.warn('TTFT cutoff', { keyId: keyObj.id, provider: keyObj.provider });
-      aborted = true;
-      try { req.destroy(); } catch (e) {}
-      keysManager.reportKeyResult(keyObj, false, 408, TTFT_CUTOFF_MS);
-      try { providerHealth.record(keyObj.provider, false, TTFT_CUTOFF_MS); } catch (e) {}
-      const err = new Error(`Key ${keyObj.id} delayed TTFT (>${TTFT_CUTOFF_MS}ms)`);
-      err.statusCode = 408;
-      err.latencyMs = TTFT_CUTOFF_MS;
-      triggerFallback(err);
-    }
-  }, TTFT_CUTOFF_MS);
-
-  // Single-shot: this call tries exactly one (key, model). On any failure it hands the
-  // error to onError ONCE and lets the endpoint pick the next provider with a model that
-  // actually belongs to it. (The old in-here cascade reused the primary model on the wrong
-  // provider — e.g. a "groq/*" model on NVIDIA — which 404'd and looped forever.)
-  function triggerFallback(err) {
-    if (settled) return;
-    settled = true;
-    clearTimeout(fastCutoffTimer);
-    if (onError) onError(err);
-  }
-
-  req.on('error', (err) => {
-    if (aborted) return;
-    clearTimeout(fastCutoffTimer);
-    keysManager.reportKeyResult(keyObj, false, 500, Date.now() - startTime);
-    err.statusCode = err.statusCode || 500;
-    err.latencyMs = Date.now() - startTime;
-    triggerFallback(err);
-  });
-
-  req.on('timeout', () => {
-    if (aborted) return;
-    clearTimeout(fastCutoffTimer);
-    try { req.destroy(); } catch (e) {}
-    keysManager.reportKeyResult(keyObj, false, 408, Date.now() - startTime);
-    const err = new Error(`Key ${keyObj.id} socket timeout`);
-    err.statusCode = 408;
-    err.latencyMs = Date.now() - startTime;
-    triggerFallback(err);
-  });
-
-  req.write(reqBody);
-  req.end();
-}
+// Auto mode no longer pins a model. It used to resolve "auto" to one hardcoded NVIDIA
+// model (end-of-life since 2026-08-26) or a Groq id that no longer exists, which bypassed
+// the 12-factor router entirely; the router now picks provider and model from the live
+// catalog. Streaming, failover and accounting live in server/llm/.
+const temperatureFor = (mode) => (mode === 'build' ? 0.1 : 0.2);
 
 // ─── Conversation adapter ────────────────────────────────────────────────────
 // Unifies two backing stores behind one interface: a project chat (Antigravity-style
@@ -481,10 +184,10 @@ async function gatherRetrievedContext(projectId, message, { code = 6, kb = 3 } =
 
 // ─── REST APIs ──────────────────────────────────────────────────────────────
 
-// 1. Key Health & Sync
+// 1. Key health — every visible key, in parallel, without spending completion quota.
 app.get('/api/keys/health', async (req, res) => {
   try {
-    const results = await keysManager.syncAndCheckKeys();
+    const results = await keyHealth.checkAll(req.owner);
     res.json({ success: true, count: results.length, keys: results });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -494,7 +197,7 @@ app.get('/api/keys/health', async (req, res) => {
 // 2. Ollama Models Auto-Discovery
 app.get('/api/ollama/models', (req, res) => {
   const options = {
-    hostname: 'localhost',
+    hostname: '127.0.0.1',   // not 'localhost': Node's IPv6/IPv4 race surfaces as AggregateError
     port: 11434,
     path: '/api/tags',
     method: 'GET',
@@ -523,14 +226,23 @@ app.get('/api/ollama/models', (req, res) => {
   reqOllama.end();
 });
 
-// 3. Key Stats
+// 3. Key stats (sidebar / mobile) — from the registry, masked.
 app.get('/api/keys/stats', (req, res) => {
-  res.json({ success: true, keys: keysManager.getKeyStats() });
+  const keys = [];
+  for (const [provider, rows] of Object.entries(providerRegistry.describe(req.owner))) {
+    for (const r of rows) {
+      keys.push({
+        id: r.id, name: r.label || r.id, provider, masked: r.masked, source: r.source, mine: r.mine,
+        status: r.status === 'ready' ? 'healthy' : r.status, latencyMs: r.latencyMs, calls: r.calls, errors: r.errors,
+      });
+    }
+  }
+  res.json({ success: true, keys });
 });
 
-// 4. Token Stats
+// 4. Token stats — legacy shape, now computed from the persistent usage ledger.
 app.get('/api/tokens/stats', (req, res) => {
-  res.json({ success: true, stats: tokenStats });
+  res.json({ success: true, stats: ledger.legacyStats(req.session ? req.session.userId : undefined) });
 });
 
 // 5. Memory Pipeline State
@@ -653,81 +365,62 @@ app.get('/api/rate-limiter', (req, res) => {
   res.json({ success: true, stats: rateLimiter.getStats() });
 });
 
-// 12. Simple Metrics Endpoint (Prometheus-compatible text format)
+// 12. Prometheus-style metrics, from the usage ledger.
 app.get('/api/metrics', (req, res) => {
   const cacheStats = responseCache.getStats();
   const sessionStats = sessionManager.getStats();
   const rateStats = rateLimiter.getStats();
   const providerData = providerRouter.getRouteStats();
+  const day = ledger.summary({ range: '24h' }).totals;
+  const legacy = ledger.legacyStats();
   const lines = [
-    '# HELP swarm_total_requests Total requests processed',
+    '# HELP swarm_total_requests Completed model calls (90d)',
     '# TYPE swarm_total_requests counter',
-    `swarm_total_requests ${tokenStats.totalRequests}`,
-    `swarm_cached_requests ${tokenStats.totalCachedRequests}`,
-    `swarm_rate_limited ${tokenStats.totalRateLimited}`,
-    `swarm_failovers ${tokenStats.totalFailovers}`,
-    '# HELP swarm_total_tokens Total tokens processed',
+    `swarm_total_requests ${legacy.totalRequests}`,
+    `swarm_cached_requests ${legacy.totalCachedRequests}`,
+    `swarm_rate_limited ${legacy.totalRateLimited}`,
+    `swarm_failovers ${legacy.totalFailovers}`,
+    '# HELP swarm_total_tokens Tokens processed (90d)',
     '# TYPE swarm_total_tokens counter',
-    `swarm_total_tokens ${tokenStats.totalTokens}`,
-    `swarm_prompt_tokens ${tokenStats.totalPromptTokens}`,
-    `swarm_completion_tokens ${tokenStats.totalCompletionTokens}`,
+    `swarm_total_tokens ${legacy.totalTokens}`,
+    `swarm_prompt_tokens ${legacy.totalPromptTokens}`,
+    `swarm_completion_tokens ${legacy.totalCompletionTokens}`,
+    `swarm_tokens_24h ${day.totalTokens}`,
+    `swarm_exact_usage_share_24h ${day.exactShare.toFixed(3)}`,
+    `swarm_cost_usd_24h ${day.costUsd}`,
     '# HELP swarm_active_sessions Active sessions',
     '# TYPE swarm_active_sessions gauge',
     `swarm_active_sessions ${sessionStats.activeSessions}`,
-    '# HELP swarm_cache_size Current cache size',
-    '# TYPE swarm_cache_size gauge',
     `swarm_cache_size ${cacheStats.size}`,
-    '# HELP swarm_cache_hits Total cache hits',
-    '# TYPE swarm_cache_hits counter',
     `swarm_cache_hits ${cacheStats.hits}`,
-    '# HELP swarm_cache_misses Total cache misses',
-    '# TYPE swarm_cache_misses counter',
     `swarm_cache_misses ${cacheStats.misses}`,
-    '# HELP swarm_cache_hit_rate Cache hit rate',
-    '# TYPE swarm_cache_hit_rate gauge',
-    `swarm_cache_hit_rate ${cacheStats.hitRate}`,
-    '# HELP swarm_rate_limiter_utilization Rate limiter utilization',
-    '# TYPE swarm_rate_limiter_utilization gauge',
-    ...Object.entries(rateStats).filter(([k]) => k !== 'perKey').flatMap(([k, v]) => [
-      `swarm_rate_limit_utilization{pool="${k}"} ${v.utilization}`,
-    ]),
-    '# HELP swarm_provider_status Provider health status',
-    '# TYPE swarm_provider_status gauge',
+    `swarm_cache_hit_rate ${parseFloat(cacheStats.hitRate) || 0}`,
+    ...Object.entries(rateStats).filter(([k]) => k !== 'perKey').map(([k, v]) => `swarm_rate_limit_utilization{pool="${k}"} ${v.utilization}`),
     ...Object.entries(providerData.providers).map(([k, v]) =>
-      `swarm_provider_status{provider="${k}"} ${v.status === 'healthy' ? 1 : v.status === 'degraded' ? 0.5 : 0}`
-    ),
-    '# HELP swarm_estimated_savings_usd Estimated savings from free tiers',
-    '# TYPE swarm_estimated_savings_usd gauge',
-    `swarm_estimated_savings_usd ${tokenStats.estimatedSavingsUsd.toFixed(4)}`,
-    '# HELP swarm_provider_breakdown Requests per provider',
-    '# TYPE swarm_provider_breakdown counter',
-    ...Object.entries(tokenStats.providerBreakdown).map(([k, v]) =>
-      `swarm_provider_requests{provider="${k}"} ${v.requests}`
-    ),
+      `swarm_provider_status{provider="${k}"} ${v.status === 'healthy' ? 1 : v.status === 'degraded' ? 0.5 : 0}`),
+    ...Object.entries(legacy.providerBreakdown).map(([k, v]) => `swarm_provider_requests{provider="${k}"} ${v.requests}`),
   ];
   res.set('Content-Type', 'text/plain; version=0.0.4');
   res.send(lines.join('\n'));
 });
 
 // ─── Provider-Routed SSE Streaming Chat Endpoint ───────────────────────────
+// Builds the prompt (system + memory + RAG + history, compressed), serves identical
+// repeats from the response cache, and otherwise hands the request to the gateway, which
+// routes, streams, fails over and records usage. This handler only translates gateway
+// events into the SSE protocol the clients speak.
 app.post('/api/chat/stream', async (req, res) => {
-  const { message, mode = 'plan', model: rawModel = 'auto', history = [] } = req.body;
-
-  if (!message) {
+  const { message, mode = 'simple', model: rawModel = 'auto', history = [] } = req.body || {};
+  if (!message || typeof message !== 'string') {
     return res.status(400).json({ error: 'Message is required' });
   }
 
-  // ── Conversation (project chat or session) ───────────────────────────────
   const convo = resolveConvo(req, mode, rawModel);
   convo.append('user', message, { mode });
 
-  // ── SSE Headers ──────────────────────────────────────────────────────────
-  // Deferred until the route is known so the routing decision can ride out on a header
-  // the way OmniRoute does it — a client that never reads the SSE body can still see
-  // which provider answered and why. Nothing writes to `res` before openSSE().
+  // Headers are deferred until the route is known, so the routing decision can ride out
+  // on X-Swarm-Decision for clients that never read the SSE body.
   let sseOpen = false;
-  // Frame-batched writer: control events and the first token go out immediately, the
-  // rest ride a ~16ms boundary instead of one syscall per token.
   const sse = new SSEWriter(res);
   const openSSE = (extra = {}) => {
     if (sseOpen) return;
@@ -736,351 +429,136 @@ app.post('/api/chat/stream', async (req, res) => {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
-    for (const [k, v] of Object.entries(extra)) {
-      if (v != null) res.setHeader(k, String(v).slice(0, 900));
-    }
+    for (const [k, v] of Object.entries(extra)) if (v != null) res.setHeader(k, String(v).slice(0, 900));
     res.flushHeaders();
   };
 
-  // A client that navigates away mid-stream should not leave frames queued behind it.
-  res.on('close', () => { try { sse.end(); } catch (e) {} });
+  // A client that stops or navigates away cancels the upstream request too — it used to
+  // keep generating (and spending the key's quota) for an answer nobody would read.
+  const abort = new AbortController();
+  let finished = false;
+  res.on('close', () => { if (!finished) abort.abort(); try { sse.end(); } catch (e) {} });
 
-  // ── Resolve Model (Auto Mode Support) ────────────────────────────────────
-  const resolved = resolveModel(mode, rawModel, message);
-  let resolvedModel = resolved.model;
-  const temperature = resolved.temperature;
-  const isAutoMode = rawModel === 'auto';
-
-  // ── Build Messages ───────────────────────────────────────────────────────
-  const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.plan;
+  const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.simple;
   const globalContext = memoryPipeline.getContextHeader(mode);
-
   const cachedPlan = convo.getCachedPlan();
-  let sessionContext = '';
-  if (cachedPlan && mode === 'build') {
-    sessionContext = `\n- SESSION CACHED PLAN:\n${cachedPlan.planText.substring(0, 1500)}`;
-  }
+  const sessionContext = cachedPlan && mode === 'build'
+    ? `\n- SESSION CACHED PLAN:\n${String(cachedPlan.planText || cachedPlan).substring(0, 1500)}` : '';
 
-  // ── RAG: retrieve codebase + knowledge-base context (Simple mode & project chats) ──
   let retrievedContext = '';
   if (mode === 'simple' || convo.projectId) {
     retrievedContext = await gatherRetrievedContext(convo.projectId, message);
   }
   const ragBlock = retrievedContext ? `\n\n${retrievedContext}` : '';
-
   const systemContent = `${sysPrompt}\n\n${globalContext}${sessionContext}${ragBlock}`;
 
-  let cleanHistory = [];
-  const convoHistory = convo.kind === 'none' ? (history || []) : convo.getHistory();
-  cleanHistory = convoHistory.filter(h => (h.role === 'user' || h.role === 'assistant') && (!h.mode || h.mode === mode));
-  if (cleanHistory.length > 0 && cleanHistory[cleanHistory.length - 1].content === message) {
-    cleanHistory = cleanHistory.slice(0, -1);
-  }
-
+  const convoHistory = convo.kind === 'none' ? (Array.isArray(history) ? history : []) : convo.getHistory();
+  let cleanHistory = convoHistory.filter((h) => (h.role === 'user' || h.role === 'assistant') && (!h.mode || h.mode === mode));
+  if (cleanHistory.length && cleanHistory[cleanHistory.length - 1].content === message) cleanHistory = cleanHistory.slice(0, -1);
   const rawMessages = [
     { role: 'system', content: systemContent },
-    ...cleanHistory.slice(-6),
-    { role: 'user', content: message }
+    ...cleanHistory.slice(-6).map((h) => ({ role: h.role, content: h.content })),
+    { role: 'user', content: message },
   ];
 
-  // ── Compress ─────────────────────────────────────────────────────────────
-  // Before the cache lookup, so the cache key is computed on what we actually send.
-  // Off via the x-compression header when a caller needs byte-exact history.
+  // Compress before the cache lookup, so the cache key is what we actually send.
   const compression = compressor.compress(rawMessages, { mode: req.headers['x-compression'] });
   const formattedMessages = compression.messages;
+  const temperature = temperatureFor(mode);
+  const savedTokens = compression.stats ? (compression.stats.savedTokens || Math.round((compression.stats.savedChars || 0) / 4)) : 0;
 
-  // ── Check Cache ──────────────────────────────────────────────────────────
-  const cachedResponse = await responseCache.get(formattedMessages, resolvedModel, mode, temperature);
-
-  if (cachedResponse) {
-    tokenStats.totalCachedRequests++;
-    const stats = cachedResponse.stats;
+  const cachedResponse = await responseCache.get(formattedMessages, rawModel, mode, temperature);
+  if (cachedResponse && cachedResponse.fullText) {
     openSSE({ 'X-Swarm-Decision': 'strategy=cache; provider=cache; score=1' });
-    sse.send({
-      type: 'meta',
-      cached: true,
-      keyId: 'cache',
-      keyName: 'Response Cache',
-      provider: 'cache',
-      model: rawModel,
-      sessionId: convo.id,
-      projectId: convo.projectId,
-      chatId: convo.chatId,
-    });
-
+    sse.send({ type: 'meta', cached: true, provider: 'cache', model: cachedResponse.model || rawModel, sessionId: convo.id, projectId: convo.projectId, chatId: convo.chatId });
     const text = cachedResponse.fullText;
     const chunkSize = Math.max(1, Math.floor(text.length / 20));
-    for (let i = 0; i < text.length; i += chunkSize) {
-      sse.send({ type: 'chunk', content: text.substring(i, i + chunkSize), ttftMs: 0 });
-    }
-
-    sse.send({
-      type: 'done',
-      cached: true,
-      stats: { ...stats, ttftMs: 0, tps: 0, cached: true }
+    for (let i = 0; i < text.length; i += chunkSize) sse.send({ type: 'chunk', content: text.substring(i, i + chunkSize) });
+    const st = cachedResponse.stats || {};
+    ledger.record({
+      kind: 'chat', provider: 'cache', model: cachedResponse.model || rawModel, mode, owner: req.owner, ok: true, cached: true,
+      exact: false, chatId: convo.chatId || convo.id,
     });
-    // Persist the cached answer into the conversation so history stays consistent.
+    sse.send({ type: 'done', cached: true, stats: { ...st, ttftMs: 0, tps: 0, cached: true, savedTokens: st.totalTokens || 0 } });
     convo.append('assistant', text, { mode, cached: true });
+    finished = true;
     sse.end();
     return;
   }
 
-  // ── Provider-Routed Key Selection ────────────────────────────────────────
-  // Strategy is per-request: the x-routing-strategy header (or a body field) overrides
-  // ROUTING_STRATEGY for this call only, so a client can ask for cheapest or lowest
-  // latency without reconfiguring the server.
-  const requestedStrategy = req.headers['x-routing-strategy'] || req.body.strategy || undefined;
-  const triedProviders = [];
-
-  // In auto mode `resolvedModel` is a suggestion the server derived, not a user pin — and
-  // passing it in pins the route to whichever provider owns that model, which would make
-  // an explicitly requested strategy inert. So: an explicit strategy outranks an
-  // auto-derived model, a user-pinned model outranks everything, and with neither the
-  // behaviour is unchanged.
-  const strategyDrivesRoute = isAutoMode && !!requestedStrategy;
-  const route = providerRouter.selectProvider(
-    mode, message,
-    strategyDrivesRoute ? 'auto' : resolvedModel,
-    { strategy: requestedStrategy },
-  );
-  if (!route) {
-    openSSE({ 'X-Swarm-Decision': 'strategy=none; provider=none; reason=no-eligible-provider' });
-    sse.send({ error: 'No healthy provider available. All providers are down or rate limited.' });
-    sse.end();
-    logger.error('No provider available', { mode, model: rawModel, sessionId: convo.id });
-    return;
-  }
-
-  // Mutable current route — failover reassigns these in place so the retry uses the new
-  // provider AND a model that belongs to it.
-  let { keyObj, providerName, task, model: routedModel } = route;
-  let decision = route.decision || null;
-  triedProviders.push(providerName);
-  // Keep the explicitly resolved model (verified-available). Adopt the router's model
-  // when we don't have one, or when a strategy chose the provider — the auto-derived
-  // model belongs to a provider the strategy may not have picked.
-  if (!resolvedModel || resolvedModel === 'auto' || strategyDrivesRoute) resolvedModel = routedModel;
-
-  // ── Coordinated, bounded failover ────────────────────────────────────────
-  // Single authority: on any upstream failure, move to the next UNTRIED key and a model
-  // that provider actually serves. Bounded by MAX_FAILOVERS and the tried-key set, so a
-  // failing provider can never loop forever (this was the "Failover storm" root cause).
-  const triedKeyIds = new Set([keyObj.id]);
-  const MAX_FAILOVERS = 5;
-  let failovers = 0;
-
-  // Safe per-provider defaults, mirroring llm-call's PROVIDER_CONFIG — used only when the
-  // router can't supply a provider-correct model for a scanned fallback key.
-  const DEFAULT_MODEL = {
-    groq: 'groq/llama-3.3-70b-versatile',
-    gemini: 'gemini-2.0-flash',
-    nvidia: 'meta/llama-3.1-70b-instruct',
-    ollama: 'ollama/llama3.1',
-    hf: 'meta-llama/Llama-3.3-70B-Instruct',
-    openrouter: 'meta-llama/llama-3.1-70b-instruct',
-    moonshot: 'kimi-k3',
-    cohere: 'command-r-plus',
-    claude: 'claude-sonnet-4-20250514',
-  };
-
-  const computeSupportsReasoning = (m) => {
-    const s = (m || '').toLowerCase();
-    return s.includes('deepseek-r1') || s.includes('deepseek-reasoner') || s.includes('nemotron-super');
-  };
-
-  // Guarantee the model string belongs to the chosen provider (never a groq/* id on NVIDIA).
-  const reconcileModel = (r) => {
-    if (r.providerName === 'ollama') {
-      const best = (providerHealth.bestOllamaModel && providerHealth.bestOllamaModel('coder')) || 'llama3.1';
-      return 'ollama/' + String(r.model || best).replace(/^ollama\//, '');
-    }
-    return r.model || DEFAULT_MODEL[r.providerName];
-  };
-
-  // Next untried, non-errored route. Prefer the router's health-aware pick; else scan
-  // providers in resilience order.
-  // Ask the engine again with the already-tried providers excluded, so the circuit
-  // breaker and per-model lockouts recorded by the failure we are reacting to actually
-  // shape the next pick. The flat scan below stays as a last resort for the case where
-  // every scored candidate is gated but a usable key still exists.
-  const pickNextRoute = () => {
-    const r = providerRouter.selectProvider(mode, message, rawModel, {
-      strategy: requestedStrategy,
-      exclude: triedProviders,
-    });
-    if (r && r.keyObj && !triedKeyIds.has(r.keyObj.id)) return r;
-    for (const p of ['groq', 'gemini', 'moonshot', 'nvidia', 'cohere', 'ollama', 'claude', 'hf', 'openrouter']) {
-      if (triedProviders.includes(p)) continue;
-      const k = keysManager.keys.find(x => x.provider === p && x.status !== 'error' && !triedKeyIds.has(x.id));
-      if (k) return { keyObj: k, providerName: p, task, model: DEFAULT_MODEL[p] || k.recommendedModel };
-    }
-    return null;
-  };
-
-  const sendMeta = () => {
-    sse.send({
-      type: 'meta',
-      keyId: keyObj.id,
-      keyName: keyObj.name,
-      capability: keyObj.capability || task.label,
-      provider: providerName,
-      maskedKey: keyObj.masked,
-      model: resolvedModel,
-      sessionId: convo.id,
-      projectId: convo.projectId,
-      chatId: convo.chatId,
-      supportsReasoning: computeSupportsReasoning(resolvedModel),
-      autoMode: isAutoMode,
-      taskType: task.label,
-      compression: compression.stats,
-      // Why this provider — strategy, score and the runners-up it beat.
-      decision: decision ? {
-        strategy: decision.strategy,
-        score: decision.score,
-        rationale: decision.rationale,
-        candidates: decision.candidates,
-        rejected: decision.rejected,
-      } : null,
-    });
-  };
-
-  // ── Rate Limit Check ─────────────────────────────────────────────────────
-  if (!rateLimiter.canProceed(providerName, keyObj.id)) {
-    tokenStats.totalRateLimited++;
-    sse.send({
-      type: 'info',
-      message: `Rate limit applied for ${providerName}, waiting...`,
-    });
-  }
-
-  // ── Send Metadata Event ──────────────────────────────────────────────────
-  openSSE({
-    'X-Swarm-Decision': routingEngine.headerFor({ ...(decision || {}), model: resolvedModel }),
-    'X-Swarm-Compression': compressor.headerFor(compression.stats),
-  });
-  sendMeta();
-
-  // ── Stream LLM with Rate Limiting & Auto-Failover ────────────────────────
-  let fullResponseText = '';
-  let reasoningTokensCount = 0;
+  const strategy = req.headers['x-routing-strategy'] || req.body.strategy || undefined;
+  let fullText = '';
   let reasoningStarted = false;
-
-  const attemptStream = () => {
-    streamLLM({
-      keyObj,
-      model: resolvedModel,
-      messages: formattedMessages,
-      temperature,
-      onReasoning: (reasoningContent, ttftMs) => {
-        if (!reasoningStarted) {
-          reasoningStarted = true;
-          sse.send({ type: 'reasoning_start' });
-        }
-        reasoningTokensCount++;
-        sse.send({ type: 'reasoning_token', content: reasoningContent, ttftMs });
-      },
-      onThinkingEnd: (reasoningText, ttftMs) => {
-        sse.send({
-          type: 'reasoning_end',
-          totalReasoningTokens: reasoningTokensCount,
-          reasoningText,
-        });
-      },
-      onChunk: (chunk, ttftMs) => {
-        fullResponseText += chunk;
-        sse.send({ type: 'chunk', content: chunk, ttftMs });
-      },
-      onError: (err) => {
-        tokenStats.totalFailovers++;
-        rateLimiter.recordFailure(providerName, keyObj.id);
-        // One call, and every resilience layer learns from it: the circuit breaker sees
-        // the provider failure, the lockout registry sees whether it was this *model*
-        // that was rejected, and the latency EWMA absorbs the cost.
-        providerRouter.recordResult(providerName, resolvedModel, {
-          ok: false,
-          statusCode: err.statusCode || 0,
-          retryAfterMs: err.retryAfterMs || 0,
-          latencyMs: err.latencyMs || 0,
-          error: err.message,
-          taskLabel: task.label,
-        });
-
-        // Already streamed part of an answer? Never restart — that duplicates/garbles the
-        // reply. End cleanly with whatever we have.
-        if (fullResponseText || reasoningStarted) {
-          logger.warn('Upstream error mid-stream; finishing with partial answer', { provider: providerName, error: (err.message || '').slice(0, 80) });
-          if (fullResponseText) convo.append('assistant', fullResponseText, { mode, partial: true });
-          sse.send({ type: 'done', stats: { partial: true }, provider: providerName });
-          return sse.end();
-        }
-
-        const next = failovers < MAX_FAILOVERS ? pickNextRoute() : null;
-        if (next) {
-          failovers++;
-          triedKeyIds.add(next.keyObj.id);
-          keyObj = next.keyObj;
-          providerName = next.providerName;
-          if (!triedProviders.includes(providerName)) triedProviders.push(providerName);
-          task = next.task || task;
-          decision = next.decision || null;
-          resolvedModel = reconcileModel(next);
-          logger.warn('Auto-failover', { to: keyObj.id, provider: providerName, model: resolvedModel, attempt: failovers, error: (err.message || '').slice(0, 80) });
-          sse.send({ type: 'info', message: `Failover → ${providerName} (${resolvedModel})` });
-          sendMeta();          // update the UI badge to the provider actually answering
-          attemptStream();
-        } else {
-          logger.error('All providers failed', { tried: [...triedKeyIds], failovers, error: err.message, sessionId: convo.id });
-          sse.send({ error: `All providers unavailable after ${failovers} failover attempt(s). Last error: ${err.message}` });
-          sse.end();
+  let reasoningChunks = 0;
+  try {
+    const out = await gateway.complete({
+      mode, message, messages: formattedMessages, model: rawModel, strategy, temperature,
+      signal: abort.signal, kind: 'chat', chatId: convo.chatId || convo.id, compressionSaved: savedTokens,
+      onEvent: (ev) => {
+        if (ev.type === 'route') {
+          openSSE({
+            'X-Swarm-Decision': routingEngine.headerFor({ ...(ev.decision || {}), provider: ev.provider, model: ev.model }),
+            'X-Swarm-Compression': compressor.headerFor(compression.stats),
+          });
+          sse.send({
+            type: 'meta', provider: ev.provider, model: ev.model, keyId: ev.account, maskedKey: ev.masked,
+            sessionId: convo.id, projectId: convo.projectId, chatId: convo.chatId, autoMode: rawModel === 'auto',
+            taskType: ev.task, failover: ev.failover, compression: compression.stats,
+            decision: ev.decision ? {
+              strategy: ev.decision.strategy, score: ev.decision.score, rationale: ev.decision.rationale,
+              candidates: ev.decision.candidates, rejected: ev.decision.rejected,
+            } : null,
+          });
+        } else if (ev.type === 'token') {
+          fullText += ev.text;
+          sse.send({ type: 'chunk', content: ev.text });
+        } else if (ev.type === 'reasoning') {
+          if (!reasoningStarted) { reasoningStarted = true; sse.send({ type: 'reasoning_start' }); }
+          reasoningChunks++;
+          sse.send({ type: 'reasoning_token', content: ev.text });
+        } else if (ev.type === 'info') {
+          sse.send({ type: 'info', message: ev.message });
         }
       },
-      onEnd: (stats) => {
-        rateLimiter.recordSuccess(providerName, keyObj.id);
-        // Success closes the circuit, clears any lockout on this model, feeds the
-        // latency EWMA and makes this the last-known-good path for the task type.
-        providerRouter.recordResult(providerName, resolvedModel, {
-          ok: true,
-          latencyMs: stats.ttftMs || stats.durationMs || 0,
-          taskLabel: task.label,
-        });
-
-        if (reasoningStarted && !stats.reasoningText) {
-          sse.send({ type: 'reasoning_end', totalReasoningTokens: reasoningTokensCount });
-        }
-
-        const fullStats = { ...stats, tps: stats.tps || 0, ttftMs: stats.ttftMs || 0 };
-
-        if (mode === 'plan' || mode === 'swarm') {
-          memoryPipeline.setLastPlan(fullResponseText);
-          convo.setCachedPlan(fullResponseText);
-        }
-
-        convo.append('assistant', fullResponseText, { mode, tokens: stats.totalTokens });
-
-        // Long-term vector memory: fold this exchange into the project's index so future
-        // turns in any chat of this project can retrieve it.
-        if (convo.projectId && fullResponseText) {
-          projectManager.remember(convo.projectId, `Q: ${message}\nA: ${fullResponseText.slice(0, 1500)}`, { chatId: convo.chatId });
-        }
-
-        responseCache.set(formattedMessages, resolvedModel, mode, temperature, {
-          fullText: fullResponseText,
-          stats: fullStats,
-        }).catch(() => {});
-
-        if (!tokenStats.providerBreakdown[providerName]) {
-          tokenStats.providerBreakdown[providerName] = { requests: 0, tokens: 0, failovers: 0 };
-        }
-        tokenStats.providerBreakdown[providerName].requests++;
-        tokenStats.providerBreakdown[providerName].tokens += stats.totalTokens || 0;
-
-        sse.send({ type: 'done', stats: fullStats, provider: providerName });
-        sse.end();
-      }
     });
-  };
 
-  attemptStream();
+    if (reasoningStarted) sse.send({ type: 'reasoning_end', totalReasoningTokens: out.usage.reasoningTokens || reasoningChunks });
+    const u = out.usage || {};
+    const stats = {
+      promptTokens: u.promptTokens || 0, completionTokens: u.completionTokens || 0,
+      reasoningTokens: u.reasoningTokens || 0, cachedTokens: u.cachedTokens || 0,
+      totalTokens: (u.promptTokens || 0) + (u.completionTokens || 0), exact: !!u.exact,
+      ttftMs: out.ttftMs || 0, tps: out.tps || 0, durationMs: out.durationMs || 0,
+      costUsd: out.costUsd || 0, failovers: out.failovers || 0, savedTokens, partial: !!out.partial,
+    };
+    const text = out.text || fullText;
+
+    if (!out.partial && (mode === 'plan' || mode === 'swarm')) {
+      memoryPipeline.setLastPlan(text);
+      convo.setCachedPlan(text);
+    }
+    convo.append('assistant', text, { mode, tokens: stats.totalTokens, provider: out.provider, model: out.model, partial: !!out.partial });
+    memoryPipeline.recordTask(out.provider, message, text, stats.totalTokens);
+    // Long-term vector memory: fold this exchange into the project's index.
+    if (convo.projectId && text) {
+      projectManager.remember(convo.projectId, `Q: ${message}\nA: ${text.slice(0, 1500)}`, { chatId: convo.chatId });
+    }
+    if (!out.partial && text) {
+      responseCache.set(formattedMessages, rawModel, mode, temperature, { fullText: text, stats, model: out.model }).catch(() => {});
+    }
+    sse.send({ type: 'done', stats, provider: out.provider, model: out.model, partial: !!out.partial, error: undefined });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      if (fullText) convo.append('assistant', fullText, { mode, partial: true });
+      return;
+    }
+    logger.error('Chat failed', { error: err.message, code: err.code, chatId: convo.chatId || convo.id });
+    openSSE({ 'X-Swarm-Decision': `strategy=none; provider=none; reason=${err.code || 'error'}` });
+    sse.send({ type: 'error', error: err.message, code: err.code || 'ERROR' });
+  } finally {
+    finished = true;
+    sse.end();
+  }
 });
 
 // ─── MoA Pipeline Streaming Endpoint ─────────────────────────────────────────
@@ -1159,7 +637,7 @@ app.post('/api/moa/stream', async (req, res) => {
     const cachedMoa = await responseCache.get(moaCacheMsgs, moaCacheModel, 'moa', 0);
     if (cachedMoa && cachedMoa.fullText) {
       clearInterval(heartbeat);
-      tokenStats.totalCachedRequests++;
+      ledger.record({ kind: 'moa', provider: 'cache', model: moaCacheModel, mode: 'moa', owner: req.owner, ok: true, cached: true });
       const finalText = cachedMoa.fullText;
       writeEvent({ type: 'moa_status', stage: 'cache', message: '⚡ Instant replay — identical request served from cache' });
       writeEvent({ type: 'moa_plan', tasks: cachedMoa.tasks || [], thinking: 'Served from cache (identical request).' });
@@ -1258,24 +736,13 @@ app.post('/api/moa/stream', async (req, res) => {
       }).catch(() => {});
     }
 
-    // ── Roll MoA usage into the shared HUD stats (chars/4 ≈ tokens) ───────────
+    // Per-agent calls are recorded in the usage ledger by llm-call (exact counts where the
+    // provider reports them). These figures only drive the run's own summary line.
     const nowMs = Date.now();
-    const promptTokens = Math.ceil(JSON.stringify({ message, history }).length / 4);
     const completionTokens = Math.ceil((genChars + reasoningChars) / 4);
-    const totalTokens = promptTokens + completionTokens;
+    const totalTokens = Math.ceil(JSON.stringify({ message, history }).length / 4) + completionTokens;
     const ttftMs = firstTokenAt ? firstTokenAt - startedAt : 0;
-    const genSec = Math.max(0.1, (nowMs - (firstTokenAt || startedAt)) / 1000);
-    const tps = Math.round(completionTokens / genSec);
-    const usingNvidia = !modelPref || modelPref.provider === 'nvidia';
-    tokenStats.lastTtftMs = ttftMs;
-    tokenStats.lastTps = tps;
-    tokenStats.totalPromptTokens += promptTokens;
-    tokenStats.totalCompletionTokens += completionTokens;
-    tokenStats.totalTokens += totalTokens;
-    tokenStats.totalRequests++;
-    const cost = (totalTokens / 1000) * 0.0015;
-    if (usingNvidia || modelPref.provider === 'ollama') tokenStats.estimatedSavingsUsd += cost;
-    else tokenStats.estimatedCostUsd += cost;
+    const tps = Math.round(completionTokens / Math.max(0.1, (nowMs - (firstTokenAt || startedAt)) / 1000));
 
     writeEvent({
       type: 'moa_done',
@@ -1478,26 +945,18 @@ app.delete('/api/projects/:id/chats/:chatId', (req, res) => {
   res.json({ success: true });
 });
 
-// ─── Provider & Account Management ───────────────────────────────────────────
+// ─── Provider & Account Management (legacy endpoints; /api/keys is the new surface) ──
 app.get('/api/providers/accounts', (req, res) => {
-  res.json({ success: true, stats: providerRegistry.getStats() });
+  res.json({ success: true, stats: providerRegistry.describe(req.owner) });
 });
 
-app.post('/api/providers/keys', (req, res) => {
-  const { provider, key } = req.body;
-  if (!provider || !key) return res.status(400).json({ success: false, error: 'Missing provider or key' });
-  const acct = providerRegistry.addKey(provider, key);
-  if (!acct) return res.status(400).json({ success: false, error: 'Key already exists' });
-  res.json({ success: true, account: acct });
-});
+// Same rules as POST /api/keys: account vault when signed in, .env from this machine.
+app.post('/api/providers/keys', account.addKeyHandler);
 
 app.delete('/api/providers/keys/:id', (req, res) => {
-  const { id } = req.params;
-  const { provider } = req.query;
-  if (!provider || !id) return res.status(400).json({ success: false, error: 'Missing provider or id' });
-  const removed = providerRegistry.removeKey(provider, id);
-  if (!removed) return res.status(404).json({ success: false, error: 'Account not found' });
-  res.json({ success: true });
+  if (!req.query.provider) return res.status(400).json({ success: false, error: 'Missing provider' });
+  req.params.provider = String(req.query.provider);
+  account.deleteKeyHandler(req, res);
 });
 
 app.get('/api/providers/usage', (req, res) => {
@@ -1652,66 +1111,32 @@ app.post('/api/dispatch', async (req, res) => {
 
   res.json({ success: true, task: { id, status: 'queued' } });
 
-  // Execute in background
+  // Execute in background, through the same gateway as interactive chat — routing,
+  // failover and usage accounting included (dispatch used to try one key and give up).
   task.status = 'running';
-  try {
-    const resolved = resolveModel(mode, model, message);
-    const route = providerRouter.selectProvider(mode, message, resolved.model);
-    if (!route) { task.status = 'error'; task.result = 'No provider available'; return; }
-
-    task.provider = route.providerName;
-    task.usedModel = resolved.model || route.model;
-
-    const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.simple;
-    const messages = [
-      { role: 'system', content: sysPrompt },
-      { role: 'user', content: message },
-    ];
-
-    let fullText = '';
-    let reasoningText = '';
-    const stats = await new Promise((resolve, reject) => {
-      streamLLM({
-        keyObj: route.keyObj,
-        model: resolved.model || route.model,
-        messages,
-        temperature: resolved.temperature,
-        onReasoning: (chunk) => { reasoningText += chunk; },
-        onChunk: (chunk) => { fullText += chunk; },
-        onError: (err) => reject(err),
-        onEnd: (st) => resolve(st),
-      });
-    });
-
+  const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.simple;
+  gateway.complete({
+    mode, message, model, kind: 'dispatch', temperature: temperatureFor(mode),
+    messages: [{ role: 'system', content: sysPrompt }, { role: 'user', content: message }],
+    onEvent: (ev) => {
+      if (ev.type === 'route') { task.provider = ev.provider; task.usedModel = ev.model; }
+      else if (ev.type === 'reasoning') task.reasoning += ev.text;
+    },
+  }).then((out) => {
     task.status = 'done';
-    task.result = fullText;
-    task.reasoning = reasoningText;
+    task.result = out.text;
     task.finishedAt = Date.now();
-    // Dispatched work is real traffic too — it should shape routing the same way the
-    // interactive path does, not run against stale scores.
-    providerRouter.recordResult(route.providerName, task.usedModel, {
-      ok: true, latencyMs: stats?.ttftMs || 0, taskLabel: route.task?.label || 'general',
-    });
-    if (stats) {
-      task.ttftMs = stats.ttftMs;
-      task.tps = stats.tps;
-      task.durationMs = stats.durationMs;
-      task.totalTokens = stats.totalTokens;
-    }
-  } catch (err) {
+    task.provider = out.provider;
+    task.usedModel = out.model;
+    task.ttftMs = out.ttftMs;
+    task.tps = out.tps;
+    task.durationMs = out.durationMs;
+    task.totalTokens = out.usage ? out.usage.promptTokens + out.usage.completionTokens : null;
+  }).catch((err) => {
     task.status = 'error';
     task.result = err.message;
     task.finishedAt = Date.now();
-    if (task.provider) {
-      providerRouter.recordResult(task.provider, task.usedModel, {
-        ok: false,
-        statusCode: err.statusCode || 0,
-        retryAfterMs: err.retryAfterMs || 0,
-        error: err.message,
-        taskLabel: mode,
-      });
-    }
-  }
+  });
 });
 
 app.get('/api/dispatch/history', (req, res) => {
@@ -1741,34 +1166,64 @@ app.get('/api/dispatch/:id', (req, res) => {
 
 
 // ─── Start Server ────────────────────────────────────────────────────────────
-const BIND_HOST = process.env.BIND_HOST || '0.0.0.0';
+// Loopback by default. LAN access (the phone dispatch app) is opt-in with
+// BIND_HOST=0.0.0.0 — `npm run dev:lan` — and every LAN request must be signed in.
+const BIND_HOST = process.env.BIND_HOST || '127.0.0.1';
 
-app.listen(PORT, BIND_HOST, () => {
-  // Detect LAN IP for mobile access
-  const nets = require('os').networkInterfaces();
-  let lanIp = 'localhost';
-  for (const iface of Object.values(nets)) {
+function lanAddress() {
+  for (const iface of Object.values(require('os').networkInterfaces())) {
     for (const addr of (iface || [])) {
-      if (addr.family === 'IPv4' && !addr.internal) { lanIp = addr.address; break; }
+      if (addr.family === 'IPv4' && !addr.internal) return addr.address;
     }
   }
+  return null;
+}
 
-  console.log(`\n==================================================`);
-  console.log(`  Swarm IDE — Multi-Provider Unlimited-Token IDE`);
-  console.log(`  Desktop:  http://localhost:${PORT}`);
-  console.log(`  Mobile:   http://${lanIp}:${PORT}/mobile/`);
-  console.log(`  Providers: NIM, OpenRouter, Ollama, Groq, Gemini, HF, Moonshot, Cohere, Claude`);
-  console.log(`==================================================\n`);
-  logger.info('Server started', { port: PORT, host: BIND_HOST, lanIp, cwd: __dirname });
-  providerRegistry.load();         // Discover and load all keys
-  providerHealth.startMonitor();   // Monitor latency/errors
-  macRuntime.start();              // Start Apple Silicon governor
-  ollamaGovernor.attach();         // Act on eviction advice, don't just report it
+account.wire();
+ledger.load();
+providerRegistry.ensureLoaded();
 
-  // No synthetic pre-warm here any more. The router's authenticated health probe runs
-  // through the same shared pool and opens exactly the same connections, so warming is a
-  // side effect of a request we were making anyway — one that returns real health rather
-  // than an unauthenticated HEAD that told us nothing. connectionPool.prewarm() remains
-  // available for hosts that have no probe.
+const server = http.createServer(app);
+workbench.attachTerminalSockets(server);
+server.keepAliveTimeout = 65000;
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n  Port ${PORT} is already in use — is Swarm IDE already running? Set PORT to use another.\n`);
+    process.exit(1);
+  }
+  throw err;
 });
 
+server.listen(PORT, BIND_HOST, () => {
+  const lan = BIND_HOST === '0.0.0.0' ? lanAddress() : null;
+  console.log('\n==================================================');
+  console.log('  Swarm IDE');
+  console.log(`  Open:     http://localhost:${PORT}`);
+  if (lan) console.log(`  Mobile:   http://${lan}:${PORT}/mobile/  (sign in required)`);
+  console.log(`  Data:     ${paths.DATA_DIR}`);
+  console.log('==================================================\n');
+  logger.info('Server started', { port: PORT, host: BIND_HOST, lanIp: lan, dataDir: paths.DATA_DIR });
+  providerRouter.startHealthCheck();
+  modelCatalog.start(providerRegistry);
+  providerHealth.startMonitor();
+  macRuntime.start();
+  ollamaGovernor.attach();
+  terminals.startReaper();
+});
+
+// Children (shells, Claude Code runs) must not outlive the server.
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info('Shutting down', { signal, terminals: terminals.list().length });
+  try { terminals.killAll(); } catch (e) { /* best effort */ }
+  try { claudeAgents.stopAll(); } catch (e) { /* best effort */ }
+  try { ledger.flush(); } catch (e) { /* best effort */ }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => shutdown(sig));
+
+module.exports = { app, server };
