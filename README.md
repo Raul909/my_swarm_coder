@@ -1,6 +1,6 @@
 # ⚡ Swarm IDE — Multi-Provider Unlimited-Token AI Coder
 
-A high-performance, multi-provider AI coding environment with **unlimited-token key rotation**, a **simplified mobile-first UI**, **mobile remote task dispatch**, and **Apple Silicon runtime optimization**.
+A high-performance, multi-provider AI coding environment with **unlimited-token key rotation**, **Claude Code built in (several accounts, switchable mid-conversation)**, a **real terminal**, **per-prompt token statistics**, **accounts that carry your API keys**, a **native desktop app** for macOS and Windows, **mobile remote task dispatch**, and **Apple Silicon runtime optimization**.
 
 ---
 
@@ -9,13 +9,15 @@ A high-performance, multi-provider AI coding environment with **unlimited-token 
 1. **Multi-Account Unlimited-Token Key Rotation**
    - Seamlessly rotates across multiple API keys per provider (`GROQ_API_KEY_1`, `GROQ_API_KEY_2`, etc.)
    - Automatically handles 429 rate-limits by cooling down the specific account and advancing to the next key.
-   - Supports **9 AI providers**: Groq, Google Gemini, NVIDIA NIM, Moonshot Kimi, Cohere Command, Claude Code (subprocess), HuggingFace, OpenRouter, and local Ollama.
+   - Supports **16 providers**: Groq, NVIDIA NIM, Google Gemini, OpenRouter, Hugging Face, Moonshot Kimi, Cohere, OpenAI, DeepSeek, Mistral, Together AI, Fireworks AI, xAI, Perplexity, local Ollama, and Claude Code (your own login).
+   - The model list comes from each provider's live `/models` listing, so retired models drop out on their own.
 
-2. **Simplified Mobile-First Desktop & Web UI**
-   - Clean, chat-centric 2-column interface (collapsible sidebar + main chat).
-   - Responsive breakpoints (desktop, tablet, mobile) with swipe gestures.
-   - Code blocks with syntax highlighting and instant one-click copy buttons.
-   - Interactive live HTML/CSS render preview panel.
+2. **Workbench UI**
+   - Activity bar, explorer and tabbed editor, chat and Claude Code side by side, and a
+     terminal panel, in dark and light themes.
+   - Every answer shows its exact input/output tokens (or a marked estimate), time to first
+     token, speed, cost and the model that served it.
+   - Model output is rendered as sanitised Markdown (DOMPurify) with highlighted code.
 
 3. **📱 Mobile Remote Dispatch PWA (`/mobile/`)**
    - Installable Progressive Web App (PWA) for iPhone and Android.
@@ -41,7 +43,33 @@ A high-performance, multi-provider AI coding environment with **unlimited-token 
    - Deduplicates repeated code blocks across turns; 48–85% on repetitive project chats.
    - Only lossless-for-code engines: nothing that could reindent or rewrite your source.
 
-7. **🎛 Resource Settings**
+7. **🤖 Claude Code, built in**
+   - Your own Claude Code works in the open project: every tool call, diff and command
+     streams in as it happens, with the exact cost of each turn. Sessions resume.
+   - **Several Claude accounts.** Add accounts and switch the account a session runs on at
+     any point; the transcript moves with it, so Claude keeps the full context. With
+     auto-switch on, hitting one account's usage limit continues on the next one.
+   - Sessions started in a terminal show up in History and can be continued in the panel.
+
+8. **⌨️ A real terminal**
+   - A PTY over WebSocket (node-pty + xterm.js, GPU-rendered), not an emulation: zsh/bash,
+     vim, and Claude Code's interactive interface all work. Shells survive a page reload.
+
+9. **📊 Usage statistics**
+   - Tokens over time (input vs output), by provider, mode and model, prompt-size
+     distribution, latency percentiles, Claude subscription windows, and every request,
+     failed attempts included. Exact counts come from the providers
+     (`stream_options.include_usage`); the rest are marked as estimates.
+
+10. **🔐 Accounts that carry your keys**
+    - Create an account and every API key you paste into the app is saved to it, encrypted
+      with your password (scrypt → AES-256-GCM), and loaded whenever you sign in.
+
+11. **🖥 Desktop app (macOS + Windows)**
+    - A native PySide6 / Qt Widgets app with the server, Node.js and the embedding model
+      inside — download, open, done. See [desktop/README.md](desktop/README.md).
+
+12. **🎛 Resource Settings**
    - You decide how much of the Mac the IDE may use — memory ceilings, concurrency,
      pressure thresholds, local-model residency — from the UI (`⚙` in the top bar).
    - Presets (`battery-saver` / `balanced` / `performance`) move the whole budget at once.
@@ -92,27 +120,25 @@ rewrite artifacts.
 ## 🚀 Quick Start
 
 ```bash
-# 1. Install dependencies
 npm install
-
-# 2. Copy environment template and add your API keys
-cp .env.example .env
-
-# 3. Start the server
-npm run dev
-
-# For LAN access (mobile phone dispatch):
-npm run dev:lan
+npm run dev          # http://127.0.0.1:3000 — paste API keys in the app (API keys view)
+npm run desktop      # or: the native desktop app instead of a browser tab
+npm run dev:lan      # phone access over your LAN — every LAN request must sign in
 ```
 
-- **Desktop IDE**: [http://localhost:3000](http://localhost:3000)
-- **Mobile PWA**: [http://<your-lan-ip>:3000/mobile/](http://<your-lan-ip>:3000/mobile/)
+- **Workbench**: [http://localhost:3000](http://localhost:3000)
+- **Mobile PWA**: `http://<your-lan-ip>:3000/mobile/` (with `npm run dev:lan`)
+- **Desktop app**: download it from Releases, or see [desktop/README.md](desktop/README.md)
+
+Keys can also go in `.env` (copy `.env.example`). The server binds to `127.0.0.1` unless
+you ask for the LAN.
 
 ---
 
 ## 🔑 Multi-Account Setup
 
-Add multiple API keys to your `.env` file using numbered suffixes:
+Paste keys in the **API keys** view (each can be tested first, free: an authenticated
+`/models` listing, no completion quota). Or add them to `.env` with numbered suffixes:
 
 ```env
 # Groq LPU (Fastest free tier)
@@ -132,6 +158,28 @@ COHERE_API_KEY_1=...
 # NVIDIA NIM
 NIM_KEY_1=nvapi-...
 ```
+
+### Your account
+
+Without an account, keys you add are written to `.env` on this computer. **Create
+account** (or **Sign in**) and keys you add from then on are stored in your account,
+encrypted with a key derived from your password, and loaded into the router whenever you
+sign in — so your Gemini, NVIDIA NIM and other keys are just there. Creating an account
+on a machine that already has keys offers to copy them in. Signing out unloads them.
+Accounts are local to the computer running the server.
+
+---
+
+## 🔐 Security model
+
+- **Loopback by default.** The server listens on `127.0.0.1`. `npm run dev:lan` binds
+  `0.0.0.0`, and then every request from another device must be signed in.
+- **Host and Origin checks** on every request block DNS-rebinding and cross-site requests,
+  including cross-site WebSocket connections to the terminal.
+- **The terminal and Claude Code are for this computer.** From the network they need a
+  signed-in session; the terminal additionally needs `SWARM_REMOTE_TERMINAL=1`.
+- `SWARM_REQUIRE_LOGIN=1` requires sign-in on this computer too.
+- Keys are only ever returned masked. Session cookies are `HttpOnly; SameSite=Strict`.
 
 ---
 
@@ -155,6 +203,17 @@ NIM_KEY_1=nvapi-...
 | `/api/settings/preset` | `POST` | Apply `battery-saver` / `balanced` / `performance` |
 | `/api/settings/reset` | `POST` | Back to machine defaults (whole config or one key) |
 | `/api/ollama/residency` | `GET` | Resident models + the command to run Ollama correctly |
+| `/api/auth/status` · `/register` · `/login` · `/logout` · `/password` | `GET` / `POST` | Accounts |
+| `/api/keys` | `GET` / `POST` | Keys visible to you (masked), add one (to your account when signed in) |
+| `/api/keys/:provider/:id` | `DELETE` | Remove a key (and its `.env` line, for a machine key) |
+| `/api/keys/test` · `/api/keys/import` | `POST` | Check a key for free · copy this machine's keys into your account |
+| `/api/models` | `GET` | Providers you can reach and their live models |
+| `/api/usage/summary?range=1h…90d` | `GET` | Totals, time series, per provider/mode/model, latency, prompt sizes |
+| `/api/usage/recent` · `/api/usage/live` | `GET` | Recent requests · SSE ping on every recorded call |
+| `/api/terminals` | `GET` / `POST` / `DELETE` | Terminal sessions; I/O on `ws://…/ws/terminal/:id` |
+| `/api/claude/sessions` | `GET` / `POST` | Claude Code sessions; `POST …/:id/messages` streams a turn |
+| `/api/claude/accounts` | `GET` / `POST` / `PATCH` / `DELETE` | Claude accounts (one config folder each) |
+| `/api/claude/history` | `GET` | Claude Code sessions for a folder, from every account |
 
 ### Per-request headers
 
@@ -356,7 +415,7 @@ decorator costs more than the tokens it saves.
 ## ✅ Verification
 
 ```bash
-npm run check              # everything below, 185 checks
+npm run check              # everything below except ui:check, 243 checks
 npm run settings:check     # clamping, precedence, presets, and that settings reach code (43)
 npm run mac:check          # QoS reaches E-cores, containment enforced, sampler cost   (9)
 npm run routing:check      # breaker, lockout, scoring, strategies, TTFT budget       (38)
@@ -365,8 +424,13 @@ npm run ollama:check       # eviction, fit checks, debounce, unreachable Ollama 
 npm run vector:check       # ranking matches the reference + layout benchmark         (22)
 npm run sse:check          # no event lost or reordered + syscall reduction           (14)
 npm run pool:check         # DNS cache contract, async callback, one shared agent     (16)
+npm run workbench:check    # keys, routing scopes, streaming usage, ledger, accounts,
+                           # guard, terminals, Claude sessions and account switching    (58)
 npm run ui:check           # drives the real app in a browser (needs `npx playwright install chromium`)
 ```
+
+The desktop app has its own end-to-end test, which drives every view of the real app;
+see [desktop/README.md](desktop/README.md#test).
 
 `mac:check` and `vector:check` run against the real machine and exit non-zero on failure,
 so a regression like the one that once made every wrapped subprocess exit 64 is caught
@@ -430,9 +494,15 @@ badges which one each value came from.
 ## ⚙️ Environment Variables
 
 Anything in Resource Settings can also be set here; the UI wins if both are present.
+These are read from the environment the server starts in; `.env` is read for API keys
+only.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
+| `BIND_HOST` / `PORT` | `127.0.0.1` / `3000` | Where the server listens (`npm run dev:lan` sets `0.0.0.0`) |
+| `SWARM_DATA_DIR` | the checkout | Where state, accounts, `.env` and the usage ledger live |
+| `SWARM_REQUIRE_LOGIN` | off | `1` requires sign-in on this computer too |
+| `SWARM_REMOTE_TERMINAL` | off | `1` allows signed-in LAN devices to open terminals |
 | `ROUTING_STRATEGY` | `auto` | Default strategy (see table above) |
 | `ROUTING_PRIORITY` | built-in order | Comma-separated provider order for `priority` |
 | `ROUTING_PRICES` | — | JSON `{provider:{costPer1kUsd}}` to supply real prices |
@@ -451,6 +521,13 @@ Anything in Resource Settings can also be set here; the UI wins if both are pres
 ## 🛠 Project Architecture
 
 - `server.js`: Express web server, SSE streaming, dispatch task queue, static routes.
+- `server/llm/gateway.js`: One path for every chat call — routing, scoped failover, exact usage.
+- `server/llm/stream.js`: OpenAI-compatible streaming with `include_usage` and reasoning split.
+- `server/usage/ledger.js`: Append-only usage ledger behind every statistic in the UI.
+- `server/auth/`: Accounts with encrypted key vaults, and the request guard.
+- `server/terminal/manager.js`: PTY sessions with replay, batching and idle reaping.
+- `server/claude/`: Claude Code sessions, the stream-json adapter, and Claude accounts.
+- `server/providers/endpoints.js` / `model-catalog.js`: One endpoint table; live model lists.
 - `server/providers/provider-registry.js`: Central multi-account round-robin key rotator.
 - `server/provider-router.js`: Task classifier; builds scoring context and applies decisions.
 - `server/routing/engine.js`: 12-factor scoring and the strategy implementations.
@@ -467,7 +544,8 @@ Anything in Resource Settings can also be set here; the UI wins if both are pres
 - `scripts/launch.js`: Sizes the Node runtime to the host before starting the server.
 - `server/moa/llm-call.js`: Resilient multi-agent LLM executor with keep-alive connection pooling.
 - `scripts/`: Executable verification for the three subsystems above.
-- `public/`: Simplified desktop IDE interface.
+- `public/`: The workbench (vanilla ES modules, no build step).
+- `desktop/`: The native desktop app (PySide6) and its packaging.
 - `public/mobile/`: Standalone mobile PWA dispatch app.
 
 ---
@@ -477,7 +555,7 @@ Anything in Resource Settings can also be set here; the UI wins if both are pres
 The routing architecture — combo strategies, three-layer resilience, decision headers and
 compression staging — is adapted from
 [OmniRoute](https://github.com/diegosouzapw/OmniRoute) by Diego Souza (MIT). This is a
-much smaller implementation targeting nine providers rather than 290, and it deliberately
+much smaller implementation targeting sixteen providers rather than 290, and it deliberately
 omits the parts that need infrastructure this app doesn't have.
 
 ---
