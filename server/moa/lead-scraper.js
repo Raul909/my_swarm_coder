@@ -4,6 +4,7 @@ const zlib = require('zlib');
 const logger = require('../logger');
 
 const CACHE_TTL = 5 * 60 * 1000;
+const BROWSER_IDLE_MS = 3 * 60 * 1000;
 
 const STEALTH_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -21,18 +22,28 @@ const STEALTH_HEADERS = {
 };
 
 class LeadScraper {
+  // The browser used to launch in this constructor — at server boot, whether or not any
+  // research ever ran — holding ~156MB RSS across three Chromium processes for the life
+  // of the server (measured on an M5/16GB). It now launches on first use and closes after
+  // BROWSER_IDLE_MS without one.
   constructor() {
     this._pwReady = false;
     this._browser = null;
     this._cache = new Map();
     this._initPromise = null;
-    this._init();
+    this._idleTimer = null;
   }
 
   async _init() {
     if (this._initPromise) return this._initPromise;
     this._initPromise = this._doInit();
     return this._initPromise;
+  }
+
+  _touch() {
+    clearTimeout(this._idleTimer);
+    this._idleTimer = setTimeout(() => this.destroy(), BROWSER_IDLE_MS);
+    this._idleTimer.unref();
   }
 
   async _doInit() {
@@ -69,7 +80,9 @@ class LeadScraper {
     if (cached) return cached;
 
     let result;
+    if (!forceHttp) await this._init();
     if (this._pwReady && !forceHttp) {
+      this._touch();
       result = await this._scrapeWithPlaywright(url, timeout);
     } else {
       result = await this._scrapeWithHttp(url, timeout);
@@ -220,7 +233,9 @@ class LeadScraper {
   }
 
   async _searchGooglePlaywright(query) {
+    await this._init();
     if (!this._pwReady) return { success: false, error: 'Playwright not ready' };
+    this._touch();
     const url = `https://www.google.com/search?q=${encodeURIComponent(query)}&hl=en&num=10`;
     const scraped = await this.scrape(url, { timeout: 12000 });
     if (!scraped.success) return scraped;
@@ -246,6 +261,9 @@ class LeadScraper {
   }
 
   async destroy() {
+    clearTimeout(this._idleTimer);
+    this._pwReady = false;
+    this._initPromise = null;
     if (this._browser) {
       try { await this._browser.close(); } catch (e) {}
       this._browser = null;
