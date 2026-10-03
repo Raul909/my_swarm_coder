@@ -19,6 +19,11 @@ next release (see [Releases and versioning](README.md#-releases-and-versioning))
 
 ### Added
 
+- **Connect a phone** (desktop app: Account → Connect a phone…). Lets phones on the same
+  network reach the app's server on a fixed port, shows the address and a QR code, warns
+  when there is no account yet (phones must sign in), and checks whether a firewall is
+  blocking the server. Before, the desktop app listened on this computer only, on a new
+  port every launch, so no phone could reach it.
 - `npm run mobile:check` drives the mobile page the way a phone does (sign-in, both
   send modes, every tab), with throwaway data and nobody's API keys or Claude plan.
 

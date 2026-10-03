@@ -1,6 +1,7 @@
 """Runs the Swarm IDE server for the desktop app, or connects to one that is running.
 
-Embedded mode starts the bundled Node server on a free loopback port. Running from a
+Embedded mode starts the bundled Node server on a free loopback port, or with phone
+access on, on every interface at a fixed port (see phone.py). Running from a
 source checkout it shares the checkout's state and keys (the same as `npm run dev`); an
 installed app keeps its state in the per-user data folder, never inside the read-only
 bundle. The server also watches this process's pid, so it exits with the app even if
@@ -15,7 +16,7 @@ import socket
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QStandardPaths, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSettings, QStandardPaths, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
 APP_NAME = "Swarm IDE"
@@ -82,6 +83,44 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+# ── phone access ─────────────────────────────────────────────────────────────
+# Off by default: the server listens on loopback only. On, it listens on every interface
+# so phones on the same network can reach /mobile/, on a fixed port so a paired phone
+# keeps working across launches. The server makes every such request sign in.
+PHONE_PORT = 3000
+
+
+def phone_access() -> bool:
+    return QSettings().value("phone/enabled", False, type=bool)
+
+
+def set_phone_access(on: bool) -> None:
+    QSettings().setValue("phone/enabled", bool(on))
+
+
+def _bindable(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if sys.platform != "win32":     # as Node does, so a just-closed server's port counts as free
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            return False
+
+
+def phone_port() -> int:
+    """The port phones use: the one used before, else 3000, else any free one (remembered)."""
+    saved = QSettings().value("phone/port", 0, type=int)
+    for p in (saved, PHONE_PORT):
+        if p and _bindable(p):
+            break
+    else:
+        p = free_port()
+    QSettings().setValue("phone/port", p)
+    return p
+
+
 class ServerManager(QObject):
     ready = Signal(str)        # base URL
     failed = Signal(str)       # reason
@@ -91,6 +130,8 @@ class ServerManager(QObject):
         super().__init__(parent)
         self.proc: QProcess | None = None
         self.base_url = ""
+        self.port = 0
+        self.lan = False            # listening for phones (phone access) — embedded server only
         self._nam = QNetworkAccessManager(self)
         self._tries = 0
         self._log_tail: list[str] = []
@@ -112,14 +153,15 @@ class ServerManager(QObject):
         if not node:
             self.failed.emit("Node.js was not found. Install it from https://nodejs.org (or `brew install node`), then reopen Swarm IDE.")
             return
-        port = free_port()
+        self.lan = phone_access()
+        port = self.port = phone_port() if self.lan else free_port()
         self.base_url = f"http://127.0.0.1:{port}"
         ddir = data_dir()
         ddir.mkdir(parents=True, exist_ok=True)
 
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PORT", str(port))
-        env.insert("BIND_HOST", "127.0.0.1")
+        env.insert("BIND_HOST", "0.0.0.0" if self.lan else "127.0.0.1")
         env.insert("SWARM_LAUNCH_QUIET", "1")
         env.insert("SWARM_PARENT_PID", str(os.getpid()))
         # Make `claude`, git and Homebrew tools reachable from a GUI launch.

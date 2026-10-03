@@ -29,7 +29,7 @@ def pip_install(requirements: Path, probe: str) -> None:
 
 
 args = sys.argv[1:]
-pip_install(HERE / "requirements.txt", "import PySide6, pyte, keyring")
+pip_install(HERE / "requirements.txt", "import PySide6, pyte, keyring, segno")
 if args[:1] == ["--build"]:
     pip_install(HERE / "packaging" / "requirements-build.txt", "import PyInstaller, PIL")
     sys.exit(subprocess.call([str(PY), str(HERE / "packaging" / "build.py"), *args[1:]]))

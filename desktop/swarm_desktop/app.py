@@ -23,6 +23,7 @@ from .claude import ClaudeView
 from .files import FilesView
 from .icons import app_icon_image, icon
 from .keys import Auth, KeysView
+from .phone import PhoneDialog, lan_addresses
 from .server import APP_NAME, ServerManager, data_dir
 from .terminal import TerminalPanel
 from .usage import UsageView
@@ -173,6 +174,7 @@ class MainWindow(QMainWindow):
             self.api.base = url
             self.status_dot.setPixmap(icon("check", theme.current().good, 12).pixmap(12, 12))
             self.status_text.setText(self._server_label(url))
+            self._paint_phone()
             self.toast("Server restarted", "good")
             return
         self.api = Api(url, keyring_account="embedded" if not self.server_url else url)
@@ -187,6 +189,24 @@ class MainWindow(QMainWindow):
 
     def _server_label(self, url: str) -> str:
         return f"{'Embedded server' if not self.server_url else 'Server'} · {url.replace('http://', '')}"
+
+    def restart_server(self) -> None:
+        """Restart the embedded server (phone access changed). The window stays; when the
+        server is back, _server_ready points the API at its new address."""
+        self.status_text.setText("Restarting…")
+        self.server.stop()
+        self.server.start()
+
+    def open_phone(self) -> None:
+        PhoneDialog(self).exec()
+
+    def _paint_phone(self) -> None:
+        on = self.server.lan and not self.server_url
+        self.phone_chip.setVisible(on)
+        if on:
+            ip = (lan_addresses() or ["no network"])[0]
+            self.phone_chip.setText(f"Phones · {ip}:{self.server.port}")
+            self.phone_chip.setToolTip("Phones on this network can connect (they have to sign in). Click to show the QR code.")
 
     def _after_auth(self, status: dict) -> None:
         if status.get("requireLogin") and not status.get("user"):
@@ -331,7 +351,12 @@ class MainWindow(QMainWindow):
         self.user_chip.setObjectName("StatusChip")
         self.user_chip.setIcon(icon("user", t.text3, 13))
         self.user_chip.clicked.connect(lambda: self.account_btn.showMenu())
-        sb.setLayout(hbox(self.status_dot, self.status_text, "stretch", self.mac_chip, self.keys_chip, self.user_chip, spacing=6, margins=(10, 2, 8, 2)))
+        self.phone_chip = QPushButton("")
+        self.phone_chip.setObjectName("StatusChip")
+        self.phone_chip.setIcon(icon("phone", t.text3, 13))
+        self.phone_chip.clicked.connect(self.open_phone)
+        sb.setLayout(hbox(self.status_dot, self.status_text, "stretch", self.phone_chip, self.mac_chip, self.keys_chip, self.user_chip,
+                          spacing=6, margins=(10, 2, 8, 2)))
 
         right = QWidget()
         right.setLayout(vbox(strip, self.vsplit, spacing=0))
@@ -345,6 +370,7 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._paint_account()
         self._paint_project()
+        self._paint_phone()
         self.runtime_timer = QTimer(self, interval=12000, timeout=self._poll_runtime)
         self.runtime_timer.start()
         self.usage_timer = QTimer(self, interval=60000, timeout=self._refresh_usage_chip)
@@ -398,6 +424,7 @@ class MainWindow(QMainWindow):
         if u:
             m.addSection(f"Signed in as {u['username']}")
             m.addAction("API keys", lambda: self.show_view("keys"))
+            m.addAction("Connect a phone…", self.open_phone)
             m.addAction("Change password…", self.auth.change_password)
             m.addSeparator()
             m.addAction("Sign out", self.auth.sign_out)
@@ -408,6 +435,7 @@ class MainWindow(QMainWindow):
                 m.addAction("Create account…", self.auth.create_account)
             m.addSeparator()
             m.addAction("API keys", lambda: self.show_view("keys"))
+            m.addAction("Connect a phone…", self.open_phone)
 
     def _fill_project_menu(self) -> None:
         m = self.project_menu
