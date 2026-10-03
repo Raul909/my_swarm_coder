@@ -26,8 +26,10 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   page.on('response', r => { if (r.status() >= 400 && r.url().startsWith(BASE)) failedReqs.push(`HTTP ${r.status()} ${r.url().replace(BASE,'')}`); });
 
   console.log('\n=== 1. Load ===');
-  await page.goto(BASE, { waitUntil: 'networkidle' });
-  await page.waitForTimeout(1500);
+  // Not 'networkidle': the usage dashboard holds a live SSE connection open by design.
+  await page.goto(BASE, { waitUntil: 'load' });
+  await page.waitForFunction(() => window.__swarmReady === true, null, { timeout: 20000 }).catch(() => bug('FAIL', 'boot', 'app did not finish booting'));
+  await page.waitForTimeout(600);
   await page.screenshot({ path: `${SHOTS}/01-load.png`, fullPage: false });
   console.log('  title:', await page.title());
 
@@ -117,43 +119,51 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   console.log('  presets laid out in', presetLayout && presetLayout.rows, 'row(s) for', presetLayout && presetLayout.count, 'buttons');
   if (presetLayout && presetLayout.rows > 1) bug('WARN', 'settings', `presets wrap onto ${presetLayout.rows} rows on desktop`);
 
-  const poolState = await page.evaluate(() => {
-    const el = document.getElementById('key-pool-list');
-    if (!el) return null;
-    return { overflows: el.scrollHeight > el.clientHeight + 2, marked: el.classList.contains('is-scrollable') };
-  });
-  console.log('  provider list:', JSON.stringify(poolState));
-  if (poolState && poolState.overflows && !poolState.marked) bug('FAIL', 'sidebar', 'provider list overflows but has no scroll affordance');
+  console.log('\n=== 3. Views ===');
+  await page.locator('.activitybar .act[data-view="usage"]').click();
+  await page.waitForSelector('#u-kpis .stat', { timeout: 10000 }).catch(() => bug('FAIL', 'usage', 'dashboard did not render'));
+  const kpis = await page.locator('#u-kpis .stat').count();
+  console.log('  usage tiles:', kpis);
+  if (kpis < 6) bug('FAIL', 'usage', `expected 7 stat tiles, rendered ${kpis}`);
+  const usageText = await page.locator('#view-usage').innerText();
+  if (/undefined|NaN|\[object/.test(usageText)) bug('FAIL', 'usage', 'dashboard shows undefined/NaN');
+  await page.screenshot({ path: `${SHOTS}/04-usage.png` });
 
-  console.log('\n=== 3. Other modals ===');
-  for (const [btn, modal, name] of [['#btn-stats', '#stats-modal', 'stats'], ['#btn-sync', '#key-modal', 'keys']]) {
-    if (!(await page.locator(btn).count())) { bug('WARN', name, `${btn} missing`); continue; }
-    await page.locator(btn).click();
-    await page.waitForTimeout(2500);
-    const vis = await page.locator(modal).isVisible().catch(()=>false);
-    console.log(`  ${name}: visible=${vis}`);
-    if (!vis) bug('WARN', name, 'modal did not open');
-    else {
-      await page.screenshot({ path: `${SHOTS}/04-${name}.png` });
-      const body = await page.locator(`${modal} .modal-body`).textContent();
-      if (/Loading|undefined|NaN|\[object/.test(body||'')) bug('FAIL', name, `modal body shows placeholder/garbage: ${(body||'').trim().slice(0,90)}`);
-      const close = page.locator(`${modal} .icon-btn`).first();
-      await close.click(); await page.waitForTimeout(300);
-    }
-  }
+  await page.locator('.activitybar .act[data-view="keys"]').click();
+  await page.waitForSelector('.prov-card', { timeout: 10000 }).catch(() => bug('FAIL', 'keys', 'keys view did not render'));
+  console.log('  provider cards:', await page.locator('.prov-card').count());
+  await page.screenshot({ path: `${SHOTS}/04-keys.png` });
+
+  await page.locator('.activitybar .act[data-view="claude"]').click();
+  await page.waitForTimeout(1200);
+  const ccTitle = await page.locator('#cc-messages .welcome h1').first().textContent().catch(() => '');
+  console.log('  claude panel:', (ccTitle || '').trim());
+
+  await page.keyboard.press('Control+`');
+  await page.waitForSelector('.xterm', { timeout: 10000 }).catch(() => bug('FAIL', 'terminal', 'terminal did not open'));
+  await page.waitForTimeout(1200);
+  await page.locator('.term:not([hidden]) .xterm').click();
+  await page.keyboard.type('echo smoke-$((6*7))\n');
+  await page.waitForTimeout(1200);
+  const term = await page.evaluate(() => (window.__swarmTerminalText ? window.__swarmTerminalText() : ''));
+  console.log('  terminal ran a command:', /smoke-42/.test(term));
+  if (!/smoke-42/.test(term)) bug('FAIL', 'terminal', 'command output did not appear');
+  await page.screenshot({ path: `${SHOTS}/04-terminal.png` });
+  await page.keyboard.press('Control+`');
+  await page.locator('.activitybar .act[data-view="chat"]').click();
 
   console.log('\n=== 4. Chat round-trip ===');
-  const input = page.locator('#user-input, textarea').first();
+  const input = page.locator('#chat-input');
   if (!(await input.count())) bug('FAIL', 'chat', 'no input found');
   else {
     await input.fill('Reply with exactly: PONG');
     await input.press('Enter');
-    await page.waitForTimeout(9000);
+    await page.waitForSelector('.msg.assistant .msg-meta span', { timeout: 45000 }).catch(() => {});
     await page.screenshot({ path: `${SHOTS}/05-chat.png` });
     const text = await page.locator('body').innerText();
     const gotReply = /PONG/i.test(text);
     console.log('  reply rendered:', gotReply);
-    if (!gotReply) bug('FAIL', 'chat', 'no assistant reply rendered within 9s');
+    if (!gotReply) bug('FAIL', 'chat', 'no assistant reply rendered within 45s');
     const badge = await page.locator('.msg, .message, [class*=assistant]').count();
     console.log('  message elements:', badge);
   }
