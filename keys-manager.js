@@ -8,8 +8,7 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 
-const KEYS_FILE = path.join(__dirname, '.nim_keys');
-const ENV_FILE = path.join(__dirname, '.env');
+const { KEYS_FILE, ENV_FILE } = require('./server/paths');
 
 // Key Capabilities Mapping (NVIDIA NIM + OpenRouter + Ollama Local)
 const KEY_CAPABILITIES = {

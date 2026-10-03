@@ -5,7 +5,7 @@ const logger = require('./logger');
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_HISTORY = 100;
-const SESSIONS_DIR = path.join(__dirname, '..', '.swarm', 'sessions');
+const SESSIONS_DIR = require('./paths').state('sessions');
 
 class SessionManager {
   constructor() {
@@ -182,7 +182,7 @@ class SessionManager {
   }
 
   _startCleanup() {
-    setInterval(() => {
+    const timer = setInterval(() => {
       const now = Date.now();
       for (const [id, session] of this.sessions) {
         if (now - session.updatedAt > SESSION_TTL_MS) {
@@ -190,6 +190,7 @@ class SessionManager {
         }
       }
     }, 300000);
+    if (timer.unref) timer.unref();
   }
 
   getStats() {

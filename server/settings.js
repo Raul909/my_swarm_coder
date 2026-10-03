@@ -26,7 +26,7 @@ const os = require('os');
 const path = require('path');
 const logger = require('./logger');
 
-const FILE = path.join(__dirname, '..', '.swarm', 'settings.json');
+const FILE = require('./paths').state('settings.json');
 const BYTES_PER_GB = 1073741824;
 
 const TOTAL_GB = os.totalmem() / BYTES_PER_GB;

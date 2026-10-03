@@ -3,7 +3,7 @@ const path = require('path');
 const logger = require('../logger');
 const embedder = require('../vector/embedder');
 
-const INDEX_DIR = path.join(__dirname, '..', '..', '.swarm', 'knowledge');
+const INDEX_DIR = require('../paths').state('knowledge');
 const INDEX_FILE = path.join(INDEX_DIR, 'vector-index.json');
 const DOCS_FILE = path.join(INDEX_DIR, 'documents.json');
 

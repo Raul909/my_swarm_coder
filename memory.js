@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const SWARM_DIR = path.join(__dirname, '.swarm');
+const SWARM_DIR = require('./server/paths').STATE_DIR;
 const MEMORY_FILE = path.join(SWARM_DIR, 'memory.json');
 
 class MemoryPipeline {

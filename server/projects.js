@@ -10,7 +10,7 @@ const logger = require('./logger');
 // MoA pipeline and Simple mode real codebase context. Each project holds many chats; each
 // chat keeps its own conversation history + cached plan, while sharing the project index.
 
-const ROOT = path.join(__dirname, '..', '.swarm', 'projects');
+const ROOT = require('./paths').state('projects');
 const INDEX_FILE = path.join(ROOT, 'projects.json');
 
 const CODE_EXT = new Set([
