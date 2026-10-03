@@ -168,7 +168,20 @@ class ProviderRegistry {
   // catalog refresh), everything.
   _visible(acct, owner = context.owner()) {
     if (owner === undefined) return true;
-    return !acct.owner || acct.owner === owner;
+    if (acct.owner) return acct.owner === owner;
+    // A key the user also saved to their account is theirs: hide the machine copy so
+    // rotation does not alternate between two entries for one physical key (a 429 on
+    // one would leave its twin un-cooled, and stats would split across both).
+    const mine = owner ? this._ownerKeyIndex(owner) : null;
+    return !(mine && mine.has(`${acct.provider}:${acct.key}`));
+  }
+
+  _ownerKeyIndex(owner) {
+    const idx = new Set();
+    for (const accts of Object.values(this.accounts)) {
+      for (const a of accts) if (a.owner === owner) idx.add(`${a.provider}:${a.key}`);
+    }
+    return idx;
   }
 
   _usable(acct, now = Date.now()) {

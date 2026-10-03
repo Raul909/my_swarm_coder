@@ -58,6 +58,10 @@ async function main() {
   const anon = context.run({ owner: null }, () => registry.describe());
   check('account keys are visible to their owner only', asA.groq.length === 2 && asB.groq.length === 1 && anon.groq.length === 1,
     `owner ${asA.groq.length}, other user ${asB.groq.length}, anonymous ${anon.groq.length}`);
+  registry.attachOwnerKeys('user-a', [{ id: 'k2', provider: 'groq', key: 'gsk_test_groq_key_000001' }]);
+  const dupView = context.run({ owner: 'user-a' }, () => registry.describe());
+  const anonView = context.run({ owner: null }, () => registry.describe());
+  check('a key saved to the account hides its machine twin for that user', dupView.groq.length === 1 && dupView.groq[0].mine && anonView.groq.length === 1 && !anonView.groq[0].mine);
   registry.detachOwner('user-a');
   check('signing out removes the account keys', registry.accounts.groq.length === 1);
 
