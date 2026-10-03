@@ -49,6 +49,10 @@ def main() -> int:
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(work / "profile"))
     os.environ["SWARM_NO_KEYRING"] = "1"
+    if sys.platform == "win32":
+        # Qt's offscreen platform on Windows reads fonts from this folder only; without it
+        # every glyph is a box, which also skews the terminal's column count.
+        os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 
     from swarm_desktop.app import MainWindow, apply_theme
     from swarm_desktop.chat import AssistantMessage
@@ -177,10 +181,14 @@ def main() -> int:
             # The marker must not appear in the typed command itself: arithmetic in POSIX
             # shells, a caret escape in cmd.exe.
             t.send("echo swarm-4^2 & cd\r" if sys.platform == "win32" else "echo swarm-$((40+2)); pwd\r")
-            screen = lambda: "\n".join(t.screen.display)  # noqa: E731
-            wait(lambda: "swarm-42" in screen() and proj_dir.name in screen().split("swarm-42", 1)[-1],
+            # Rows joined with no separator: each is padded to the full width, so a path
+            # that wraps at the right edge reads as one string again.
+            screen = lambda: "".join(t.screen.display)  # noqa: E731
+            in_project = lambda: proj_dir.name in screen().split("swarm-42", 1)[-1]  # noqa: E731
+            shown = lambda: " | ".join(r.rstrip() for r in t.screen.display if r.strip())[-300:]  # noqa: E731
+            wait(lambda: "swarm-42" in screen() and in_project(),
                  lambda: (check("terminal runs a command", "swarm-42" in screen()),
-                          check("terminal starts in the project folder", proj_dir.name in screen().split("swarm-42", 1)[-1]),
+                          check("terminal starts in the project folder", in_project(), "" if in_project() else shown()),
                           shot("04-terminal"), next_step()),
                  15, "terminal runs a command")
         wait(ready, run, 20, "terminal connects")

@@ -116,6 +116,8 @@ def run_app(exe: Path, work: Path, out: Path) -> None:
     data = work / "data"
     env = {**os.environ, "SWARM_DATA_DIR": str(data)}
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if sys.platform == "win32":    # offscreen Qt on Windows finds fonts only here
+        env.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
     env.pop("SWARM_SERVER_URL", None)
     t0 = time.time()
     try:
