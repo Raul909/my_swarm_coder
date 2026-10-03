@@ -32,9 +32,7 @@ const CATALOG = {
   moonshot:   { tier: 'standard', free: false, flatRate: false, speed: 'fast',    note: 'Kimi paid API' },
   cohere:     { tier: 'standard', free: false, flatRate: false, speed: 'fast',    note: 'Command paid API' },
   openrouter: { tier: 'premium',  free: false, flatRate: false, speed: 'varies',  note: 'metered passthrough, per-model pricing' },
-  higgsfield: { tier: 'standard', free: false, flatRate: false, speed: 'fast',    note: 'Higgsfield AI API' },
   deepseek:   { tier: 'cheap',    free: false, flatRate: false, speed: 'fast',    note: 'DeepSeek API' },
-  anthropic:  { tier: 'premium',  free: false, flatRate: false, speed: 'fast',    note: 'Anthropic direct API' },
   openai:     { tier: 'premium',  free: false, flatRate: false, speed: 'fast',    note: 'OpenAI direct API' },
   together:   { tier: 'cheap',    free: false, flatRate: false, speed: 'fast',    note: 'Together AI' },
   fireworks:  { tier: 'cheap',    free: false, flatRate: false, speed: 'fastest', note: 'Fireworks AI' },
@@ -96,10 +94,7 @@ function describe(provider) {
 }
 
 function all() {
-  // Include any provider the registry knows about, even if not in the static catalog.
-  const providerRegistry = require('../providers/provider-registry');
-  const known = new Set([...Object.keys(CATALOG), ...providerRegistry.activeProviders()]);
-  return [...known].map(describe);
+  return Object.keys(CATALOG).map(describe);
 }
 
 module.exports = { TIERS, costTier, costScore, isEffectivelyFree, describe, all, entry };

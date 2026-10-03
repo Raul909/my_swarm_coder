@@ -418,22 +418,16 @@ class KeysManager {
   pingKey(keyObj) {
     return new Promise((resolve) => {
       if (keyObj.provider === 'nvidia') {
+        // GET /v1/models: authenticated, spends no completion quota, and does not depend on
+        // a model id staying alive (the old ping model reached end-of-life on 2026-08-26).
         const options = {
           hostname: 'integrate.api.nvidia.com',
           port: 443,
-          path: '/v1/chat/completions',
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${keyObj.key}`,
-            'Content-Type': 'application/json'
-          },
+          path: '/v1/models',
+          method: 'GET',
+          headers: { 'Authorization': `Bearer ${keyObj.key}` },
           timeout: 5000
         };
-        const body = JSON.stringify({
-          model: 'meta/llama-3.1-70b-instruct',
-          messages: [{ role: 'user', content: 'ping' }],
-          max_tokens: 1
-        });
 
         const req = https.request(options, (res) => {
           res.on('data', () => {});
@@ -449,7 +443,6 @@ class KeysManager {
         });
         req.on('error', err => resolve({ ok: false, code: 0, message: err.message }));
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, code: 408, message: 'Timeout' }); });
-        req.write(body);
         req.end();
       } else if (keyObj.provider === 'openrouter') {
         const options = {
