@@ -193,6 +193,7 @@ document.addEventListener('DOMContentLoaded', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message, mode: 'simple', model: modelSelect.value }),
       });
+      if (!res.ok) throw new Error(await errorText(res));
 
       const reader = res.body.getReader();
       const dec = new TextDecoder();
@@ -274,7 +275,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (fullText) {
       renderMobileContent(body, fullText, thinkingEl);
       addCopyButtons(body);
+    } else if (body.querySelector('.m-typing')) {
+      body.innerHTML = '<span style="color:var(--text-3);">No answer came back.</span>';
     }
+    finishTask(taskId, fullText, fullText ? 'done' : 'error');    // no-op if already settled
     scrollBottom();
   }
 
@@ -288,6 +292,123 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       bodyEl.innerHTML = md(text);
     }
+  }
+
+  // ═══ MoA Stream ═══
+  async function streamMoA(message, taskId) {
+    let el = null, body = null, fullText = '';
+
+    try {
+      const res = await fetch('/api/moa/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, model: modelSelect.value, speed: 'quality' }),
+      });
+      if (!res.ok) throw new Error(await errorText(res));
+
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop();
+
+        for (const line of lines) {
+          if (!line.trim().startsWith('data: ')) continue;
+          try {
+            const ev = JSON.parse(line.trim().substring(6));
+            if (ev.type === 'moa_status') {
+              addStatus(ev.stage, ev.message);
+            } else if (ev.type === 'moa_final_chunk') {
+              if (!el) {
+                el = addMsg('assistant', '', true);
+                body = el.querySelector('.m-msg-body');
+                const meta = el.querySelector('.m-msg-meta');
+                if (meta) meta.innerHTML = '<span class="m-provider-tag">MoA</span> Pipeline';
+              }
+              fullText += ev.content;
+              body.innerHTML = md(fullText);
+              scrollBottom();
+            } else if (ev.type === 'moa_done') {
+              if (ev.finalResult && !el) {
+                el = addMsg('assistant', '', false);
+                body = el.querySelector('.m-msg-body');
+                fullText = ev.finalResult;
+                body.innerHTML = md(fullText);
+              }
+              finishTask(taskId, fullText);
+            } else if (ev.type === 'moa_error') {
+              addStatus('error', ev.error);
+              finishTask(taskId, '', 'error');
+            }
+          } catch (e) {}
+        }
+      }
+    } catch (err) {
+      addStatus('error', err.message);
+      finishTask(taskId, '', 'error');
+    }
+
+    if (body && fullText) addCopyButtons(body);
+    finishTask(taskId, fullText, fullText ? 'done' : 'error');    // no-op if already settled
+    scrollBottom();
+  }
+
+  // ═══ Helpers ═══
+  // The server's own words for a failed request (401 also opens the sign-in sheet).
+  async function errorText(res) {
+    const j = await res.clone().json().catch(() => null);
+    return (j && j.error) || `The server answered ${res.status}.`;
+  }
+
+  function addMsg(role, content, streaming = false) {
+    const el = document.createElement('div');
+    el.className = `m-msg ${role}`;
+    if (role === 'user') {
+      el.innerHTML = `<div class="m-msg-body">${esc(content)}</div>`;
+    } else {
+      el.innerHTML = `
+        <div class="m-msg-meta"></div>
+        <div class="m-msg-body">${content ? md(content) : '<div class="m-typing"><span class="m-typing-dot"></span><span class="m-typing-dot"></span><span class="m-typing-dot"></span></div>'}</div>
+      `;
+    }
+    messages.appendChild(el);
+    scrollBottom();
+    return el;
+  }
+
+  function addStatus(stage, message) {
+    const el = document.createElement('div');
+    el.className = 'm-status-card';
+    const isErr = stage === 'error';
+    if (isErr) { el.style.borderColor = 'rgba(248,113,113,0.2)'; el.style.color = 'var(--red)'; }
+    el.innerHTML = `<i class="fa-solid fa-${isErr ? 'circle-exclamation' : 'circle-info'}"></i> <b>${esc(stage)}</b> ${esc(message || '')}`;
+    messages.appendChild(el);
+    scrollBottom();
+  }
+
+  function addCopyButtons(container) {
+    container.querySelectorAll('pre code').forEach(block => {
+      try { hljs.highlightElement(block); } catch (e) {}
+    });
+  }
+
+  // Settles a task once: the first outcome (done event, error, end of stream) wins.
+  function finishTask(taskId, result, status = 'done') {
+    const task = dispatched.find(t => t.id === taskId);
+    if (!task || task.status !== 'running') return;
+    task.status = status;
+    task.result = (result || '').slice(0, 500);
+    task.finishedAt = Date.now();
+    localStorage.setItem('swarm_dispatched', JSON.stringify(dispatched.slice(0, 50)));
+  }
+
+  function scrollBottom() {
+    requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight; });
   }
 
   // ═══ Tasks Panel ═══

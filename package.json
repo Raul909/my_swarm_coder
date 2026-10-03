@@ -24,6 +24,7 @@
     "pool:check": "node scripts/pool-test.js",
     "settings:check": "node scripts/settings-test.js",
     "ui:check": "node scripts/ui-smoke.js",
+    "mobile:check": "node scripts/mobile-smoke.js",
     "resync": "bash scripts/resync.sh",
     "workbench:check": "node scripts/workbench-test.js"
   },

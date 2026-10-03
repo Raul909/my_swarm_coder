@@ -10,6 +10,18 @@ next release (see [Releases and versioning](README.md#-releases-and-versioning))
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mobile dispatch could not send.** Since August every message from a phone failed:
+  the page called helper functions an earlier change had deleted, then stayed
+  "generating" for good. Sending works again in both modes, and a failed request now
+  ends the task with the server's reason instead of spinning.
+
+### Added
+
+- `npm run mobile:check` drives the mobile page the way a phone does (sign-in, both
+  send modes, every tab), with throwaway data and nobody's API keys or Claude plan.
+
 ## [1.0.0] - 2026-10-04
 
 The first release, and the first with desktop apps to download.
