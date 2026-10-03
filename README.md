@@ -4,6 +4,32 @@ A high-performance, multi-provider AI coding environment with **unlimited-token 
 
 ---
 
+## 📦 Download
+
+Get the desktop app from the **[latest release](https://github.com/Raul909/my_swarm_coder/releases/latest)**.
+It carries its own server, Node.js and embedding model, so there is nothing else to install.
+
+| Platform | File | Install |
+|---|---|---|
+| macOS 13 or later, Apple Silicon | `Swarm-IDE-<version>-macOS-arm64.dmg` | Open it and drag **Swarm IDE** to Applications |
+| Windows 10 (1809) or 11, x64 | `Swarm-IDE-<version>-Windows-x64-Setup.exe` | Run it. It installs for your user, no administrator needed |
+| Windows, portable | `Swarm-IDE-<version>-Windows-x64.zip` | Unzip anywhere and run `Swarm IDE.exe` |
+
+The apps are not yet signed by Apple or Microsoft, so the first launch asks once:
+
+- **macOS**: right-click the app → **Open** → **Open**, or run
+  `xattr -dr com.apple.quarantine "/Applications/Swarm IDE.app"`.
+- **Windows**: if SmartScreen says it protected your PC, choose **More info** → **Run anyway**.
+
+To upgrade, install the new version over the old one. Projects, chats, accounts and keys
+live outside the app ([where](desktop/README.md#install)), so upgrading or uninstalling
+keeps them. Each release has a `SHA256SUMS.txt`; on macOS, check a download with
+`shasum -a 256 -c --ignore-missing SHA256SUMS.txt`, on Windows with `Get-FileHash <file>`.
+
+To run from source instead, see [Quick Start](#-quick-start).
+
+---
+
 ## 🌟 Key Features
 
 1. **Multi-Account Unlimited-Token Key Rotation**
@@ -67,13 +93,13 @@ A high-performance, multi-provider AI coding environment with **unlimited-token 
 
 11. **🖥 Desktop app (macOS + Windows)**
     - A native PySide6 / Qt Widgets app with the server, Node.js and the embedding model
-      inside — download, open, done. See [desktop/README.md](desktop/README.md).
+      inside — [download](#-download), open, done. See [desktop/README.md](desktop/README.md).
 
 12. **🎛 Resource Settings**
-   - You decide how much of the Mac the IDE may use — memory ceilings, concurrency,
-     pressure thresholds, local-model residency — from the UI (`⚙` in the top bar).
-   - Presets (`battery-saver` / `balanced` / `performance`) move the whole budget at once.
-   - Defaults derive from *your* machine; values are clamped to what it can honour.
+    - You decide how much of the Mac the IDE may use — memory ceilings, concurrency,
+      pressure thresholds, local-model residency — from the UI (`⚙` in the top bar).
+    - Presets (`battery-saver` / `balanced` / `performance`) move the whole budget at once.
+    - Defaults derive from *your* machine; values are clamped to what it can honour.
 
 ---
 
@@ -128,7 +154,8 @@ npm run dev:lan      # phone access over your LAN — every LAN request must sig
 
 - **Workbench**: [http://localhost:3000](http://localhost:3000)
 - **Mobile PWA**: `http://<your-lan-ip>:3000/mobile/` (with `npm run dev:lan`)
-- **Desktop app**: download it from Releases, or see [desktop/README.md](desktop/README.md)
+- **Desktop app**: [download it](#-download), or build it with `npm run desktop:build`
+  ([desktop/README.md](desktop/README.md))
 
 Keys can also go in `.env` (copy `.env.example`). The server binds to `127.0.0.1` unless
 you ask for the LAN.
@@ -390,8 +417,6 @@ provider.
 
 ---
 
----
-
 ## 🗜 Prompt Compression
 
 Only engines that cannot change meaning, because this app sends code:
@@ -415,7 +440,7 @@ decorator costs more than the tokens it saves.
 ## ✅ Verification
 
 ```bash
-npm run check              # everything below except ui:check, 243 checks
+npm run check              # everything below except ui:check: 243 checks + the version check
 npm run settings:check     # clamping, precedence, presets, and that settings reach code (43)
 npm run mac:check          # QoS reaches E-cores, containment enforced, sampler cost   (9)
 npm run routing:check      # breaker, lockout, scoring, strategies, TTFT budget       (38)
@@ -426,11 +451,13 @@ npm run sse:check          # no event lost or reordered + syscall reduction     
 npm run pool:check         # DNS cache contract, async callback, one shared agent     (16)
 npm run workbench:check    # keys, routing scopes, streaming usage, ledger, accounts,
                            # guard, terminals, Claude sessions and account switching    (58)
+npm run version:check      # package.json, the lockfile and the desktop app agree on the version
 npm run ui:check           # drives the real app in a browser (needs `npx playwright install chromium`)
 ```
 
-The desktop app has its own end-to-end test, which drives every view of the real app;
-see [desktop/README.md](desktop/README.md#test).
+The desktop app has two end-to-end tests of its own: one drives every view of the app from
+source, the other checks a build the way a user gets it (from the `.dmg`, or through the
+Windows installer). See [desktop/README.md](desktop/README.md#test).
 
 `mac:check` and `vector:check` run against the real machine and exit non-zero on failure,
 so a regression like the one that once made every wrapped subprocess exit 64 is caught
@@ -449,6 +476,44 @@ Measured on this M5:
 | Socket pools | 2 (chat + MoA, unshared) | **1** |
 | Runaway generated code | reached 4GB, climbing | **killed at 1536MB** |
 | Repeated-context prompt | — | **48% smaller** (85% stacked) |
+
+---
+
+## 🏷 Releases and versioning
+
+Versions follow [Semantic Versioning](https://semver.org): a major version for changes
+that break existing setups, a minor version for new features, a patch for fixes. Every
+release is described in [CHANGELOG.md](CHANGELOG.md) and tagged `vX.Y.Z` on `main`.
+
+`package.json` holds the version. `npm run version:check` (part of `npm run check`) fails
+if the lockfile or the desktop app says anything else.
+
+To release, from a clean `main`:
+
+```bash
+# 1. As you work, describe each change under "## [Unreleased]" in CHANGELOG.md.
+npm version minor          # 2. or patch / major: tests, bumps, commits, tags vX.Y.Z
+git push --follow-tags     # 3. CI builds, tests and publishes the release
+```
+
+`npm version` stops before changing anything if CHANGELOG.md has nothing under
+Unreleased or `npm run check` fails. Otherwise it sets the new version in `package.json`,
+the lockfile and the desktop app, dates the changelog section, and commits
+`chore(release): X.Y.Z` with an annotated `vX.Y.Z` tag.
+
+The tag runs the **Desktop app** workflow
+([.github/workflows/desktop.yml](.github/workflows/desktop.yml)):
+
+1. It checks the tag matches the version, before any build starts.
+2. On macOS (Apple Silicon) and Windows (x64) runners, it tests the app from source,
+   builds it, then tests the build the way a user gets it: run from the mounted `.dmg`,
+   or installed with the Windows installer, launched, and uninstalled.
+3. It publishes the GitHub release: the `.dmg`, the Windows installer and `.zip`, one
+   `SHA256SUMS.txt` verified against them, and the changelog section as the notes.
+
+A tag with a suffix (`v1.2.0-beta.1`) becomes a pre-release. To try a build without
+releasing anything, run the workflow by hand (**Actions → Desktop app → Run workflow**,
+choosing the platforms); the files are kept as workflow artifacts.
 
 ---
 
@@ -547,6 +612,9 @@ only.
 - `public/`: The workbench (vanilla ES modules, no build step).
 - `desktop/`: The native desktop app (PySide6) and its packaging.
 - `public/mobile/`: Standalone mobile PWA dispatch app.
+- `scripts/version.js`: One version across `package.json`, the app and the changelog; release notes.
+- `.github/workflows/desktop.yml`: Builds, tests and releases the desktop apps.
+- `CHANGELOG.md`: What changed in each release.
 
 ---
 

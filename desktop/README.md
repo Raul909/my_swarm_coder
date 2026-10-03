@@ -17,18 +17,25 @@ its dependencies, a Node.js runtime and the embedding model.
 
 ## Install
 
-Download the latest build from the repository's **Releases** page (or from the
-**Desktop app** workflow's artifacts):
+Download the latest build from the repository's
+[Releases](https://github.com/Raul909/my_swarm_coder/releases/latest) page (test builds
+are also kept as the **Desktop app** workflow's artifacts):
 
-- **macOS (Apple Silicon)**: `Swarm-IDE-<version>-macOS-arm64.dmg`. Open it and drag
-  **Swarm IDE** to Applications. The app is signed ad hoc, not with an Apple Developer ID,
-  so the first launch needs **right-click → Open → Open**, or
+- **macOS 13 or later, Apple Silicon**: `Swarm-IDE-<version>-macOS-arm64.dmg`. Open it
+  and drag **Swarm IDE** to Applications. The app is signed ad hoc, not with an Apple
+  Developer ID, so the first launch needs **right-click → Open → Open**, or
   `xattr -dr com.apple.quarantine "/Applications/Swarm IDE.app"`.
-- **Windows (x64)**: `Swarm-IDE-<version>-Windows-x64.zip`. Unzip it anywhere and run
-  `Swarm IDE.exe`. SmartScreen may ask once (**More info → Run anyway**) because the
-  build is not code-signed.
+- **Windows 10 (1809) or 11, x64**: `Swarm-IDE-<version>-Windows-x64-Setup.exe`. It
+  installs for your user only (`%LOCALAPPDATA%\Programs\Swarm IDE`, no administrator
+  needed; its first page offers all users instead), adds a Start menu entry, and
+  uninstalls from **Settings → Apps**. For a portable copy, take
+  `Swarm-IDE-<version>-Windows-x64.zip`, unzip it anywhere and run `Swarm IDE.exe`.
+  SmartScreen may ask once (**More info → Run anyway**) because the build is not
+  code-signed.
 
-Each release lists SHA-256 checksums in `SHA256SUMS-<platform>-<arch>.txt`.
+To upgrade, install the new version over the old one; the installer replaces the old
+files and leaves your data alone. Each release lists the SHA-256 checksum of every file
+in `SHA256SUMS.txt`.
 
 An installed app keeps its state per user, never inside the app itself:
 
@@ -105,20 +112,25 @@ npm run desktop:build            # = python3 desktop/dev.py --build
 The build stages the server with production dependencies only (and drops other
 platforms' native binaries), downloads the newest Node.js LTS from nodejs.org, checks it
 against the published SHA-256, bundles the embedding model, and packages everything
-with PyInstaller. Output goes to `desktop/dist/`: a `.app` and `.dmg` on macOS, or a
-folder and `.zip` on Windows. Options: `--node <version>`, `--skip-model`, `--no-package`.
+with PyInstaller. Output goes to `desktop/dist/`: a `.app` and `.dmg` on macOS; on
+Windows a folder, a portable `.zip` and, when [Inno Setup 6](https://jrsoftware.org/isdl.php)
+is installed (`winget install JRSoftware.InnoSetup`), the `-Setup.exe` installer
+(`packaging/windows/swarm-ide.iss`). Options: `--node <version>`, `--skip-model`,
+`--no-package`.
 
 Builds are per-platform: build on a Mac for macOS and on Windows for Windows. CI does
-both (`.github/workflows/desktop.yml`). It runs the smoke test, builds, and attaches the
-results to the GitHub release when a `v*` tag is pushed.
+both (`.github/workflows/desktop.yml`): it runs both tests below around the build, and
+on a `vX.Y.Z` tag publishes the GitHub release. See
+[Releases and versioning](../README.md#-releases-and-versioning).
 
 ## Test
 
 ```bash
 QT_QPA_PLATFORM=offscreen desktop/.venv/bin/python desktop/tests/smoke.py [--server URL] [--chat] [--account]
+QT_QPA_PLATFORM=offscreen desktop/.venv/bin/python desktop/tests/packaged.py [--app PATH]
 ```
 
-The test drives the real app through every view:
+`smoke.py` drives the app from source through every view:
 
 - opens a throwaway project;
 - edits and saves a file;
@@ -132,10 +144,18 @@ Without `--server` it starts its own server, exactly as the installed app does, 
 checks that the server stops with the app. Set `SWARM_DATA_DIR` to keep the test's state
 out of your checkout.
 
+`packaged.py` checks a build the way a user gets it. On macOS it mounts the newest
+`.dmg` in `desktop/dist/` read-only and runs the app from it; on Windows it installs the
+newest `-Setup.exe` silently, runs the installed app, then uninstalls it and checks
+nothing is left behind (`--app` tests a `.app` or app folder directly instead). The app
+must start its own bundled server and Node.js, render every view and quit cleanly, and
+its server must stop with it.
+
 ## Known limits
 
 - No Apple notarization and no Windows code signing yet. See *Install* for the one-time
   prompts.
+- No automatic updates: new versions are downloaded from Releases.
 - Intel Macs are not built by CI. `npm run desktop:build` on an Intel Mac produces an
   x64 build.
 - Accounts live with the server on one computer; there is no cloud sync.
