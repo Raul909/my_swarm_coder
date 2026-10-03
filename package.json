@@ -7,6 +7,8 @@
     "start": "node scripts/launch.js",
     "dev": "node scripts/launch.js",
     "dev:lan": "BIND_HOST=0.0.0.0 node scripts/launch.js",
+    "desktop": "python3 desktop/dev.py",
+    "desktop:build": "python3 desktop/dev.py --build",
     "health-check": "node -e 'require(\"./keys-manager.js\").syncAndCheckKeys().then(console.log)'",
     "mac:check": "node scripts/mac-selftest.js",
     "routing:check": "node scripts/routing-test.js",
