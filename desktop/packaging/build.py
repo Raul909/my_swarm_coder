@@ -7,11 +7,12 @@ inside it.
     desktop/.venv/bin/python desktop/packaging/build.py
         --node 24.11.1    bundle this Node.js version (default: the newest LTS)
         --skip-model      leave the embedding model out (it downloads on first use)
-        --no-package      stop after the app bundle (no .dmg / .zip)
+        --no-package      stop after the app bundle (no .dmg / .zip / installer)
 
 Output, in desktop/dist/:
     macOS    Swarm IDE.app  and  Swarm-IDE-<version>-macOS-<arch>.dmg
-    Windows  Swarm IDE\\     and  Swarm-IDE-<version>-Windows-<arch>.zip
+    Windows  Swarm IDE\\     and  Swarm-IDE-<version>-Windows-<arch>.zip (portable), plus
+             Swarm-IDE-<version>-Windows-<arch>-Setup.exe when Inno Setup 6 is installed
     SHA256SUMS-<platform>-<arch>.txt for whatever was packaged.
 """
 
@@ -22,6 +23,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -222,7 +224,7 @@ def stage_model(node: Path, server: Path) -> None:
 
 
 # ── icon ──────────────────────────────────────────────────────────────────────
-def make_icon() -> Path:
+def make_icon(plat: str) -> Path:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtGui import QGuiApplication
     _app = QGuiApplication.instance() or QGuiApplication([])   # noqa: F841 — needed for rendering
@@ -231,7 +233,13 @@ def make_icon() -> Path:
     png = BUILD / "icon.png"
     if not app_icon_image(1024).save(str(png)):
         sys.exit("Could not render the app icon.")
-    return png        # PyInstaller turns it into .icns / .ico (needs Pillow)
+    if plat == "win32":
+        # The installer needs a real .ico; PyInstaller takes the same file for the .exe.
+        from PIL import Image
+        ico = BUILD / "icon.ico"
+        Image.open(png).save(ico, sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
+        return ico
+    return png        # PyInstaller turns it into .icns (needs Pillow)
 
 
 # ── PyInstaller ───────────────────────────────────────────────────────────────
@@ -342,11 +350,40 @@ def make_zip(folder: Path, ver: str, arch: str) -> Path:
     return Path(shutil.make_archive(str(base), "zip", root_dir=folder.parent, base_dir=folder.name))
 
 
+def find_iscc() -> str | None:
+    """Inno Setup 6's compiler: on PATH, or where its installer (or winget) puts it."""
+    found = shutil.which("iscc")
+    if found:
+        return found
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
+                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
+        if base and (Path(base) / "Inno Setup 6" / "ISCC.exe").exists():
+            return str(Path(base) / "Inno Setup 6" / "ISCC.exe")
+    return None
+
+
+def make_installer(folder: Path, ver: str, arch: str, icon: Path) -> Path | None:
+    iscc = find_iscc()
+    if not iscc:
+        if os.environ.get("CI"):
+            sys.exit("Inno Setup 6 is required to build the Windows installer in CI.")
+        log("Inno Setup 6 not found, so no installer this time (https://jrsoftware.org/isdl.php); the .zip is built")
+        return None
+    name = f"Swarm-IDE-{ver}-Windows-{arch}-Setup"
+    numeric = re.match(r"\d+(?:\.\d+){0,3}", ver).group(0)     # Windows file versions take no "-beta.1"
+    run([iscc, "/Qp", f"/DAppVersion={ver}", f"/DNumericVersion={numeric}", f"/DSourceDir={folder}",
+         f"/DOutputDir={DIST}", f"/DOutputName={name}", f"/DIconFile={icon}", HERE / "windows" / "swarm-ide.iss"])
+    out = DIST / f"{name}.exe"
+    if not out.exists():
+        sys.exit(f"Inno Setup finished but {out} is missing.")
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--node", help="Node.js version to bundle (default: newest LTS)")
     ap.add_argument("--skip-model", action="store_true", help="do not bundle the embedding model")
-    ap.add_argument("--no-package", action="store_true", help="build the app only, no .dmg/.zip")
+    ap.add_argument("--no-package", action="store_true", help="build the app only, no .dmg/.zip/installer")
     args = ap.parse_args()
 
     plat, arch = target()
@@ -360,12 +397,18 @@ def main() -> None:
     node = stage_node(plat, arch, args.node)
     if not args.skip_model:
         stage_model(node, server)
-    icon = make_icon()
+    icon = make_icon(plat)
     app = pyinstaller(plat, arch, node, server, icon, ver)
 
     artifacts = []
     if not args.no_package:
-        artifacts.append(make_dmg(app, ver, arch) if plat == "darwin" else make_zip(app, ver, arch))
+        if plat == "darwin":
+            artifacts.append(make_dmg(app, ver, arch))
+        else:
+            artifacts.append(make_zip(app, ver, arch))
+            setup = make_installer(app, ver, arch, icon)
+            if setup:
+                artifacts.append(setup)
         sums = DIST / f"SHA256SUMS-{'macOS' if plat == 'darwin' else 'Windows'}-{arch}.txt"
         sums.write_text("".join(f"{sha256(a)}  {a.name}\n" for a in artifacts))
         artifacts.append(sums)
