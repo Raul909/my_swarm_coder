@@ -1,243 +1,126 @@
 'use strict';
 
-// ─── Claude Code Headless Multi-Account Adapter ──────────────────────────────
-// Runs Claude Code as a subprocess in headless mode (`claude -p "..." --output-format stream-json`)
-// and parses the NDJSON stream. Each "account" is a separate CLAUDE_CONFIG_DIR,
-// allowing rotation across multiple logged-in Claude Code sessions.
+// ─── Claude Code as a chat model ─────────────────────────────────────────────
+// When the user picks a Claude model in Simple chat (or MoA falls back to it), the reply
+// comes from the user's own Claude Code install in headless mode, with no tools and its
+// agent system prompt replaced by ours — a plain completion, billed to the user's Claude
+// login, with exact token counts and cost straight from Claude Code's result event.
 //
-// The adapter conforms to the same callLLM() interface as the HTTP providers so
-// the MoA orchestrator and the main chat endpoint can use it interchangeably.
+// Before this, the router could pick "claude" but streamLLM had no branch for it: the
+// request went to openrouter.ai with the config-dir path as a Bearer token and failed.
+//
+// The full agent — tools, edits, sessions, resume — is server/claude/agent.js.
 
-const { spawn } = require('child_process');
-const path = require('path');
-const fs = require('fs');
-const logger = require('../logger');
+const cli = require('../claude/cli');
 const registry = require('./provider-registry');
 
-// Locate the claude binary — prefer a local install, then global
-const CLAUDE_BIN = (() => {
-  const local = path.join(__dirname, '..', '..', 'node_modules', '.bin', 'claude');
-  if (fs.existsSync(local)) return local;
-  return 'claude'; // rely on PATH
-})();
-
-// Check whether claude is installed
-let _claudeAvailable = null;
-function isClaudeAvailable() {
-  if (_claudeAvailable !== null) return _claudeAvailable;
-  try {
-    const { execFileSync } = require('child_process');
-    execFileSync(CLAUDE_BIN, ['--version'], { encoding: 'utf8', timeout: 5000 });
-    _claudeAvailable = true;
-  } catch (err) {
-    _claudeAvailable = false;
-    logger.info('Claude Code CLI not found — Claude adapter disabled');
+/** Flatten an OpenAI-style conversation into a system prompt and one user prompt. */
+function toPrompt(messages = []) {
+  const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+  const turns = messages.filter((m) => m.role !== 'system');
+  const last = turns[turns.length - 1];
+  const earlier = turns.slice(0, -1);
+  let prompt = '';
+  if (earlier.length) {
+    prompt += '<conversation_so_far>\n';
+    for (const m of earlier) prompt += `<${m.role}>\n${m.content}\n</${m.role}>\n`;
+    prompt += '</conversation_so_far>\n\n';
   }
-  return _claudeAvailable;
+  prompt += last ? String(last.content) : '';
+  return { system, prompt };
 }
 
 /**
- * Call Claude Code in headless mode with multi-account rotation.
- *
- * @param {Object} opts
- * @param {string} opts.prompt       - The prompt to send
- * @param {Array}  opts.messages     - OpenAI-format messages (last user message used as prompt)
- * @param {Function} opts.onChunk    - Streaming callback (text chunk)
- * @param {Function} opts.onDone     - Completion callback (full text)
- * @param {Function} opts.onReasoning - Reasoning/thinking callback
- * @param {number} opts.maxTokens    - Max tokens (mapped to --max-tokens)
- * @param {number} opts.timeoutMs    - Abort if no output in this time
- * @param {AbortSignal} opts.signal  - Cancellation signal
- * @returns {Promise<string>}        - The full response text
+ * Same contract as llm/stream.js streamChat: resolves { text, reasoning, usage, ttftMs,
+ * durationMs, tps, costUsd } or rejects with an Error carrying statusCode.
  */
-async function callClaude({
-  prompt, messages, onChunk, onDone, onReasoning,
-  maxTokens = 4096, timeoutMs = 120000, signal,
-}) {
-  if (!isClaudeAvailable()) {
-    throw new Error('Claude Code CLI not installed');
-  }
+function claudeChat({ account, model, messages, signal, onToken, onReasoning, ttftBudgetMs = 60000 }) {
+  const { system, prompt } = toPrompt(messages);
+  if (!prompt.trim()) return Promise.reject(Object.assign(new Error('Empty prompt'), { statusCode: 400 }));
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--tools', '', '--max-turns', '1', '--no-session-persistence'];
+  if (system) args.push('--system-prompt', system);
+  if (model && model !== 'default') args.push('--model', model);
 
-  // Resolve the prompt from messages if not provided directly
-  const resolvedPrompt = prompt || (() => {
-    if (!messages || messages.length === 0) return '';
-    // Build a prompt from the messages array
-    const systemMsg = messages.find(m => m.role === 'system');
-    const userMsgs = messages.filter(m => m.role === 'user');
-    const lastUser = userMsgs[userMsgs.length - 1];
-    let p = '';
-    if (systemMsg) p += systemMsg.content + '\n\n';
-    if (lastUser) p += lastUser.content;
-    return p;
-  })();
+  const start = Date.now();
+  let ttftMs = 0;
+  let text = '';
+  let reasoning = '';
+  let firstTimer = null;
 
-  if (!resolvedPrompt) throw new Error('No prompt provided to Claude adapter');
-
-  // Get the next available Claude account
-  const account = registry.nextKey('claude');
-  if (!account) {
-    throw new Error('No Claude Code accounts available');
-  }
-
-  const configDir = account.key; // For Claude, the "key" is the config directory
-  const t0 = Date.now();
+  const { proc, done } = cli.run(args, {
+    configDir: account && account.key,
+    onEvent: (ev) => {
+      if (ev.parent) return;
+      if (ev.type === 'text') {
+        if (!ttftMs) { ttftMs = Date.now() - start; clearTimeout(firstTimer); }
+        text += ev.text;
+        if (onToken) onToken(ev.text);
+      } else if (ev.type === 'thinking') {
+        if (!ttftMs) { ttftMs = Date.now() - start; clearTimeout(firstTimer); }
+        reasoning += ev.text;
+        if (onReasoning) onReasoning(ev.text);
+      } else if (ev.type === 'rate_limit') {
+        require('../usage/ledger').noteRateLimit(ev.info, account && account.key);
+      }
+    },
+  });
 
   return new Promise((resolve, reject) => {
-    let settled = false;
-    let fullText = '';
-    let lastActivity = Date.now();
-
-    const done = (fn, arg) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(activityTimer);
-      fn(arg);
-    };
-
-    if (signal?.aborted) return reject(new Error('Aborted'));
-
-    // Build the claude command
-    const args = [
-      '-p', resolvedPrompt,
-      '--output-format', 'stream-json',
-    ];
-    if (maxTokens) args.push('--max-turns', '1');
-
-    const env = { ...process.env };
-    // Set the config directory for this specific account
-    if (configDir && configDir !== 'claude-default') {
-      env.CLAUDE_CONFIG_DIR = configDir;
-    }
-
-    const proc = spawn(CLAUDE_BIN, args, {
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: timeoutMs,
-    });
-
-    // Activity timer — abort if no output for too long
-    const activityTimer = setInterval(() => {
-      if (Date.now() - lastActivity > Math.min(timeoutMs, 60000)) {
-        logger.warn('Claude subprocess idle timeout', { account: account.id });
-        proc.kill('SIGTERM');
-        done(reject, new Error('Claude subprocess idle timeout'));
-      }
-    }, 5000);
-    if (activityTimer.unref) activityTimer.unref();
-
-    // Cooperative cancellation
-    let onAbort = null;
+    if (!proc) return done.catch((e) => reject(Object.assign(e, { statusCode: 503 })));
+    const onAbort = () => { cli.stop(proc); reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })); };
     if (signal) {
-      onAbort = () => {
-        proc.kill('SIGTERM');
-        done(reject, new Error('Aborted'));
-      };
+      if (signal.aborted) return onAbort();
       signal.addEventListener('abort', onAbort, { once: true });
     }
-
-    let stderrBuf = '';
-    proc.stderr.on('data', (chunk) => {
-      stderrBuf += chunk.toString();
-    });
-
-    let buf = '';
-    proc.stdout.on('data', (chunk) => {
-      lastActivity = Date.now();
-      buf += chunk.toString();
-
-      // Parse NDJSON lines
-      const lines = buf.split('\n');
-      buf = lines.pop(); // keep incomplete line
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-
-        try {
-          const event = JSON.parse(trimmed);
-
-          if (event.type === 'assistant' && event.message) {
-            // Claude streams content blocks
-            const blocks = event.message.content || [];
-            for (const block of blocks) {
-              if (block.type === 'text' && block.text) {
-                fullText += block.text;
-                if (onChunk) onChunk(block.text);
-              } else if (block.type === 'thinking' && block.thinking) {
-                if (onReasoning) onReasoning(block.thinking);
-              }
-            }
-          } else if (event.type === 'content_block_delta') {
-            // Streaming delta
-            const delta = event.delta || {};
-            if (delta.type === 'text_delta' && delta.text) {
-              fullText += delta.text;
-              if (onChunk) onChunk(delta.text);
-            } else if (delta.type === 'thinking_delta' && delta.thinking) {
-              if (onReasoning) onReasoning(delta.thinking);
-            }
-          } else if (event.type === 'result') {
-            // Final result
-            const resultText = event.result || '';
-            if (resultText && !fullText.includes(resultText)) {
-              fullText += resultText;
-              if (onChunk) onChunk(resultText);
-            }
-          } else if (event.type === 'rate_limit_event' || event.type === 'error') {
-            // Rate limit hit — report so registry rotates to next account
-            const latency = Date.now() - t0;
-            registry.report('claude', account.id, false, 429, latency);
-            logger.warn('Claude rate limit event', { account: account.id, event: event.type });
-            // Don't reject immediately — let the process finish if it has partial output
-          }
-        } catch (e) {
-          // Not valid JSON — might be a log line, ignore
-        }
+    firstTimer = setTimeout(() => {
+      if (ttftMs) return;
+      cli.stop(proc);
+      reject(Object.assign(new Error(`Claude Code sent nothing within ${Math.round(ttftBudgetMs / 1000)}s`), { statusCode: 408, latencyMs: ttftBudgetMs }));
+    }, ttftBudgetMs);
+    done.then(({ result, stderr, code }) => {
+      clearTimeout(firstTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (!result || result.isError) {
+        const msg = (result && result.result) || stderr || `claude exited with code ${code}`;
+        const limited = /rate.?limit|usage limit|429/i.test(msg);
+        const auth = /log ?in|auth|credential|401/i.test(msg);
+        return reject(Object.assign(new Error(`Claude Code: ${String(msg).slice(0, 300)}`), {
+          statusCode: limited ? 429 : auth ? 401 : 502, latencyMs: Date.now() - start,
+        }));
       }
+      if (!text && result.result) { text = result.result; if (onToken) onToken(text); }
+      const usage = cli.ledgerUsage(result);
+      usage.totalTokens = usage.promptTokens + usage.completionTokens;
+      const durationMs = Date.now() - start;
+      resolve({
+        text, reasoning, usage, costUsd: usage.costUsd, ttftMs: ttftMs || durationMs, durationMs,
+        tps: Math.round(usage.completionTokens / Math.max(0.05, (durationMs - (ttftMs || durationMs)) / 1000)),
+        model,
+      });
+    }, (err) => {
+      clearTimeout(firstTimer);
+      reject(Object.assign(err, { statusCode: 503, latencyMs: Date.now() - start }));
     });
-
-    proc.on('close', (code) => {
-      clearInterval(activityTimer);
-      if (signal && onAbort) {
-        try { signal.removeEventListener('abort', onAbort); } catch (e) {}
-      }
-
-      const latency = Date.now() - t0;
-
-      if (fullText) {
-        // We got output — report success
-        const estimatedTokens = Math.ceil(fullText.length / 4);
-        registry.report('claude', account.id, true, 200, latency, estimatedTokens);
-        if (onDone) onDone(fullText);
-        done(resolve, fullText);
-      } else if (code !== 0) {
-        registry.report('claude', account.id, false, 500, latency);
-        const errMsg = stderrBuf.trim().slice(0, 200) || `Claude exited with code ${code}`;
-        done(reject, new Error(errMsg));
-      } else {
-        registry.report('claude', account.id, true, 200, latency);
-        if (onDone) onDone('');
-        done(resolve, '');
-      }
-    });
-
-    proc.on('error', (err) => {
-      const latency = Date.now() - t0;
-      registry.report('claude', account.id, false, 500, latency);
-      done(reject, err);
-    });
-
-    // Close stdin to signal we're done writing
-    proc.stdin.end();
   });
 }
 
-/** Quick check if Claude subprocess can start. */
-async function probe() {
-  if (!isClaudeAvailable()) return { ok: false, error: 'CLI not installed' };
-  const acct = registry.nextKey('claude');
-  if (!acct) return { ok: false, error: 'No Claude accounts configured' };
-  return { ok: true, accounts: (registry.accounts.claude || []).length };
+/** Legacy MoA interface: resolve the full text, stream chunks through onChunk. */
+async function callClaude({ messages, prompt, onChunk, onDone, onReasoning, signal, model = 'sonnet' }) {
+  const account = registry.nextKey('claude');
+  if (!account) throw new Error('No Claude Code login found (~/.claude)');
+  const msgs = messages || [{ role: 'user', content: prompt || '' }];
+  const out = await claudeChat({ account, model, messages: msgs, signal, onToken: onChunk, onReasoning });
+  registry.report('claude', account.id, true, 200, out.ttftMs, out.usage.totalTokens);
+  if (onDone) onDone(out.text);
+  return out.text;
 }
 
-module.exports = { callClaude, probe, isClaudeAvailable };
+function isClaudeAvailable() { return cli.isAvailable(); }
+
+async function probe() {
+  if (!cli.isAvailable()) return { ok: false, error: 'CLI not installed' };
+  return { ok: !!registry.peekKey('claude'), version: cli.version(), accounts: registry.totalCount('claude') };
+}
+
+module.exports = { claudeChat, callClaude, probe, isClaudeAvailable, toPrompt };
