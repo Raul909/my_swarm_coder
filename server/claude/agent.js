@@ -105,20 +105,24 @@ class ClaudeAgents extends EventEmitter {
     return { ...s, status: this.running.has(id) ? 'running' : 'idle' };
   }
 
-  create({ cwd, projectId = null, title = '', owner = null, model = 'default', permissionMode = 'acceptEdits', effort = 'default', accountDir = null, autoSwitch = false }) {
+  create({ cwd, projectId = null, title = '', owner = null, model = 'default', permissionMode = 'acceptEdits', effort = 'default', accountDir = null, autoSwitch = false, resumeSessionId = null, fromAccountDir = null }) {
     this._load();
     const dir = path.resolve(cwd || '');
     if (!cwd || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
       throw Object.assign(new Error('Choose an existing project folder for Claude Code to work in.'), { status: 400 });
     }
+    // Adopting a Claude Code session started elsewhere (a terminal, another tool): the
+    // next turn resumes it, carrying the transcript over from its account if needed.
+    const adopt = resumeSessionId && /^[0-9a-f-]{36}$/i.test(resumeSessionId) ? resumeSessionId : null;
     const s = {
-      id: crypto.randomUUID(), claudeSessionId: null, cwd: dir, projectId, owner,
+      id: crypto.randomUUID(), claudeSessionId: adopt, cwd: dir, projectId, owner,
       title: title || path.basename(dir),
       model: MODELS.includes(model) ? model : 'default',
       permissionMode: PERMISSION_MODES[permissionMode] ? permissionMode : 'acceptEdits',
       effort: EFFORTS.includes(effort) ? effort : 'default',
       accountDir: accountDir && claudeAccounts.knows(accountDir) ? path.resolve(accountDir) : null,
-      lastAccountDir: null, autoSwitch: !!autoSwitch,
+      lastAccountDir: adopt && fromAccountDir && claudeAccounts.knows(fromAccountDir) ? path.resolve(fromAccountDir) : null,
+      autoSwitch: !!autoSwitch,
       createdAt: Date.now(), updatedAt: Date.now(), turns: 0,
       totals: { costUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, durationMs: 0 },
     };

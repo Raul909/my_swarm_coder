@@ -165,6 +165,7 @@ router.post('/claude/sessions', (req, res) => {
       cwd: project ? project.folderPath : b.cwd, projectId: project ? project.id : null,
       title: b.title, owner: req.owner, model: b.model, permissionMode: b.permissionMode, effort: b.effort,
       accountDir: b.accountDir, autoSwitch: b.autoSwitch,
+      resumeSessionId: b.resumeSessionId, fromAccountDir: b.fromAccountDir,
     });
     res.json({ success: true, session: s });
   } catch (e) { fail(res, e); }
