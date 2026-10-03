@@ -11,7 +11,7 @@
     "mac:check": "node scripts/mac-selftest.js",
     "routing:check": "node scripts/routing-test.js",
     "compression:check": "node scripts/compression-test.js",
-    "check": "npm run settings:check && npm run mac:check && npm run routing:check && npm run compression:check && npm run ollama:check && npm run vector:check && npm run sse:check && npm run pool:check",
+    "check": "npm run settings:check && npm run mac:check && npm run routing:check && npm run compression:check && npm run ollama:check && npm run vector:check && npm run sse:check && npm run pool:check && npm run workbench:check",
     "ollama:check": "node scripts/ollama-governor-test.js",
     "vector:check": "node scripts/vector-test.js",
     "sse:check": "node scripts/sse-test.js",
@@ -19,7 +19,8 @@
     "pool:check": "node scripts/pool-test.js",
     "settings:check": "node scripts/settings-test.js",
     "ui:check": "node scripts/ui-smoke.js",
-    "resync": "bash scripts/resync.sh"
+    "resync": "bash scripts/resync.sh",
+    "workbench:check": "node scripts/workbench-test.js"
   },
   "dependencies": {
     "@highlightjs/cdn-assets": "^11.12.0",
