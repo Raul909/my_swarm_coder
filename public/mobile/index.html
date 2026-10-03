@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#080c14">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -12,9 +12,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <link rel="stylesheet" href="/vendor/hljs/styles/github-dark.min.css">
+  <script src="/vendor/hljs/highlight.min.js"></script>
+  <script src="/vendor/marked/lib/marked.umd.js"></script>
+  <script src="/vendor/dompurify/purify.min.js"></script>
   <link rel="stylesheet" href="/mobile/mobile.css">
 </head>
 <body>
@@ -99,7 +100,7 @@
         <div class="m-setting-title">Stats</div>
         <div class="m-setting-row"><span>Total Tokens</span><span class="m-setting-val" id="m-stat-tokens">0</span></div>
         <div class="m-setting-row"><span>Requests</span><span class="m-setting-val" id="m-stat-requests">0</span></div>
-        <div class="m-setting-row"><span>Saved</span><span class="m-setting-val" id="m-stat-saved">$0.00</span></div>
+        <div class="m-setting-row"><span>Claude Code cost</span><span class="m-setting-val" id="m-stat-saved">$0.00</span></div>
       </div>
       <div class="m-setting-group">
         <div class="m-setting-title">Providers</div>

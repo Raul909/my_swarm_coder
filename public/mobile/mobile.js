@@ -1,4 +1,44 @@
 // ═══ Swarm IDE Mobile Dispatch ═══
+// From another device every API call must be signed in. Any 401 AUTH_REQUIRED shows a
+// sign-in sheet; the session cookie it sets covers every later request.
+const _fetch = window.fetch.bind(window);
+window.fetch = async (...args) => {
+  const res = await _fetch(...args);
+  if (res.status === 401) {
+    res.clone().json().then((j) => { if (j && j.code === 'AUTH_REQUIRED') showSignIn(j.error); }).catch(() => {});
+  }
+  return res;
+};
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+let signInShown = false;
+function showSignIn(message) {
+  if (signInShown) return;
+  signInShown = true;
+  const sheet = document.createElement('div');
+  sheet.style.cssText = 'position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:20px;background:#111110;color:#f3f2ee;font-family:-apple-system,system-ui,sans-serif';
+  sheet.innerHTML = `<form style="width:100%;max-width:340px">
+    <h2 style="margin:0 0 6px;font-size:20px">Sign in to Swarm</h2>
+    <p style="margin:0 0 18px;color:#c3c2b7;font-size:14px">${esc(message || 'Sign in with the account you created on your computer.')}</p>
+    <input name="u" autocomplete="username" autocapitalize="off" placeholder="Username" style="width:100%;height:44px;margin-bottom:10px;padding:0 12px;border-radius:10px;border:1px solid #444;background:#1a1a19;color:inherit;font-size:16px">
+    <input name="p" type="password" autocomplete="current-password" placeholder="Password" style="width:100%;height:44px;margin-bottom:12px;padding:0 12px;border-radius:10px;border:1px solid #444;background:#1a1a19;color:inherit;font-size:16px">
+    <p data-err style="color:#e05252;font-size:14px;min-height:18px;margin:0 0 8px"></p>
+    <button style="width:100%;height:46px;border:0;border-radius:10px;background:#8ccf2e;color:#0b0d06;font-weight:600;font-size:16px">Sign in</button>
+  </form>`;
+  document.body.append(sheet);
+  sheet.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const r = await _fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: f.u.value.trim(), password: f.p.value, remember: true }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.success) location.reload();
+    else sheet.querySelector('[data-err]').textContent = j.error || 'Sign-in failed';
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   // Register Service Worker
   if ('serviceWorker' in navigator) {
@@ -17,10 +57,13 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Model output is untrusted: sanitise before it touches innerHTML.
   function md(text) {
     if (!text) return '';
-    try { if (typeof marked !== 'undefined') return marked.parse(text); } catch (e) {}
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+    let html = '';
+    try { if (typeof marked !== 'undefined') html = marked.parse(text); } catch (e) {}
+    if (!html) return esc(text).replace(/\n/g, '<br>');
+    return window.DOMPurify ? DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form', 'input'], FORBID_ATTR: ['style'] }) : esc(text);
   }
 
   // DOM
@@ -69,10 +112,11 @@ document.addEventListener('DOMContentLoaded', () => {
   async function checkConnection() {
     try {
       const res = await fetch('/api/tokens/stats', { signal: AbortSignal.timeout(5000) });
+      if (res.status === 401) { serverOk = false; connDot.className = 'm-conn-dot fail'; connLabel.textContent = 'Sign in required'; return; }
       const data = await res.json();
-      serverOk = data.success;
-      connDot.className = 'm-conn-dot ok';
-      connLabel.textContent = 'Connected';
+      serverOk = !!data.success;
+      connDot.className = `m-conn-dot ${serverOk ? 'ok' : 'fail'}`;
+      connLabel.textContent = serverOk ? 'Connected' : 'Server error';
     } catch (e) {
       serverOk = false;
       connDot.className = 'm-conn-dot fail';
@@ -85,14 +129,16 @@ document.addEventListener('DOMContentLoaded', () => {
   // ═══ Model List (dynamic, mirrors desktop's /api/providers-driven picker) ═══
   async function loadModels() {
     try {
-      const res = await fetch('/api/providers');
+      // Real model ids per provider (provider::model). The old list offered provider
+      // names as if they were models, which every provider rejected.
+      const res = await fetch('/api/models');
       const data = await res.json();
       if (!data.success) return;
-      const providersList = Object.keys(data.providers?.providers || {});
-      if (!providersList.length) return;
       const currentVal = modelSelect.value;
-      let html = `<optgroup label="Auto"><option value="auto">Auto — Smart Provider</option></optgroup>`;
-      html += providersList.map(p => `<option value="${p}">${p.charAt(0).toUpperCase() + p.slice(1)}</option>`).join('');
+      let html = `<optgroup label="Auto"><option value="auto">Auto — best available</option></optgroup>`;
+      for (const p of data.providers || []) {
+        html += `<optgroup label="${esc(p.name)}">${p.models.map((m) => `<option value="${esc(m.value)}"${m.locked ? ' disabled' : ''}>${esc(m.id)}</option>`).join('')}</optgroup>`;
+      }
       modelSelect.innerHTML = html;
       modelSelect.value = Array.from(modelSelect.options).some(o => o.value === currentVal) ? currentVal : 'auto';
     } catch (e) {}
@@ -165,7 +211,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const ev = JSON.parse(line.trim().substring(6));
             if (ev.type === 'meta') {
               if (metaEl) {
-                metaEl.innerHTML = `<span class="m-provider-tag">${ev.provider || ''}</span> <span>${ev.model || ''}</span>`;
+                metaEl.innerHTML = `<span class="m-provider-tag">${esc(ev.provider)}</span> <span>${esc(ev.model)}</span>`;
               }
             } else if (ev.type === 'reasoning_start') {
               thinkingEl = document.createElement('div');
@@ -214,14 +260,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
               }
             } else if (ev.error) {
-              body.innerHTML = `<span style="color:var(--red);">${ev.error}</span>`;
+              body.innerHTML = `<span style="color:var(--red);">${esc(ev.error)}</span>`;
               finishTask(taskId, '', 'error');
             }
           } catch (e) {}
         }
       }
     } catch (err) {
-      body.innerHTML = `<span style="color:var(--red);">Error: ${err.message}</span>`;
+      body.innerHTML = `<span style="color:var(--red);">Error: ${esc(err.message)}</span>`;
       finishTask(taskId, '', 'error');
     }
 
@@ -302,7 +348,7 @@ document.addEventListener('DOMContentLoaded', () => {
       el.className = 'm-task-item';
       const dur = t.durationMs ? (t.durationMs / 1000).toFixed(1) + 's' : (t.finishedAt ? ((t.finishedAt - t.startedAt) / 1000).toFixed(1) + 's' : 'running...');
       const latBadge = t.ttftMs ? ` · ${t.ttftMs}ms` : '';
-      const provBadge = t.provider ? `<span class="m-provider-tag">${t.provider}</span>` : '';
+      const provBadge = t.provider ? `<span class="m-provider-tag">${esc(t.provider)}</span>` : '';
 
       el.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
@@ -365,7 +411,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const s = tokRes.stats || {};
       $('m-stat-tokens').textContent = s.totalTokens || 0;
       $('m-stat-requests').textContent = s.totalRequests || 0;
-      $('m-stat-saved').textContent = '$' + (s.estimatedSavingsUsd || 0).toFixed(2);
+      $('m-stat-saved').textContent = '$' + (s.costUsd || 0).toFixed(s.costUsd && s.costUsd < 1 ? 4 : 2);
 
       const provList = $('m-providers-list');
       const providers = provRes.providers?.providers || {};
