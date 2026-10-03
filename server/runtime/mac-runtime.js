@@ -176,6 +176,7 @@ class MacRuntime {
       cpuSaturation: 0,          // loadAvg1 / logical cores; 1.0 == fully committed
       load: 'idle',              // 'idle' | 'busy' | 'saturated'
       powerSource: 'ac',         // 'ac' | 'battery' | 'unknown'
+      lowPowerMode: false,       // macOS Low Power Mode — the user asked for less heat and power
       supported: IS_DARWIN,
       sampleForks: 0,            // processes forked by the last sample (observability)
       intervalMs: 0,
@@ -314,11 +315,13 @@ class MacRuntime {
       jobs.push(wantVmStat ? run('/usr/bin/vm_stat', []) : Promise.resolve(''));
       jobs.push(wantThermal ? run('/usr/bin/pmset', ['-g', 'therm']) : Promise.resolve(''));
       jobs.push(wantPower ? run('/usr/bin/pmset', ['-g', 'batt']) : Promise.resolve(''));
+      // Low Power Mode is not in `pmset -g batt`; it rides the same slow power cadence.
+      jobs.push(wantPower ? run('/usr/bin/pmset', ['-g']) : Promise.resolve(''));
 
-      const [sysctlOut, vmStatOut, thermOut, battOut] = await Promise.all(jobs);
+      const [sysctlOut, vmStatOut, thermOut, battOut, pmsetOut] = await Promise.all(jobs);
 
       const next = { ...this.state, sampledAt: Date.now(), supported: true };
-      next.sampleForks = 1 + (wantVmStat ? 1 : 0) + (wantThermal ? 1 : 0) + (wantPower ? 1 : 0);
+      next.sampleForks = 1 + (wantVmStat ? 1 : 0) + (wantThermal ? 1 : 0) + (wantPower ? 2 : 0);
       this._forkTotal += next.sampleForks;
       if (!this._startedAt) this._startedAt = Date.now();
 
@@ -387,6 +390,14 @@ class MacRuntime {
       if (wantPower && battOut) {
         next.powerSource = /Battery Power/i.test(battOut) ? 'battery' : 'ac';
       }
+      if (wantPower && pmsetOut) {
+        const m = /lowpowermode\s+(\d)/i.exec(pmsetOut);
+        next.lowPowerMode = !!(m && m[1] === '1');
+        if (next.lowPowerMode !== this.state.lowPowerMode) {
+          logger.info('Low Power Mode changed', { lowPowerMode: next.lowPowerMode });
+          this._notify('change', next);
+        }
+      }
 
       next.pressure = this._classify(next);
 
@@ -454,9 +465,12 @@ class MacRuntime {
    */
   shouldPreferRemote() {
     if (!IS_DARWIN) return false;
+    // Low Power Mode is the user telling the Mac to run cool and frugal; local generation
+    // is the opposite of that.
     return this.state.pressure !== 'normal'
       || this.state.thermal !== 'nominal'
-      || this.state.load === 'saturated';
+      || this.state.load === 'saturated'
+      || !!this.state.lowPowerMode;
   }
 
   /** How many GB can we afford for an Ollama model right now? */
@@ -514,7 +528,8 @@ class MacRuntime {
     const remote = p === 'critical' ? Math.min(4, maxRemote) : degraded ? Math.min(6, maxRemote) : maxRemote;
     // A saturated SoC gets no local generation — that request belongs on a hosted
     // provider, which is both cooler and faster.
-    const local = (p === 'critical' || load === 'saturated') ? 0 : maxLocal;
+    const lowPower = !!this.state.lowPowerMode;
+    const local = (p === 'critical' || load === 'saturated' || lowPower) ? 0 : maxLocal;
     let background = p === 'critical' ? 0
       : degraded ? Math.min(1, maxBackground)
       : maxBackground;
@@ -523,8 +538,9 @@ class MacRuntime {
     // running off the battery: it is the least urgent and the easiest to defer.
     if (load !== 'idle' && background > 1) background = 1;
     if (isBattery && settings.get('cpu.reduceOnBattery') && background > 1) background = Math.max(1, background - 1);
+    if (lowPower && background > 1) background = 1;
 
-    return { remote, local, background, pressure: p, thermal, load, powerSource: this.state.powerSource };
+    return { remote, local, background, pressure: p, thermal, load, powerSource: this.state.powerSource, lowPowerMode: lowPower };
   }
 
   /**
@@ -539,7 +555,8 @@ class MacRuntime {
   qosFor(kind = 'batch') {
     const degraded = this.state.pressure !== 'normal'
       || this.state.thermal !== 'nominal'
-      || this.state.load !== 'idle';
+      || this.state.load !== 'idle'
+      || !!this.state.lowPowerMode;
     const hot = this.state.pressure === 'critical'
       || this.state.thermal === 'severe'
       || this.state.load === 'saturated';
