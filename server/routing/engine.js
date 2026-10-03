@@ -29,6 +29,7 @@
 const logger = require('../logger');
 const breaker = require('./circuit-breaker');
 const lockout = require('./model-lockout');
+const { ModelLockout } = require('./model-lockout');
 const catalog = require('./catalog');
 const settings = require('../settings');
 
@@ -288,7 +289,7 @@ class RoutingEngine {
    * every layer (breaker, lockout, EWMA, sticky path) updates from one place, so there
    * is no way to record a failure in one and forget the other.
    */
-  recordResult(provider, model, { ok, statusCode = 0, latencyMs = 0, retryAfterMs = 0, error = '', taskLabel = 'general' } = {}) {
+  recordResult(provider, model, { ok, statusCode = 0, latencyMs = 0, retryAfterMs = 0, error = '', taskLabel = 'general', scope = '' } = {}) {
     const s = this._stat(provider);
     s.calls++;
     s.outcomes.push(!!ok);
@@ -305,9 +306,14 @@ class RoutingEngine {
       this._lkgp.set(taskLabel, { provider, model, at: Date.now() });
     } else {
       s.lastFailureAt = Date.now();
-      breaker.recordFailure(provider, statusCode, error);
-      // 4xx that name a model (404/400/429) are the model's problem, not the provider's.
-      if (model && (statusCode === 404 || statusCode === 400 || statusCode === 429)) {
+      // Scope decides who pays. A dead or rejected model is the model's problem (lockout
+      // only); a rate-limited or revoked key is that account's problem (the registry
+      // cools it down, and the caller says so with scope 'account' while sibling keys
+      // remain). Only what is left is evidence against the provider itself — four 404s
+      // on one retired model used to open the circuit for every model NVIDIA serves.
+      const modelScoped = ModelLockout.isModelScoped(statusCode);
+      if (!modelScoped && scope !== 'account') breaker.recordFailure(provider, statusCode, error);
+      if (model && (modelScoped || (statusCode === 429 && scope !== 'account'))) {
         lockout.lock(provider, model, { statusCode, retryAfterMs, reason: error });
       }
       const sticky = this._lkgp.get(taskLabel);

@@ -20,7 +20,13 @@
 const logger = require('../logger');
 
 const KINDS = {
-  unavailable: { baseMs: 30 * 60000, maxMs: 6 * 3600000, growth: 2 },
+  // 410 Gone is an end-of-life notice, not a blip: NVIDIA retired a whole generation of
+  // models on 2026-08-26 and every request kept paying for a failed call on them.
+  retired: { baseMs: 30 * 24 * 3600000, maxMs: 30 * 24 * 3600000, growth: 1 },
+  // 404 on a model this account cannot reach ("Function not found for account") does not
+  // fix itself in half an hour either.
+  unavailable: { baseMs: 6 * 3600000, maxMs: 24 * 3600000, growth: 2 },
+  rejected: { baseMs: 30 * 60000, maxMs: 6 * 3600000, growth: 2 },
   ratelimited: { baseMs: 60000, maxMs: 15 * 60000, growth: 2 },
   transient: { baseMs: 15000, maxMs: 5 * 60000, growth: 2 },
 };
@@ -35,10 +41,20 @@ class ModelLockout {
     this._locks = new Map();
   }
 
-  static classify(statusCode) {
-    if (statusCode === 404 || statusCode === 400) return 'unavailable';
+  static classify(statusCode, reason = '') {
+    if (statusCode === 410) return 'retired';
+    if (statusCode === 404) return 'unavailable';
+    // A 400 is usually about the request (too long, bad parameter), not the model. Only
+    // blame the model when the error says so; otherwise a single oversized prompt took a
+    // perfectly good model out of rotation for half an hour.
+    if (statusCode === 400) return /model|not (?:found|supported|available)|does not exist|decommission/i.test(reason) ? 'rejected' : 'transient';
     if (statusCode === 429) return 'ratelimited';
     return 'transient';
+  }
+
+  /** Is this status about the model (or the request), rather than the provider? */
+  static isModelScoped(statusCode) {
+    return statusCode === 400 || statusCode === 404 || statusCode === 410;
   }
 
   _key(provider, model) {
@@ -52,14 +68,15 @@ class ModelLockout {
    */
   lock(provider, model, { statusCode = 0, retryAfterMs = 0, reason = '' } = {}) {
     if (!provider || !model) return null;
-    const kind = ModelLockout.classify(statusCode);
+    const kind = ModelLockout.classify(statusCode, reason);
     const spec = KINDS[kind];
     const key = this._key(provider, model);
     const prev = this._locks.get(key);
     const strikes = (prev && prev.kind === kind ? prev.strikes : 0) + 1;
 
     const backoff = Math.min(spec.maxMs, spec.baseMs * Math.pow(spec.growth, strikes - 1));
-    const durationMs = retryAfterMs > 0 ? retryAfterMs : jitter(backoff);
+    // Jitter spreads retries; a retired model is not coming back, so it gets none.
+    const durationMs = retryAfterMs > 0 ? retryAfterMs : kind === 'retired' ? backoff : jitter(backoff);
 
     const entry = {
       until: Date.now() + durationMs,
