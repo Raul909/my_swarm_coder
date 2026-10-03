@@ -8,45 +8,39 @@ const logger = require('../logger');
 // private pair of agents, which meant the pipeline could not reuse a socket the chat
 // endpoint had already warmed — and vice versa.
 const { httpsAgent, httpAgent } = require('../net/pool');
-
-const PROVIDER_CONFIG = {
-  nvidia:    { hostname: 'integrate.api.nvidia.com',   port: 443,   path: '/v1/chat/completions',            timeout: 45000, model: 'meta/llama-3.1-70b-instruct' },
-  // 127.0.0.1 (not 'localhost') avoids Node's IPv6/IPv4 race that surfaces as AggregateError.
-  ollama:    { hostname: '127.0.0.1',                   port: 11434, path: '/v1/chat/completions',            timeout: 90000, model: 'qwen3.5:9b' },
-  // Premium free-tier providers, all OpenAI-compatible. Groq (LPU) is by far the fastest.
-  groq:      { hostname: 'api.groq.com',                port: 443,   path: '/openai/v1/chat/completions',      timeout: 30000, model: 'llama-3.3-70b-versatile' },
-  gemini:    { hostname: 'generativelanguage.googleapis.com', port: 443, path: '/v1beta/openai/chat/completions', timeout: 35000, model: 'gemini-2.0-flash' },
-  hf:        { hostname: 'router.huggingface.co',       port: 443,   path: '/v1/chat/completions',             timeout: 45000, model: 'meta-llama/Llama-3.3-70B-Instruct' },
-  openrouter:{ hostname: 'openrouter.ai',               port: 443,   path: '/api/v1/chat/completions',        timeout: 30000, model: 'meta/llama-3.1-70b-instruct' },
-  // New providers
-  moonshot:  { hostname: 'api.moonshot.ai',             port: 443,   path: '/v1/chat/completions',            timeout: 45000, model: 'kimi-k3' },
-  cohere:    { hostname: 'api.cohere.com',              port: 443,   path: '/compatibility/v1/chat/completions', timeout: 45000, model: 'command-r-plus' },
-  claude:    { hostname: 'subprocess',                  port: 0,     path: '',                                timeout: 120000, model: 'claude-sonnet-4-20250514', subprocess: true },
-};
+const endpoints = require('../providers/endpoints');
+const modelCatalog = require('../providers/model-catalog');
+const registry = require('../providers/provider-registry');
+const { ThinkSplitter, normalizeUsage, estimateTokens, _usageOptOut: usageOptOut } = require('../llm/stream');
 
 // Errors worth a second attempt (transient network / upstream capacity), not auth/4xx.
-const RETRYABLE = /timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|HTTP 5\d\d|HTTP 429/i;
+const RETRYABLE = /timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|HTTP 5\d\d/i;
 
 // Per-request budgets for free-tier providers, so a big MoA prompt never trips a 413
 // (payload too large) or blows the token-per-minute allowance. chars ≈ tokens * 4.
 const PROVIDER_LIMITS = {
-  groq:   { inputChars: 14000, maxTokens: 3000 },
+  groq: { inputChars: 14000, maxTokens: 3000 },
   gemini: { inputChars: 60000, maxTokens: 4096 },
-  hf:     { inputChars: 16000, maxTokens: 2048 },
+  hf: { inputChars: 16000, maxTokens: 2048 },
 };
 
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+// Fallback chain after the requested provider: fast premium first, local and the Claude
+// Code subprocess last.
+const FALLBACK_ORDER = ['groq', 'gemini', 'nvidia', 'deepseek', 'moonshot', 'mistral', 'cohere', 'openai',
+  'openrouter', 'together', 'fireworks', 'xai', 'hf', 'ollama', 'claude'];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Trim the longest non-system messages until the request fits the budget. Keeps the
 // system prompt and the most-recent instruction intact; truncates bulky context first.
 function clampMessages(messages, budgetChars) {
   let total = messages.reduce((n, m) => n + ((m.content || '').length), 0);
   if (total <= budgetChars) return messages;
-  const out = messages.map(m => ({ ...m }));
+  const out = messages.map((m) => ({ ...m }));
   const MIN = 300;
   let guard = 0;
   while (total > budgetChars && guard++ < 50) {
-    let idx = -1, max = 0;
+    let idx = -1; let max = 0;
     for (let i = 0; i < out.length; i++) {
       const len = (out[i].content || '').length;
       if (out[i].role !== 'system' && len > max) { max = len; idx = i; }
@@ -60,14 +54,36 @@ function clampMessages(messages, budgetChars) {
   return out;
 }
 
+function statusOf(msg) {
+  const m = /HTTP (\d{3})/.exec(msg || '');
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+/** Feed every resilience layer and the usage ledger from one outcome. */
+function account(p, keyObj, model, { ok, status = 0, latencyMs = 0, usage = null, error = '' }) {
+  const router = require('../provider-router');
+  const ledger = require('../usage/ledger');
+  const context = require('../context');
+  const { ModelLockout } = require('../routing/model-lockout');
+  registry.report(p, keyObj.id, ok, ok ? 200 : status, latencyMs, usage ? usage.promptTokens + usage.completionTokens : 0);
+  const scope = ModelLockout.isModelScoped(status) ? 'model'
+    : (status === 429 || status === 401 || status === 403) && registry.usableCount(p) > 0 ? 'account' : '';
+  router.recordResult(p, model, { ok, statusCode: status, latencyMs, error, taskLabel: 'moa', scope });
+  ledger.record({
+    kind: 'moa', provider: p, model, mode: 'moa', owner: context.owner(), ok, status: ok ? undefined : status,
+    error: ok ? undefined : error, exact: !!(usage && usage.exact), promptTokens: usage ? usage.promptTokens : 0,
+    completionTokens: usage ? usage.completionTokens : 0, reasoningTokens: usage ? usage.reasoningTokens : 0,
+    cachedTokens: usage ? usage.cachedTokens : 0, ttftMs: latencyMs, account: keyObj.id,
+  });
+}
+
 /**
  * Call an LLM with layered resilience:
  *   1. try the requested model, then any `fallbackModels`, on the primary provider
  *   2. retry transient failures up to `retries` times with linear backoff
- *   3. fall through to other providers (nvidia → ollama → openrouter)
+ *   3. fall through to other providers in FALLBACK_ORDER
  * Honors an AbortSignal so the orchestrator can cancel in-flight work on timeout,
- * and a per-call `timeoutMs` so short tasks (e.g. the critic) fail fast instead of
- * hanging on the 70B endpoint's full budget.
+ * and a per-call `timeoutMs` so short tasks (e.g. the critic) fail fast.
  */
 async function callLLM({
   provider, model, messages,
@@ -76,83 +92,70 @@ async function callLLM({
   fallbackModels = [], retries = 1, timeoutMs, signal,
   responseFormat = null,
 }) {
-  const keysManager = require('../../keys-manager');
   const rateLimiter = require('../rate-limiter');
-  const providerHealth = require('../provider-health');
+  const lockout = require('../routing/model-lockout');
+  const breaker = require('../routing/circuit-breaker');
 
   if (signal?.aborted) throw new Error('Aborted');
 
   const errors = [];
   const tried = new Set();
-  const providerOrder = [];
-  if (provider) providerOrder.push(provider);
-  // Fallback chain: prefer fast premium providers, then NIM, then new providers, then local, then the rest.
-  for (const p of ['groq', 'gemini', 'moonshot', 'nvidia', 'cohere', 'ollama', 'claude', 'hf', 'openrouter']) providerOrder.push(p);
+  const providerOrder = [provider, ...FALLBACK_ORDER].filter(Boolean);
 
   for (const p of providerOrder) {
     if (tried.has(p)) continue;
     tried.add(p);
+    const ep = endpoints.get(p);
+    if (!ep) continue;
+    if (p !== provider && breaker.state(p) === 'open') { errors.push(`${p}: circuit open`); continue; }
 
-    const cfg = PROVIDER_CONFIG[p];
-    if (!cfg) continue;
-
-    const providerRegistry = require('../providers/provider-registry');
-    const keyObj = providerRegistry.nextKey(p) || keysManager.keys.find(k => k.provider === p && k.status !== 'error');
+    const keyObj = registry.nextKey(p);
     if (!keyObj) { errors.push(`${p}: no key`); continue; }
 
-    // Claude Code uses a subprocess adapter, not HTTP
-    if (cfg.subprocess) {
+    // Claude Code runs as a subprocess, not HTTP.
+    if (ep.subprocess) {
+      if (p !== provider && !registry.usableCount('claude')) continue;
       try {
-        const { callClaude } = require('../providers/claude-code-adapter');
-        const result = await callClaude({ messages, onChunk, onDone, onReasoning, maxTokens, timeoutMs, signal });
-        return result;
+        const { claudeChat } = require('../providers/claude-code-adapter');
+        const t0 = Date.now();
+        const out = await claudeChat({ account: keyObj, model: p === provider && model ? model : 'sonnet', messages, signal, onToken: onChunk, onReasoning });
+        account(p, keyObj, out.model || 'sonnet', { ok: true, latencyMs: out.ttftMs || Date.now() - t0, usage: out.usage });
+        if (onDone) onDone(out.text);
+        return out.text;
       } catch (err) {
+        if (err.name === 'AbortError' || err.message === 'Aborted') throw new Error('Aborted');
         errors.push(`${p}: ${(err.message || '').substring(0, 60)}`);
-        logger.warn('Claude subprocess failed', { error: (err.message || '').substring(0, 80) });
+        account(p, keyObj, model || 'sonnet', { ok: false, status: err.statusCode || 502, error: err.message });
         continue;
       }
     }
 
-    // Build the model list to try for this provider.
-    let candidateModels;
+    // Models to try on this provider: the requested one plus fallbacks on the primary,
+    // the catalog's best otherwise — never one that is locked out.
+    const live = modelCatalog.ids(p);
+    let candidateModels = p === provider
+      ? [...new Set([model, ...fallbackModels, ...live.slice(0, 2)].filter(Boolean))]
+      : live.slice(0, 2);
     if (p === 'ollama') {
-      // Resolve to models actually installed locally (best coder → best general → default).
-      const names = providerHealth.ollama.names || [];
-      const wanted = (p === provider && model) ? String(model).replace(/^ollama\//, '') : null;
-      const primary = (wanted && names.includes(wanted)) ? wanted
-        : (providerHealth.bestOllamaModel('coder') || cfg.model);
-      candidateModels = [...new Set([primary, providerHealth.bestOllamaModel('general'), cfg.model].filter(Boolean))];
-
+      const wanted = p === provider && model ? String(model).replace(/^ollama\//, '') : null;
+      candidateModels = [...new Set([wanted, ...live].filter((m) => m && live.includes(m)))];
       // Loading a model that does not fit is the single most expensive mistake available
-      // on a 16GB Mac: Ollama will take it anyway, and the machine spends the next
-      // several minutes in the compressor. Check real on-disk sizes against the current
-      // budget and drop the ones that cannot fit; if none can, skip local entirely and
-      // let the fallback chain find a hosted provider.
+      // on a 16GB Mac. Check real on-disk sizes against the current budget first.
       try {
         const ollamaGovernor = require('../runtime/ollama-governor');
-        const verdicts = await Promise.all(candidateModels.map(m => ollamaGovernor.canServe(m)));
+        const verdicts = await Promise.all(candidateModels.map((m) => ollamaGovernor.canServe(m)));
         const affordable = candidateModels.filter((_, i) => verdicts[i].ok);
-        if (affordable.length === 0) {
-          const why = verdicts[0]?.reason || 'no local model fits the current memory budget';
-          errors.push(`ollama: ${why}`);
-          logger.warn('Skipping local inference — no model fits', { candidates: candidateModels.join(', '), reason: why });
+        if (!affordable.length) {
+          errors.push(`ollama: ${(verdicts[0] && verdicts[0].reason) || 'no local model fits the current memory budget'}`);
           continue;
         }
         candidateModels = affordable;
-      } catch (e) {
-        // Governor unavailable — fall through with the unfiltered list rather than
-        // blocking local inference, which is the fallback of last resort.
-      }
-    } else if (p === provider) {
-      // On the primary provider, walk [requested model, ...fallbacks].
-      candidateModels = [...new Set([model, ...fallbackModels].filter(Boolean))];
-    } else {
-      candidateModels = [cfg.model];
+      } catch (e) { /* governor unavailable — local is the fallback of last resort */ }
     }
+    candidateModels = candidateModels.filter((m) => !lockout.isLocked(p, m));
+    if (!candidateModels.length) { errors.push(`${p}: every model locked out`); continue; }
 
     for (const useModel of candidateModels) {
-      const httpMod = p === 'ollama' ? require('http') : require('https');
-
       for (let attempt = 0; attempt <= retries; attempt++) {
         if (signal?.aborted) throw new Error('Aborted');
         const metrics = {};
@@ -161,30 +164,27 @@ async function callLLM({
           if (!rateLimiter.canProceed(p, keyObj.id)) {
             await rateLimiter.waitAndRetry(p, keyObj.id, async () => true, 1);
           }
-          const out = await _doSingleCall(
-            p, keyObj, useModel, messages, temperature, maxTokens,
-            onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics, responseFormat
-          );
-          try { providerHealth.record(p, true, metrics.ttft || (Date.now() - t0)); } catch (e) {}
+          const out = await _doSingleCall(p, ep, keyObj, useModel, messages, temperature, maxTokens,
+            onChunk, onDone, timeoutMs, signal, onReasoning, metrics, responseFormat);
+          try { rateLimiter.recordSuccess(p, keyObj.id); } catch (e) { /* stats only */ }
+          account(p, keyObj, useModel, { ok: true, latencyMs: metrics.ttft || (Date.now() - t0), usage: metrics.usage });
           return out;
         } catch (err) {
           const msg = (err && err.message) || String(err);
           if (msg === 'Aborted') throw err;
-          try { providerHealth.record(p, false, metrics.ttft || (Date.now() - t0)); } catch (e) {}
-
+          const status = statusOf(msg) || (/timeout/i.test(msg) ? 408 : 502);
           errors.push(`${p}/${useModel}#${attempt}: ${msg.substring(0, 60)}`);
-          try { rateLimiter.recordFailure(p, keyObj.id); } catch (e) {}
+          try { rateLimiter.recordFailure(p, keyObj.id); } catch (e) { /* stats only */ }
+          account(p, keyObj, useModel, { ok: false, status, latencyMs: Date.now() - t0, error: msg });
           logger.warn('LLM call failed', { provider: p, model: useModel, attempt, error: msg.substring(0, 80) });
 
-          // A 429 means THIS provider's rate window is exhausted — retrying the same
-          // model just burns backoff time. Fall through immediately to the next provider
-          // (a separate rate-limit bucket). Only genuinely transient network faults retry.
-          const is429 = /HTTP 429|\b429\b/.test(msg);
-          if (attempt < retries && RETRYABLE.test(msg) && !is429) {
+          // A 429 means THIS provider's window is spent; a 4xx means this model or request
+          // will not work. Neither improves by retrying the same call.
+          if (attempt < retries && RETRYABLE.test(msg) && status !== 429) {
             await sleep(350 * (attempt + 1));
-            continue;              // retry same model
+            continue;
           }
-          break;                   // give up on this model → next model / provider
+          break;
         }
       }
     }
@@ -193,121 +193,110 @@ async function callLLM({
   throw new Error(`All failed: ${errors.join('; ')}`);
 }
 
-function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, cfg, httpMod, rateLimiter, timeoutMs, signal, onReasoning, metrics = {}, responseFormat = null) {
-  // Groq model IDs carry no vendor prefix; strip a UI-supplied "groq/".
-  if (provider === 'groq' && typeof model === 'string') model = model.replace(/^groq\//, '');
-  // Moonshot model IDs: strip "moonshot/" prefix if present
-  if (provider === 'moonshot' && typeof model === 'string') model = model.replace(/^moonshot\//, '');
-  // Moonshot temperature range is [0, 1] — clamp to avoid API error
-  if (provider === 'moonshot') temperature = Math.max(0, Math.min(1, temperature));
-  // Keep free-tier requests within size limits so they don't 413 / blow the token budget.
+function _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, timeoutMs, signal, onReasoning, metrics = {}, responseFormat = null, noUsageOpt = false) {
+  const wireModel = endpoints.wireModel(provider, model);
+  if (ep.maxTemperature != null) temperature = Math.max(0, Math.min(ep.maxTemperature, temperature));
   const lim = PROVIDER_LIMITS[provider];
   if (lim) {
     messages = clampMessages(messages, lim.inputChars);
     maxTokens = Math.min(maxTokens, lim.maxTokens);
   }
   const startAt = Date.now();
+  const isHttp = ep.protocol === 'http';
+  const httpMod = isHttp ? http : https;
+
   return new Promise((resolve, reject) => {
     let settled = false;
+    let onAbort = null;
     const markTtft = () => { if (metrics.ttft == null) metrics.ttft = Date.now() - startAt; };
     const done = (fn, arg) => {
       if (settled) return;
       settled = true;
-      if (signal && onAbort) { try { signal.removeEventListener('abort', onAbort); } catch (e) {} }
+      if (signal && onAbort) { try { signal.removeEventListener('abort', onAbort); } catch (e) { /* ignore */ } }
       fn(arg);
     };
-
     if (signal?.aborted) return reject(new Error('Aborted'));
 
-    // Native JSON mode (planner/critic) removes the regex-extraction failure class and
-  // trims retry latency. Only sent to providers that reliably honor it; on the NIM/Ollama
-  // fallback we omit it and rely on the agents' existing JSON-repair parsing.
-  const bodyObj = { model, messages, temperature, max_tokens: maxTokens, stream: !!onChunk };
-  if (responseFormat && ['groq', 'gemini', 'openrouter', 'moonshot', 'cohere'].includes(provider)) {
-    bodyObj.response_format = typeof responseFormat === 'string' ? { type: responseFormat } : responseFormat;
-  }
-  const reqBody = JSON.stringify(bodyObj);
-    const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(reqBody) };
-    if (provider !== 'ollama') headers['Authorization'] = `Bearer ${keyObj.key}`;
-    if (provider === 'openrouter') {
-      headers['HTTP-Referer'] = 'http://localhost:3000';
-      headers['X-Title'] = 'Swarm AI MoA';
+    const streaming = !!onChunk;
+    const bodyObj = { model: wireModel, messages, temperature, max_tokens: maxTokens, stream: streaming };
+    if (streaming && ep.usage && !usageOptOut.has(provider) && !noUsageOpt) bodyObj.stream_options = { include_usage: true };
+    // Native JSON mode (planner/critic) where the provider honours it reliably.
+    if (responseFormat && ['groq', 'gemini', 'openrouter', 'moonshot', 'cohere', 'openai', 'deepseek', 'mistral'].includes(provider)) {
+      bodyObj.response_format = typeof responseFormat === 'string' ? { type: responseFormat } : responseFormat;
     }
+    const reqBody = JSON.stringify(bodyObj);
+    const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(reqBody), ...(ep.headers || {}) };
+    if (ep.auth !== 'none') headers.Authorization = `Bearer ${keyObj.key}`;
 
     const req = httpMod.request({
-      hostname: cfg.hostname, port: cfg.port, path: cfg.path,
-      method: 'POST', headers, timeout: timeoutMs || cfg.timeout,
-      agent: provider === 'ollama' ? httpAgent : httpsAgent,
-    }, res => {
+      hostname: ep.host, port: ep.port || (isHttp ? 80 : 443), path: ep.path,
+      method: 'POST', headers, timeout: timeoutMs || (ep.local ? 90000 : 45000),
+      agent: isHttp ? httpAgent : httpsAgent,
+    }, (res) => {
       if (settled) return;
       if (res.statusCode !== 200) {
-        res.resume();               // drain so the socket can be reused
-        return done(reject, new Error(`HTTP ${res.statusCode}`));
+        let errBody = '';
+        res.on('data', (c) => { if (errBody.length < 2048) errBody += c; });
+        res.on('end', () => {
+          if (bodyObj.stream_options && res.statusCode === 400 && /stream_options|include_usage/i.test(errBody)) {
+            usageOptOut.add(provider);
+            settled = true;
+            _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, timeoutMs, signal, onReasoning, metrics, responseFormat, true).then(resolve, reject);
+            return;
+          }
+          done(reject, new Error(`HTTP ${res.statusCode} ${errBody.slice(0, 160)}`));
+        });
+        return;
       }
 
-      const markDone = () => { try { rateLimiter.recordSuccess(provider, keyObj.id); } catch (e) {} };
-
-      if (onChunk) {
-        let buf = '', full = '';
-        // Split reasoning models' <think>…</think> chain-of-thought out of the
-        // visible answer and route it to onReasoning. `carry` holds a possible
-        // partial tag straddling two SSE chunks.
-        let inThink = false, carry = '';
-        const TAGS = ['<think>', '</think>'];
-        const maybePartialTag = (s) => TAGS.some(tag => { for (let i = 1; i < tag.length; i++) if (s.endsWith(tag.slice(0, i))) return true; return false; });
-        const routeContent = (text) => {
-          let s = carry + text; carry = '';
-          // Hold back a trailing partial tag so we don't split it.
-          if (maybePartialTag(s)) { const keep = Math.min(8, s.length); carry = s.slice(-keep); s = s.slice(0, -keep); }
-          while (s.length) {
-            if (!inThink) {
-              const i = s.indexOf('<think>');
-              if (i === -1) { full += s; onChunk(s); break; }
-              const before = s.slice(0, i); if (before) { full += before; onChunk(before); }
-              inThink = true; s = s.slice(i + 7);
-            } else {
-              const j = s.indexOf('</think>');
-              if (j === -1) { if (onReasoning) onReasoning(s); break; }
-              const think = s.slice(0, j); if (think && onReasoning) onReasoning(think);
-              inThink = false; s = s.slice(j + 8);
-            }
-          }
-        };
-        res.on('data', chunk => {
+      if (streaming) {
+        let buf = ''; let full = '';
+        const splitter = new ThinkSplitter(
+          (t) => { full += t; onChunk(t); },
+          (t) => { if (onReasoning) onReasoning(t); },
+        );
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
           if (settled) return;
           markTtft();
-          buf += chunk.toString();
+          buf += chunk;
           const lines = buf.split('\n');
           buf = lines.pop();
           for (const line of lines) {
             const t = line.trim();
-            if (!t.startsWith('data: ')) continue;
-            const d = t.substring(6);
-            if (d === '[DONE]') continue;
+            if (!t.startsWith('data:')) continue;
+            const d = t.slice(5).trim();
+            if (!d || d === '[DONE]') continue;
             try {
               const parsed = JSON.parse(d);
-              const delta = parsed.choices?.[0]?.delta || {};
-              // Some providers expose a dedicated reasoning field.
+              const choice = parsed.choices?.[0];
+              const delta = choice?.delta || {};
               const r = delta.reasoning_content || delta.reasoning || '';
               if (r && onReasoning) onReasoning(r);
-              const c = delta.content || '';
-              if (c) routeContent(c);
-            } catch (e) {}
+              if (delta.content) splitter.push(delta.content);
+              const u = parsed.usage || parsed.x_groq?.usage || choice?.usage;
+              if (u) metrics.usage = normalizeUsage(u);
+            } catch (e) { /* partial frame */ }
           }
         });
         res.on('end', () => {
-          markDone();
+          splitter.flush();
+          if (!metrics.usage) {
+            metrics.usage = { promptTokens: estimateTokens(JSON.stringify(messages)), completionTokens: estimateTokens(full), reasoningTokens: 0, cachedTokens: 0, exact: false };
+          }
           if (onDone) onDone(full);
           done(resolve, full);
         });
       } else {
         let body = '';
-        res.on('data', c => { markTtft(); body += c; });
+        res.on('data', (c) => { markTtft(); body += c; });
         res.on('end', () => {
           try {
             const parsed = JSON.parse(body);
             const text = parsed.choices?.[0]?.message?.content || '';
-            markDone();
+            metrics.usage = normalizeUsage(parsed.usage) || {
+              promptTokens: estimateTokens(JSON.stringify(messages)), completionTokens: estimateTokens(text), reasoningTokens: 0, cachedTokens: 0, exact: false,
+            };
             if (onDone) onDone(text);
             done(resolve, text);
           } catch (e) {
@@ -317,21 +306,15 @@ function _doSingleCall(provider, keyObj, model, messages, temperature, maxTokens
       }
     });
 
-    // Cooperative cancellation: the orchestrator aborts on pipeline timeout.
-    let onAbort = null;
     if (signal) {
-      onAbort = () => { try { req.destroy(); } catch (e) {} done(reject, new Error('Aborted')); };
+      onAbort = () => { try { req.destroy(); } catch (e) { /* ignore */ } done(reject, new Error('Aborted')); };
       signal.addEventListener('abort', onAbort, { once: true });
     }
-
-    req.on('error', e => {
-      try { rateLimiter.recordFailure(provider, keyObj.id); } catch (e2) {}
-      done(reject, e);
-    });
-    req.on('timeout', () => { try { req.destroy(); } catch (e) {} done(reject, new Error('Timeout')); });
+    req.on('error', (e) => done(reject, e));
+    req.on('timeout', () => { try { req.destroy(); } catch (e) { /* ignore */ } done(reject, new Error('Timeout')); });
     req.write(reqBody);
     req.end();
   });
 }
 
-module.exports = { callLLM };
+module.exports = { callLLM, clampMessages };
