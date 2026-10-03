@@ -20,15 +20,16 @@ Thumbs.db
 *.swo
 *~
 
-# Runtime swarm state (regenerated at runtime)
-.swarm/sessions/
-.swarm/knowledge/
-.swarm/projects/
-.swarm/memory.json
-# Per-machine resource budget, written by the Settings panel. Committing it would push
-# one machine's memory ceilings onto every other checkout.
-.swarm/settings.json
-.swarm/settings.json.*.tmp
+# Runtime state — all of it: sessions, projects, knowledge, settings, the usage ledger,
+# Claude Code transcripts and account vaults. Encrypted or not, none of it belongs in git.
+.swarm/
+
+# Desktop app build output
+desktop/build/
+desktop/dist/
+desktop/.venv/
+desktop/**/__pycache__/
+*.spec.bak
 
 # Cloned repos (local reference only)
 OmniRoute/
