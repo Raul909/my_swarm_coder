@@ -234,7 +234,10 @@ async function main() {
       doc.presets.every(p => p.key && p.label && p.description));
 
     const html = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
-    const app = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    // The UI is split into modules; the settings panel lives in public/js/settings.js.
+    const pub = require('path').join(__dirname, '..', 'public');
+    const app = [require('path').join(pub, 'app.js'), ...fs.readdirSync(require('path').join(pub, 'js')).map((f) => require('path').join(pub, 'js', f))]
+      .map((f) => fs.readFileSync(f, 'utf8')).join('\n');
     const ids = ['btn-settings', 'settings-modal', 'settings-groups', 'settings-presets', 'settings-restart', 'settings-reset', 'settings-status', 'settings-machine'];
     const absent = ids.filter(id => !html.includes(`id="${id}"`));
     check('the panel markup exists for every id app.js binds', absent.length === 0,

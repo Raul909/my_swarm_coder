@@ -2,333 +2,281 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <meta name="theme-color" content="#080c14">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>Swarm IDE — Multi-Provider AI Coding</title>
-  <meta name="description" content="Unlimited-token AI coding IDE with multi-provider rotation: Groq, Gemini, NIM, Moonshot, Cohere, Claude, Ollama.">
-  <!-- Fonts -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <!-- Syntax Highlighting -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/11.1.1/marked.min.js"></script>
-  <!-- CodeMirror 5 -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/monokai.min.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/css/css.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/xml/xml.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/htmlmixed/htmlmixed.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/clike/clike.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/php/php.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/shell/shell.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/sql/sql.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/markdown/markdown.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/yaml/yaml.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/ruby/ruby.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/rust/rust.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/go/go.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/dockerfile/dockerfile.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/toml/toml.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/perl/perl.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/powershell/powershell.min.js"></script>
-
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111110">
+  <title>Swarm IDE</title>
+  <meta name="description" content="Multi-provider AI coding workbench: chat, Claude Code, a real terminal and token usage statistics.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%238ccf2e'/%3E%3Cpath d='M18 5 8 18h7l-1 9 10-13h-7l1-9z' fill='%230b0d06'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
+  <link rel="stylesheet" href="/vendor/codemirror/lib/codemirror.css">
+  <link rel="stylesheet" href="/vendor/hljs/styles/github-dark.min.css" id="hljs-theme">
   <link rel="stylesheet" href="style.css">
+  <script src="/vendor/marked/lib/marked.umd.js" defer></script>
+  <script src="/vendor/dompurify/purify.min.js" defer></script>
+  <script src="/vendor/hljs/highlight.min.js" defer></script>
+  <script src="/vendor/codemirror/lib/codemirror.js" defer></script>
+  <!-- simple.js must precede the modes built on defineSimpleMode (rust, dockerfile). -->
+  <script src="/vendor/codemirror/addon/mode/simple.js" defer></script>
+  <script src="/vendor/codemirror/addon/selection/active-line.js" defer></script>
+  <script src="/vendor/codemirror/addon/edit/matchbrackets.js" defer></script>
+  <script src="/vendor/codemirror/mode/javascript/javascript.js" defer></script>
+  <script src="/vendor/codemirror/mode/css/css.js" defer></script>
+  <script src="/vendor/codemirror/mode/xml/xml.js" defer></script>
+  <script src="/vendor/codemirror/mode/htmlmixed/htmlmixed.js" defer></script>
+  <script src="/vendor/codemirror/mode/clike/clike.js" defer></script>
+  <script src="/vendor/codemirror/mode/python/python.js" defer></script>
+  <script src="/vendor/codemirror/mode/shell/shell.js" defer></script>
+  <script src="/vendor/codemirror/mode/sql/sql.js" defer></script>
+  <script src="/vendor/codemirror/mode/markdown/markdown.js" defer></script>
+  <script src="/vendor/codemirror/mode/yaml/yaml.js" defer></script>
+  <script src="/vendor/codemirror/mode/ruby/ruby.js" defer></script>
+  <script src="/vendor/codemirror/mode/rust/rust.js" defer></script>
+  <script src="/vendor/codemirror/mode/go/go.js" defer></script>
+  <script src="/vendor/codemirror/mode/dockerfile/dockerfile.js" defer></script>
+  <script src="/vendor/codemirror/mode/toml/toml.js" defer></script>
+  <script src="/vendor/codemirror/mode/swift/swift.js" defer></script>
+  <script src="/vendor/xterm/lib/xterm.js" defer></script>
+  <script src="/vendor/xterm-fit/lib/addon-fit.js" defer></script>
+  <script src="/vendor/xterm-links/lib/addon-web-links.js" defer></script>
+  <script src="/vendor/xterm-webgl/lib/addon-webgl.js" defer></script>
+  <script type="module" src="app.js"></script>
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><path d="M9 13v2M15 13v2"/></symbol>
+    <symbol id="i-files" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m6 3 14 9-14 9V3z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.85 2.85 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></symbol>
+    <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+    <symbol id="i-file-plus" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 18v-6M9 15h6"/></symbol>
+    <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15h18"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M12 5v13"/></symbol>
+  </svg>
+
   <div class="app" id="app">
-
-    <!-- ═══ Topbar ═══ -->
-    <header class="topbar" id="topbar">
-      <div class="topbar-left">
-        <button class="icon-btn" id="btn-sidebar" title="Toggle sidebar (Cmd+B)" aria-label="Toggle sidebar">
-          <i class="fa-solid fa-bars"></i>
-        </button>
-        <div class="brand">
-          <span class="brand-icon"><i class="fa-solid fa-bolt"></i></span>
-          <span class="brand-name">Swarm IDE</span>
-        </div>
-      </div>
-
-      <div class="topbar-center">
-        <select id="model-select" class="model-select" title="Select AI model">
-          <optgroup label="🔄 Auto (Recommended)">
-            <option value="auto" selected>Auto — Smart Provider</option>
-          </optgroup>
-        </select>
-      </div>
-
-      <div class="topbar-right">
-        <button class="icon-btn" id="btn-sync" title="Sync & verify all API keys">
-          <i class="fa-solid fa-arrows-rotate"></i>
-        </button>
-        <button class="icon-btn" id="btn-stats" title="View stats">
-          <i class="fa-solid fa-chart-bar"></i>
-        </button>
-        <button class="icon-btn" id="btn-settings" title="Resource settings — how much of this Mac the IDE may use">
-          <i class="fa-solid fa-sliders"></i>
-        </button>
-      </div>
+    <header class="titlebar">
+      <button class="icon-btn" id="btn-sidepanel" title="Toggle side panel (⌘B)" aria-label="Toggle side panel"><svg class="ico"><use href="#i-sidebar"/></svg></button>
+      <div class="brand"><span class="brand-mark"><svg class="ico"><use href="#i-zap"/></svg></span>Swarm</div>
+      <button class="btn ghost title-project" id="btn-project" title="Switch project">
+        <svg class="ico"><use href="#i-files"/></svg><span class="name" id="project-name">No project</span><svg class="ico sm"><use href="#i-chev-down"/></svg>
+      </button>
+      <div class="spacer"></div>
+      <button class="chip usage-chip" id="chip-usage" title="Token usage today — open the dashboard">
+        <svg class="ico sm"><use href="#i-chart"/></svg><strong id="chip-tokens">0</strong><span>tokens today</span>
+      </button>
+      <button class="chip" id="chip-claude" title="Claude subscription usage (5-hour window)" hidden>
+        <svg class="ico sm"><use href="#i-bot"/></svg><strong id="chip-claude-pct">0%</strong><span>Claude 5h</span>
+      </button>
+      <button class="icon-btn" id="btn-theme" title="Toggle light / dark"><svg class="ico"><use href="#i-moon"/></svg></button>
+      <button class="btn ghost" id="btn-account" title="Account"><span class="avatar" id="account-avatar"><svg class="ico sm"><use href="#i-user"/></svg></span><span id="account-label">Sign in</span></button>
     </header>
 
-    <!-- ═══ Main Layout ═══ -->
-    <div class="main" id="main-layout">
+    <div class="workbench" id="workbench">
+      <nav class="activitybar" aria-label="Views">
+        <button class="act on" data-view="chat" title="Chat (⌘1)" aria-label="Chat"><svg class="ico"><use href="#i-chat"/></svg></button>
+        <button class="act" data-view="claude" title="Claude Code (⌘2)" aria-label="Claude Code"><svg class="ico"><use href="#i-bot"/></svg></button>
+        <button class="act" data-view="files" title="Files (⌘3)" aria-label="Files"><svg class="ico"><use href="#i-files"/></svg></button>
+        <button class="act" data-view="usage" title="Usage statistics (⌘4)" aria-label="Usage"><svg class="ico"><use href="#i-chart"/></svg></button>
+        <button class="act" data-view="keys" title="API keys &amp; accounts (⌘5)" aria-label="Keys"><svg class="ico"><use href="#i-key"/></svg></button>
+        <div class="grow"></div>
+        <button class="act desk-only" id="act-terminal" title="Terminal (⌃`)" aria-label="Terminal"><svg class="ico"><use href="#i-terminal"/></svg></button>
+        <button class="act" id="btn-settings" title="Resource settings" aria-label="Settings"><svg class="ico"><use href="#i-sliders"/></svg></button>
+      </nav>
 
-      <!-- Sidebar Overlay (mobile backdrop) -->
-      <div class="sidebar-overlay" id="sidebar-overlay"></div>
-
-      <!-- Left Sidebar -->
-      <aside class="sidebar" id="sidebar">
-
-        <!-- Mode Selector -->
-        <div class="sb-section">
-          <div class="sb-title">Mode</div>
-          <div class="mode-toggle">
-            <button class="mode-btn active" data-mode="simple">
-              <i class="fa-solid fa-bolt"></i> Simple
-            </button>
-            <button class="mode-btn" data-mode="moa">
-              <i class="fa-solid fa-diagram-project"></i> MoA Pipeline
-            </button>
+      <aside class="sidepanel" id="sidepanel">
+        <section class="sp-view" data-sp="chat">
+          <div class="sp-head"><span>Chats</span><div class="actions"><button class="icon-btn sm" id="btn-new-chat" title="New chat"><svg class="ico sm"><use href="#i-plus"/></svg></button></div></div>
+          <div class="sp-section scroll-y" style="flex:1"><div class="list" id="chat-list"></div></div>
+        </section>
+        <section class="sp-view" data-sp="claude" hidden>
+          <div class="sp-head"><span>Claude Code</span><div class="actions"><button class="icon-btn sm" id="btn-new-cc" title="New Claude Code session"><svg class="ico sm"><use href="#i-plus"/></svg></button></div></div>
+          <div class="scroll-y" style="flex:1">
+            <div class="sp-section"><div class="list" id="cc-session-list"></div></div>
+            <div class="sp-section"><h4><span>Accounts</span><button class="icon-btn sm" id="btn-add-claude-account" title="Add another Claude account"><svg class="ico sm"><use href="#i-plus"/></svg></button></h4><div class="list" id="cc-account-list"></div></div>
+            <div class="sp-section"><h4><span>History in this folder</span><button class="icon-btn sm" id="btn-cc-history-refresh" title="Refresh"><svg class="ico sm"><use href="#i-refresh"/></svg></button></h4><div class="list" id="cc-history-list"></div></div>
           </div>
-          <!-- Fast MoA toggle -->
-          <label class="toggle-row" id="fast-toggle" style="display:none;">
-            <input type="checkbox" id="fast-mode-toggle">
-            <span class="toggle-slider"></span>
-            <span class="toggle-label"><i class="fa-solid fa-bolt"></i> Fast mode</span>
-          </label>
-        </div>
-
-        <!-- Workspace / Projects -->
-        <div class="sb-section">
-          <div class="sb-title sb-title-row">
-            <span>Workspace</span>
-            <div class="sb-actions">
-              <button class="mini-btn" id="btn-native-finder" title="Open Finder"><i class="fa-solid fa-folder-open"></i></button>
-              <button class="mini-btn" id="btn-new-project" title="Add project"><i class="fa-solid fa-plus"></i></button>
-            </div>
-          </div>
-          <select id="project-select" class="sb-select">
-            <option value="">No workspace — global session</option>
-          </select>
-
-          <!-- New project form (hidden by default) -->
-          <div id="new-project-form" class="np-form" style="display:none;">
-            <input type="text" id="np-path" class="np-input" placeholder="/path/to/project" autocomplete="off" spellcheck="false">
-            <div class="np-actions">
-              <button class="mini-btn primary" id="btn-open-finder-modal"><i class="fa-solid fa-folder-open"></i> Browse</button>
-              <button class="mini-btn primary" id="np-create"><i class="fa-solid fa-folder-plus"></i> Index</button>
-              <button class="mini-btn" id="np-cancel">Cancel</button>
-            </div>
-            <div class="np-error" id="np-error" style="display:none;"></div>
-          </div>
-
-          <div id="project-index-status" class="proj-status" style="display:none;"></div>
-
-          <!-- Chats within active project -->
-          <div id="chats-block" style="display:none;">
-            <div class="sb-title sb-title-row" style="margin-top:8px;">
-              <span>Chats</span>
-              <button class="mini-btn" id="btn-new-chat"><i class="fa-solid fa-plus"></i></button>
-            </div>
-            <div id="chats-list" class="chats-list"></div>
-          </div>
-        </div>
-
-        <!-- Provider Pool -->
-        <div class="sb-section">
-          <div class="sb-title sb-title-row">
-            <span>Providers</span>
-            <span class="badge" id="key-count-badge">0</span>
-          </div>
-          <div id="key-pool-list" class="key-pool"></div>
-        </div>
-
-        <!-- Stats & Memory -->
-        <div class="sb-section">
-          <div class="sb-title sb-title-row">
-            <span>Session</span>
-            <button class="mini-btn danger" id="btn-clear-session" title="Clear session"><i class="fa-solid fa-trash-can"></i> Reset</button>
-          </div>
-          <div class="stat-grid">
-            <div class="stat-item">
-              <span class="stat-label">Tokens</span>
-              <span class="stat-value" id="hud-total-tokens">0</span>
-            </div>
-            <div class="stat-item">
-              <span class="stat-label">TPS</span>
-              <span class="stat-value" id="hud-tps">0</span>
-            </div>
-            <div class="stat-item">
-              <span class="stat-label">TTFT</span>
-              <span class="stat-value" id="hud-ttft">--</span>
-            </div>
-            <div class="stat-item">
-              <span class="stat-label">Saved</span>
-              <span class="stat-value green" id="hud-savings">$0.00</span>
-            </div>
-          </div>
-        </div>
+        </section>
+        <section class="sp-view" data-sp="files" hidden>
+          <div class="sp-head"><span id="explorer-title">Explorer</span><div class="actions">
+            <button class="icon-btn sm" id="btn-new-file" title="New file"><svg class="ico sm"><use href="#i-file-plus"/></svg></button>
+            <button class="icon-btn sm" id="btn-new-folder" title="New folder"><svg class="ico sm"><use href="#i-folder-plus"/></svg></button>
+            <button class="icon-btn sm" id="btn-refresh-tree" title="Refresh"><svg class="ico sm"><use href="#i-refresh"/></svg></button>
+          </div></div>
+          <div class="scroll-y" style="flex:1"><div class="tree" id="file-tree"></div></div>
+        </section>
       </aside>
+      <div class="resizer" data-resize="side"></div>
 
-      <!-- File Explorer Column -->
-      <aside id="file-explorer" class="file-explorer" style="display:none;">
-        <div class="fe-header">
-          <span>Explorer</span>
-          <span class="fe-actions">
-            <button class="mini-btn" id="btn-new-file" title="New file"><i class="fa-solid fa-file-circle-plus"></i></button>
-            <button class="mini-btn" id="btn-new-folder" title="New folder"><i class="fa-solid fa-folder-plus"></i></button>
-          </span>
-        </div>
-        <div id="file-tree" class="file-tree"></div>
-      </aside>
-
-      <!-- Editor Column -->
-      <div class="editor-pane" id="editor-pane" style="display:none;">
-        <div class="editor-toolbar">
-          <div class="editor-tabs" id="editor-tabs"></div>
-          <button class="mini-btn primary" id="btn-run-file" title="Run this file"><i class="fa-solid fa-play"></i> Run</button>
-        </div>
-        <textarea id="code-editor"></textarea>
-      </div>
-
-      <!-- ═══ Chat Area ═══ -->
-      <main class="chat-main" id="chat-main">
-        <!-- Active agent badge -->
-        <div class="agent-bar" id="agent-bar">
-          <span class="agent-dot"></span>
-          <span id="active-agent-label">Simple Mode — Auto Provider</span>
-          <span class="agent-provider" id="active-provider"></span>
-        </div>
-
-        <!-- Messages -->
-        <div class="messages" id="messages-container">
-          <div class="welcome">
-            <div class="welcome-icon"><i class="fa-solid fa-bolt"></i></div>
-            <h2>Swarm IDE</h2>
-            <p>Multi-provider AI coding with unlimited tokens. Pick a prompt or type below.</p>
-            <div class="quick-prompts">
-              <button class="chip" data-prompt="Write a fast, production-ready Express SSE streaming server with rate limiting in Node.js.">
-                <i class="fa-solid fa-code"></i> Express SSE Server
-              </button>
-              <button class="chip" data-prompt="Plan a resilient microservices architecture with JWT auth, circuit breakers, and event sourcing.">
-                <i class="fa-solid fa-sitemap"></i> Microservice Architecture
-              </button>
-              <button class="chip" data-prompt="Implement a lock-free concurrent queue in C++ with atomic memory ordering.">
-                <i class="fa-solid fa-microchip"></i> Lock-Free Queue
-              </button>
+      <div class="stage">
+        <div class="stage-top">
+          <main class="center empty" id="center">
+            <div class="tabs" id="center-tabs" role="tablist"></div>
+            <div class="center-body" id="center-body">
+              <div class="center-view" id="view-editor" hidden>
+                <div class="editor-bar"><span class="path" id="editor-path"></span><span id="editor-state" class="muted"></span>
+                  <button class="btn sm" id="btn-save-file" title="Save (⌘S)"><svg class="ico sm"><use href="#i-check"/></svg>Save</button>
+                  <button class="btn sm" id="btn-run-file" title="Run this file"><svg class="ico sm"><use href="#i-play"/></svg>Run</button>
+                </div>
+                <div class="editor-host" id="editor-host"></div>
+              </div>
+              <div class="center-view" id="view-usage" hidden></div>
+              <div class="center-view" id="view-keys" hidden></div>
             </div>
-          </div>
+          </main>
+          <div class="resizer" data-resize="assist"></div>
+
+          <section class="assistant full" id="assistant">
+            <div class="assistant-head">
+              <div class="seg" role="tablist" id="assistant-tabs">
+                <button class="on" data-assist="chat"><svg class="ico sm"><use href="#i-chat"/></svg>Chat</button>
+                <button data-assist="claude"><svg class="ico sm"><use href="#i-bot"/></svg>Claude Code</button>
+              </div>
+              <span class="muted" id="assistant-context"></span>
+            </div>
+
+            <div class="assistant-view" id="view-chat">
+              <div class="messages" id="messages"></div>
+              <div class="composer-wrap"><div class="column">
+                <div class="composer">
+                  <textarea id="chat-input" rows="1" placeholder="Ask anything, or describe what to build…" aria-label="Message"></textarea>
+                  <div class="composer-bar">
+                    <div class="seg" id="mode-seg">
+                      <button class="on" data-mode="simple" title="One model, fastest answer">Simple</button>
+                      <button data-mode="moa" title="Planner → specialist agents → critic → aggregator"><svg class="ico sm"><use href="#i-layers"/></svg>Multi-agent</button>
+                    </div>
+                    <label class="switch" id="fast-wrap" hidden title="Fast multi-agent: smaller models, shorter budgets"><input type="checkbox" id="fast-mode"><span class="track"></span>Fast</label>
+                    <select class="field" id="model-select" aria-label="Model"><option value="auto">Auto — best available</option></select>
+                    <div class="grow"></div>
+                    <button class="send" id="chat-send" title="Send (Enter)" disabled><svg class="ico"><use href="#i-send"/></svg></button>
+                  </div>
+                </div>
+                <div class="composer-foot">
+                  <span class="ctx-meter" id="ctx-meter" title="How much of the model's context window the last request used"><span class="bar"><i style="width:0%"></i></span><span id="ctx-text">Context —</span></span>
+                  <span class="grow"></span>
+                  <span><span class="kbd">Enter</span> send · <span class="kbd">⇧ Enter</span> newline</span>
+                </div>
+              </div></div>
+            </div>
+
+            <div class="assistant-view" id="view-claude" hidden>
+              <div class="cc-head" id="cc-head"></div>
+              <div class="messages" id="cc-messages"></div>
+              <div class="composer-wrap"><div class="column">
+                <div class="composer">
+                  <textarea id="cc-input" rows="1" placeholder="Tell Claude Code what to do in this project…" aria-label="Claude Code task"></textarea>
+                  <div class="composer-bar">
+                    <select class="field" id="cc-mode" title="What Claude Code may do without asking" aria-label="Permissions"></select>
+                    <select class="field" id="cc-model" title="Model" aria-label="Claude model"></select>
+                    <div class="grow"></div>
+                    <button class="send" id="cc-send" title="Run (Enter)" disabled><svg class="ico"><use href="#i-send"/></svg></button>
+                  </div>
+                </div>
+                <div class="composer-foot"><span id="cc-foot">Runs your installed Claude Code with your own login.</span><span class="grow"></span><span><span class="kbd">Enter</span> run</span></div>
+              </div></div>
+            </div>
+          </section>
         </div>
 
-        <!-- Input Bar -->
-        <div class="input-bar" id="input-bar">
-          <div class="input-wrapper">
-            <textarea id="user-input" placeholder="Ask anything... (Cmd+Enter to send)" rows="1"></textarea>
-            <button id="send-btn" class="send-btn" title="Send (Cmd+Enter)">
-              <i class="fa-solid fa-arrow-up"></i>
-            </button>
-            <button id="stop-btn" class="send-btn stop-btn" title="Stop generation" style="display:none;">
-              <i class="fa-solid fa-square"></i>
-            </button>
+        <div class="resizer h" data-resize="panel" id="panel-resizer" hidden></div>
+        <section class="panel" id="panel" hidden>
+          <div class="panel-head">
+            <div class="tabs" id="term-tabs"></div>
+            <button class="icon-btn sm" id="btn-term-new" title="New terminal"><svg class="ico sm"><use href="#i-plus"/></svg></button>
+            <button class="icon-btn sm" id="btn-term-claude" title="Claude Code (interactive)"><svg class="ico sm"><use href="#i-bot"/></svg></button>
+            <button class="icon-btn sm" id="btn-term-max" title="Maximize"><svg class="ico sm"><use href="#i-maximize"/></svg></button>
+            <button class="icon-btn sm" id="btn-term-hide" title="Hide (⌃`)"><svg class="ico sm"><use href="#i-x"/></svg></button>
           </div>
-          <div class="input-hint">
-            <span><kbd>⌘↵</kbd> send · <kbd>⇧↵</kbd> newline</span>
-            <span class="status" id="status-indicator"><i class="fa-solid fa-circle-check"></i> Ready</span>
-          </div>
-        </div>
-      </main>
-    </div>
-
-    <!-- ═══ Key Health Modal ═══ -->
-    <div class="modal-overlay" id="key-modal" style="display:none;">
-      <div class="modal">
-        <div class="modal-head">
-          <h3><i class="fa-solid fa-shield-halved"></i> Provider Health</h3>
-          <button class="icon-btn" id="close-modal"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-        <div class="modal-body">
-          <p class="modal-desc">All provider keys verified in parallel for latency and auth status.</p>
-          <!-- Add key inline -->
-          <div class="add-key-row">
-            <select id="new-key-provider" class="sb-select" style="width:auto;">
-              <option value="groq">Groq</option>
-            </select>
-            <input type="password" id="new-key-value" class="key-input" placeholder="Paste API key...">
-            <button id="btn-add-key" class="mini-btn primary">Add</button>
-          </div>
-          <div id="add-key-status" class="key-status-msg"></div>
-          <div id="sync-results-table" class="sync-results"></div>
-        </div>
+          <div class="term-host" id="term-host"><div class="term-empty" id="term-empty">No terminal open.</div></div>
+        </section>
       </div>
     </div>
 
-    <!-- ═══ Stats Modal ═══ -->
-    <div class="modal-overlay" id="stats-modal" style="display:none;">
-      <div class="modal">
-        <div class="modal-head">
-          <h3><i class="fa-solid fa-chart-bar"></i> Usage Stats</h3>
-          <button class="icon-btn" id="close-stats-modal"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-        <div class="modal-body" id="stats-modal-body">
-          <p>Loading stats...</p>
-        </div>
-      </div>
-    </div>
-
-    <!-- ═══ Resource Settings ═══ -->
-    <div class="modal-overlay" id="settings-modal" style="display:none;">
-      <div class="modal modal-wide">
-        <div class="modal-head">
-          <h3><i class="fa-solid fa-sliders"></i> Resource Settings</h3>
-          <button class="icon-btn" id="close-settings-modal"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-        <div class="modal-body">
-          <p class="modal-desc" id="settings-machine">Reading machine profile…</p>
-
-          <div class="preset-row" id="settings-presets"></div>
-
-          <div class="settings-banner" id="settings-restart" style="display:none;">
-            <i class="fa-solid fa-rotate-right"></i>
-            <span>Saved. <strong>Restart the server</strong> for this to take effect — V8 fixes the heap size at process start.</span>
-          </div>
-
-          <div id="settings-groups"></div>
-
-          <div class="settings-foot">
-            <button class="mini-btn danger" id="settings-reset"><i class="fa-solid fa-rotate-left"></i> Reset to machine defaults</button>
-            <span class="settings-status" id="settings-status"></span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ═══ Live Preview Panel ═══ -->
-    <div class="preview-panel" id="preview-panel" style="display:none;">
-      <div class="preview-head">
-        <span><i class="fa-solid fa-eye"></i> <span id="preview-title-text">Live Preview</span></span>
-        <div class="preview-tabs">
-          <button class="preview-tab active" id="preview-tab-render"><i class="fa-solid fa-display"></i> Preview</button>
-          <button class="preview-tab" id="preview-tab-output" style="display:none;"><i class="fa-solid fa-terminal"></i> Output</button>
-          <button class="preview-tab" id="preview-tab-code"><i class="fa-solid fa-code"></i> Code</button>
-          <button class="icon-btn" id="preview-close"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-      </div>
-      <div class="preview-body">
-        <iframe id="preview-frame" class="preview-frame" sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer"></iframe>
-        <div class="preview-output" id="preview-output" style="display:none;"></div>
-        <pre class="preview-code" id="preview-code" style="display:none;"><code class="language-html"></code></pre>
-      </div>
-    </div>
-
+    <footer class="statusbar">
+      <button class="item" id="sb-route" title="Last route"><span class="dot" id="sb-route-dot"></span><span id="sb-route-text">Ready</span></button>
+      <span class="item" id="sb-speed" hidden></span>
+      <div class="grow"></div>
+      <button class="item" id="sb-mac" title="Apple Silicon governor"><svg class="ico sm"><use href="#i-cpu"/></svg><span id="sb-mac-text">—</span></button>
+      <button class="item" id="sb-keys" title="Keys"><svg class="ico sm"><use href="#i-key"/></svg><span id="sb-keys-text">—</span></button>
+      <button class="item" id="sb-terminal" title="Toggle terminal (⌃`)"><svg class="ico sm"><use href="#i-terminal"/></svg>Terminal</button>
+    </footer>
   </div>
-  <script src="app.js"></script>
+
+  <!-- Resource settings — ids are part of the settings test contract -->
+  <div class="modal-overlay" id="settings-modal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-labelledby="settings-title">
+      <div class="modal-head"><h3 id="settings-title"><svg class="ico"><use href="#i-sliders"/></svg>Resource settings</h3><button class="icon-btn" id="close-settings-modal" aria-label="Close"><svg class="ico"><use href="#i-x"/></svg></button></div>
+      <div class="modal-body">
+        <p class="modal-desc" id="settings-machine">Reading machine profile…</p>
+        <div class="preset-row" id="settings-presets"></div>
+        <div class="settings-banner" id="settings-restart" hidden><svg class="ico"><use href="#i-refresh"/></svg><span>Saved. <strong>Restart the server</strong> for this to take effect — V8 fixes the heap size at process start.</span></div>
+        <div id="settings-groups"></div>
+        <div class="settings-foot"><button class="btn danger sm" id="settings-reset"><svg class="ico sm"><use href="#i-refresh"/></svg>Reset to machine defaults</button><span class="settings-status" id="settings-status"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="preview-panel" id="preview-panel" hidden>
+    <div class="preview-head">
+      <span class="t" id="preview-title">Preview</span>
+      <div class="seg" id="preview-tabs">
+        <button class="on" data-pv="render"><svg class="ico sm"><use href="#i-eye"/></svg>Preview</button>
+        <button data-pv="output" hidden><svg class="ico sm"><use href="#i-terminal"/></svg>Output</button>
+        <button data-pv="code"><svg class="ico sm"><use href="#i-code"/></svg>Code</button>
+      </div>
+      <button class="icon-btn" id="preview-close" aria-label="Close preview"><svg class="ico"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="preview-body">
+      <iframe class="preview-frame" id="preview-frame" sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer" title="Live preview"></iframe>
+      <div class="preview-output" id="preview-output" hidden></div>
+      <pre class="preview-code" id="preview-code" hidden><code></code></pre>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
 </body>
 </html>

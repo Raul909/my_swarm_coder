@@ -55,6 +55,7 @@ const VENDOR = {
   xterm: 'node_modules/@xterm/xterm',
   'xterm-fit': 'node_modules/@xterm/addon-fit',
   'xterm-links': 'node_modules/@xterm/addon-web-links',
+  'xterm-webgl': 'node_modules/@xterm/addon-webgl',
   dompurify: 'node_modules/dompurify/dist',
   marked: 'node_modules/marked',
   hljs: 'node_modules/@highlightjs/cdn-assets',
