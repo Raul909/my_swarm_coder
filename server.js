@@ -1227,4 +1227,14 @@ function shutdown(signal) {
 }
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => shutdown(sig));
 
+// When the desktop app embeds this server it passes its own pid. If that process goes
+// away — including a crash, which sends no signal — the server and its shells go too.
+if (process.env.SWARM_PARENT_PID) {
+  const parent = Number(process.env.SWARM_PARENT_PID);
+  setInterval(() => {
+    // EPERM means the pid exists (just not ours to signal) — only ESRCH means it is gone.
+    try { process.kill(parent, 0); } catch (e) { if (e.code !== 'EPERM') shutdown('parent-exited'); }
+  }, 2000).unref();
+}
+
 module.exports = { app, server };

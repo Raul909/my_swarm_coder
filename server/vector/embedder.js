@@ -37,7 +37,12 @@ class Embedder {
 
   async _doInit() {
     try {
-      const { pipeline } = await import('@xenova/transformers');
+      const { pipeline, env } = await import('@xenova/transformers');
+      // In an installed app node_modules is read-only, so the model cache lives with the
+      // rest of the user's data. A bundled copy (SWARM_MODEL_DIR) is read first, which
+      // spares the ~33MB first-run download.
+      if (process.env.SWARM_DATA_DIR) env.cacheDir = require('../paths').state('models');
+      if (process.env.SWARM_MODEL_DIR) { env.localModelPath = process.env.SWARM_MODEL_DIR; env.allowLocalModels = true; }
       this._pipe = await pipeline('feature-extraction', 'Xenova/bge-small-en-v1.5');
       this.dim = 384;
       this.mode = 'bge';
