@@ -1,8 +1,13 @@
 name: Desktop app
 
-# Builds the installable app on each platform's own runner (native modules and the Node
-# runtime are per-platform), after a smoke test of the app against its own server.
-# Pushing a tag like v1.2.0 attaches the builds to that GitHub release.
+# Builds the desktop app on each platform's own runner (native modules and the bundled
+# Node.js are per platform), testing it twice: from source before the build, then as
+# a user gets it (from the .dmg, or through the installer) after.
+#
+# - Push a version tag (vX.Y.Z, made by `npm version`): build both, then publish the
+#   GitHub release with the downloads and the changelog section as its notes.
+# - Run it by hand (Actions → Desktop app → Run workflow): a test build of one or both
+#   platforms, kept as workflow artifacts. Nothing is released.
 
 on:
   push:
@@ -12,49 +17,87 @@ on:
       - "desktop/**"
       - "server/**"
       - "server.js"
+      - "memory.js"
       - "public/**"
+      - "scripts/launch.js"
+      - "scripts/version.js"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to build
+        type: choice
+        options: [both, macos, windows]
+        default: both
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  plan:
+    name: Version check
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Fails a mismatched tag here, before any minutes go on macOS and Windows runners.
+      - name: Versions agree, and match the tag
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: node scripts/version.js check ${TAG:+"$TAG"}
+
+      - name: Platforms
+        id: matrix
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'both' }}
+        run: |
+          mac='{"os":"macos-15","label":"macOS (Apple Silicon)"}'
+          win='{"os":"windows-2025","label":"Windows (x64)"}'
+          case "$PLATFORMS" in
+            macos)   list="$mac" ;;
+            windows) list="$win" ;;
+            *)       list="$mac,$win" ;;
+          esac
+          echo "matrix={\"include\":[$list]}" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.label }}
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: macos-14          # Apple Silicon
-            label: macOS (Apple Silicon)
-          - os: windows-latest
-            label: Windows (x64)
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash          # fail on the first failing command, on Windows too
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: desktop/packaging/requirements-build.txt
+          cache-dependency-path: |
+            desktop/requirements.txt
+            desktop/packaging/requirements-build.txt
 
       - name: Install
         run: |
           npm ci --no-audit --no-fund
           python -m pip install -r desktop/packaging/requirements-build.txt
 
-      - name: Smoke test (the app starts its own server)
-        run: python desktop/tests/smoke.py --out smoke-shots
+      - name: Test the app from source
+        run: python desktop/tests/smoke.py --out screenshots/source
         env:
           QT_QPA_PLATFORM: offscreen
           SWARM_DATA_DIR: ${{ runner.temp }}/swarm-data
@@ -62,27 +105,65 @@ jobs:
       - name: Build
         run: python desktop/packaging/build.py
 
-      - uses: actions/upload-artifact@v4
+      - name: Test the packaged app as a user installs it
+        run: python desktop/tests/packaged.py --out screenshots/packaged
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+      - uses: actions/upload-artifact@v7
         with:
           name: swarm-ide-${{ runner.os }}
           if-no-files-found: error
+          compression-level: 0          # .dmg, .zip and the installer are compressed already
           path: |
             desktop/dist/*.dmg
+            desktop/dist/*.exe
             desktop/dist/*.zip
             desktop/dist/SHA256SUMS-*.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: smoke-screenshots-${{ runner.os }}
-          path: smoke-shots
+          name: screenshots-${{ runner.os }}
+          path: screenshots
           if-no-files-found: ignore
 
-      - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  release:
+    name: Publish the release
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
         with:
-          files: |
-            desktop/dist/*.dmg
-            desktop/dist/*.zip
-            desktop/dist/SHA256SUMS-*.txt
+          pattern: swarm-ide-*
+          path: dist
+          merge-multiple: true
+
+      - name: One checksum file, verified against the downloads
+        working-directory: dist
+        run: |
+          cat SHA256SUMS-*.txt | tr -d '\r' > SHA256SUMS.txt
+          rm SHA256SUMS-*.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          ls -l
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          node scripts/version.js notes "$TAG" > notes.md
+          pre=()
+          if [[ "$TAG" == *-* ]]; then pre=(--prerelease); fi     # v1.2.0-beta.1 and the like
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # A re-run: refresh the files and notes of the release it already made.
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file notes.md "${pre[@]}"
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "Swarm IDE ${TAG#v}" --notes-file notes.md "${pre[@]}"
+          fi

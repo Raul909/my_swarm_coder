@@ -410,7 +410,8 @@ def main() -> None:
             if setup:
                 artifacts.append(setup)
         sums = DIST / f"SHA256SUMS-{'macOS' if plat == 'darwin' else 'Windows'}-{arch}.txt"
-        sums.write_text("".join(f"{sha256(a)}  {a.name}\n" for a in artifacts))
+        # LF on every platform: `shasum -c` / `sha256sum -c` read a CR as part of the file name.
+        sums.write_text("".join(f"{sha256(a)}  {a.name}\n" for a in artifacts), newline="\n")
         artifacts.append(sums)
     log(f"done in {time.time() - t0:.0f}s")
     for a in artifacts:
