@@ -1,0 +1,53 @@
+# Changelog
+
+Every release of Swarm IDE, newest first. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html): a major version for changes
+that break existing setups, a minor version for new features, a patch for fixes.
+
+Add entries under **Unreleased** as you work; `npm version` turns that section into the
+next release (see [Releases and versioning](README.md#-releases-and-versioning)).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-10-04
+
+The first release, and the first with desktop apps to download.
+
+### Added
+
+- **Desktop app for macOS and Windows.** A native PySide6 / Qt Widgets app that carries
+  its own server, Node.js runtime and embedding model, so nothing else needs installing.
+  macOS (Apple Silicon) ships as a `.dmg`; Windows (x64) as an installer and a portable
+  `.zip`.
+- **Workbench**, in dark and light themes: chat, Claude Code, files and editor, terminal,
+  usage and API keys. Every answer shows exact input and output tokens (estimates are
+  marked), time to first token, speed, cost and the model that served it.
+- **Usage dashboard**: tokens over time; by provider, mode and model; prompt sizes;
+  latency percentiles; Claude's 5-hour and 7-day windows; and a row for every request.
+- **Claude Code, built in**: tool calls appear as they happen, each turn reports its exact
+  cost, and sessions resume. Several Claude accounts, switchable mid-session without
+  losing context, with optional auto-switch when one reaches its limit.
+- **A real terminal** (a PTY over WebSocket) that also runs Claude Code's own interface.
+- **Accounts**: API keys saved while signed in are encrypted with your password (scrypt,
+  then AES-256-GCM) and load whenever you sign in.
+- **One gateway for every chat call**: failover is scoped to what failed (the model, the
+  key or the provider), and model lists come live from each provider.
+- Scored multi-strategy routing, lossless-for-code prompt compression, the Apple Silicon
+  runtime governor, resource settings and the mobile dispatch PWA.
+
+### Security
+
+- The server listens on `127.0.0.1` only. `npm run dev:lan` opens it to the local
+  network, and then every request from another device must sign in.
+- Host and Origin checks on every request, terminal WebSockets included.
+
+### Known limitations
+
+- The macOS app is not notarized and the Windows app is not code-signed, so the first
+  launch asks once (see [Download](README.md#-download)).
+- There is no build for Intel Macs.
+- Accounts live on one computer; they do not sync.
+
+[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Raul909/my_swarm_coder/releases/tag/v1.0.0
