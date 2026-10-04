@@ -78,6 +78,24 @@ session's header to run the next turn on it: the transcript is carried over to t
 account first, so Claude keeps the full context. With **Auto-switch** on, a session that
 hits one account's usage limit continues on the next signed-in account by itself.
 
+## Phone access
+
+**Account → Connect a phone…** lets phones on the same network send tasks to this
+computer, with the Swarm Dispatch app ([mobile/README.md](../mobile/README.md)) or a
+phone's browser.
+
+- Turning it on restarts the server listening on every network interface, on a fixed port
+  (3000, or the one used before), so a paired phone keeps working across launches. Off,
+  the server listens on this computer only, on a new port each launch. Turning it on or
+  off ends open terminals and running Claude Code turns.
+- The window shows the address and a QR code for it, and the status bar shows the
+  address while phone access is on.
+- Phones have to sign in, and accounts are made on this computer: the window offers to
+  create one if there is none.
+- It checks that the address answers. If not, a firewall is blocking the server; the
+  window says where to allow it. macOS asks once whether “node” may accept incoming
+  connections: choose **Allow**.
+
 ## Keyboard
 
 | | macOS | Windows |
