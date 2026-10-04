@@ -19,7 +19,7 @@ its dependencies, a Node.js runtime and the embedding model.
 
 Download the latest build from the repository's
 [Releases](https://github.com/Raul909/my_swarm_coder/releases/latest) page (test builds
-are also kept as the **Desktop app** workflow's artifacts):
+are also kept as the **Build and release** workflow's artifacts):
 
 - **macOS 13 or later, Apple Silicon**: `Swarm-IDE-<version>-macOS-arm64.dmg`. Open it
   and drag **Swarm IDE** to Applications. The app is signed ad hoc, not with an Apple
@@ -119,9 +119,9 @@ is installed (`winget install JRSoftware.InnoSetup`), the `-Setup.exe` installer
 `--no-package`.
 
 Builds are per-platform: build on a Mac for macOS and on Windows for Windows. CI does
-both (`.github/workflows/desktop.yml`): it runs both tests below around the build, and
+both (`.github/workflows/release.yml`): it runs both tests below around the build, and
 on a `vX.Y.Z` tag publishes the GitHub release. See
-[Releases and versioning](../README.md#-releases-and-versioning).
+[Releases and versioning](../README.md#releases-and-versioning).
 
 ## Test
 

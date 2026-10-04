@@ -6,7 +6,7 @@ Every release of Swarm IDE, newest first. The format follows
 that break existing setups, a minor version for new features, a patch for fixes.
 
 Add entries under **Unreleased** as you work; `npm version` turns that section into the
-next release (see [Releases and versioning](README.md#-releases-and-versioning)).
+next release (see [Releases and versioning](README.md#releases-and-versioning)).
 
 ## [Unreleased]
 
@@ -67,7 +67,7 @@ The first release, and the first with desktop apps to download.
 ### Known limitations
 
 - The macOS app is not notarized and the Windows app is not code-signed, so the first
-  launch asks once (see [Download](README.md#-download)).
+  launch asks once (see [Download](README.md#download)).
 - There is no build for Intel Macs.
 - Accounts live on one computer; they do not sync.
 
