@@ -16,7 +16,7 @@
     "check": "npm run settings:check && npm run mac:check && npm run routing:check && npm run compression:check && npm run ollama:check && npm run vector:check && npm run sse:check && npm run pool:check && npm run workbench:check && npm run version:check",
     "version:check": "node scripts/version.js check",
     "preversion": "node scripts/version.js ready && npm run check",
-    "version": "node scripts/version.js sync && git add desktop/swarm_desktop/__init__.py CHANGELOG.md",
+    "version": "node scripts/version.js sync && git add desktop/swarm_desktop/__init__.py mobile/pubspec.yaml CHANGELOG.md",
     "ollama:check": "node scripts/ollama-governor-test.js",
     "vector:check": "node scripts/vector-test.js",
     "sse:check": "node scripts/sse-test.js",

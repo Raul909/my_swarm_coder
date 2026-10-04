@@ -3,12 +3,12 @@
 
 // ─── One version for the whole project ───────────────────────────────────────
 // package.json holds the version. The lockfile, the desktop app
-// (desktop/swarm_desktop/__init__.py) and CHANGELOG.md follow it, and a release tag
-// must match it.
+// (desktop/swarm_desktop/__init__.py), the phone app (mobile/pubspec.yaml) and CHANGELOG.md
+// follow it, and a release tag must match it.
 //
 //   node scripts/version.js check [vX.Y.Z]  the versions agree (and match the tag, if given)
 //   node scripts/version.js ready           check, plus: CHANGELOG.md has an [Unreleased] entry
-//   node scripts/version.js sync            copy package.json's version into the app, and turn
+//   node scripts/version.js sync            copy package.json's version into the apps, and turn
 //                                           [Unreleased] into that release, dated today
 //   node scripts/version.js notes [vX.Y.Z]  that release's changelog section (the release notes)
 //
@@ -22,16 +22,25 @@ const ROOT = path.join(__dirname, '..');
 const PKG = path.join(ROOT, 'package.json');
 const LOCK = path.join(ROOT, 'package-lock.json');
 const APP = path.join(ROOT, 'desktop', 'swarm_desktop', '__init__.py');
+const PUBSPEC = path.join(ROOT, 'mobile', 'pubspec.yaml');
 const CHANGELOG = path.join(ROOT, 'CHANGELOG.md');
 
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const APP_VERSION = /^__version__ = "([^"]*)"$/m;
+const PUBSPEC_VERSION = /^version: *(\S+)$/m;
 // A section runs from its heading to the next heading, the link definitions, or the end.
 const END = String.raw`(?=^## \[|^\[[^\]]+\]:\s|(?![\s\S]))`;
 
 const read = (f) => fs.readFileSync(f, 'utf8');
 const version = () => JSON.parse(read(PKG)).version;
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The phone app's version: X.Y.Z+build, where build (Android's versionCode, iOS's
+ *  CFBundleVersion) is major*10000 + minor*100 + patch, so it rises with every release. */
+function mobileVersion(v) {
+  const [major, minor, patch] = v.split(/[.+-]/).map(Number);
+  return `${v.split('+')[0]}+${major * 10000 + minor * 100 + patch}`;
+}
 
 function fail(msg) {
   console.error(`version: ${msg}`);
@@ -58,12 +67,14 @@ function check(tag) {
   if (lock.packages?.['']?.version !== v) problems.push(`package-lock.json (packages[""]) has ${lock.packages?.['']?.version}`);
   const app = (read(APP).match(APP_VERSION) || [])[1];
   if (app !== v) problems.push(`desktop/swarm_desktop/__init__.py has ${app}`);
+  const mobile = (read(PUBSPEC).match(PUBSPEC_VERSION) || [])[1];
+  if (mobile !== mobileVersion(v)) problems.push(`mobile/pubspec.yaml has ${mobile} (expected ${mobileVersion(v)})`);
   if (tag) {
     if (tag !== `v${v}`) problems.push(`the tag is ${tag}, but the version is ${v} (expected v${v})`);
     if (section(read(CHANGELOG), v) === null) problems.push(`CHANGELOG.md has no [${v}] section`);
   }
   if (problems.length) fail(`package.json is at ${v}, but:\n  - ${problems.join('\n  - ')}`);
-  console.log(`version ${v}: package.json, package-lock.json and the desktop app agree${tag ? `, and match ${tag}` : ''}`);
+  console.log(`version ${v}: package.json, package-lock.json, the desktop app and the phone app agree${tag ? `, and match ${tag}` : ''}`);
 }
 
 function ready() {
@@ -78,6 +89,9 @@ function sync() {
   const app = read(APP);
   if (!APP_VERSION.test(app)) fail(`no __version__ line in ${path.relative(ROOT, APP)}`);
   fs.writeFileSync(APP, app.replace(APP_VERSION, `__version__ = "${v}"`));
+  const pubspec = read(PUBSPEC);
+  if (!PUBSPEC_VERSION.test(pubspec)) fail(`no version line in ${path.relative(ROOT, PUBSPEC)}`);
+  fs.writeFileSync(PUBSPEC, pubspec.replace(PUBSPEC_VERSION, () => `version: ${mobileVersion(v)}`));
 
   let log = read(CHANGELOG);
   if (section(log, v) === null) {
@@ -94,7 +108,7 @@ function sync() {
     }
     fs.writeFileSync(CHANGELOG, log);
   }
-  console.log(`version ${v}: desktop app and CHANGELOG.md updated`);
+  console.log(`version ${v}: desktop app, phone app and CHANGELOG.md updated`);
 }
 
 /** Joins hard-wrapped lines: the release page would show each wrap as a line break. */
