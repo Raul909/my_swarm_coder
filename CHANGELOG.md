@@ -10,20 +10,14 @@ next release (see [Releases and versioning](README.md#releases-and-versioning)).
 
 ## [Unreleased]
 
-### Fixed
-
-- **Mobile dispatch could not send.** Since August every message from a phone failed:
-  the page called helper functions an earlier change had deleted, then stayed
-  "generating" for good. Sending works again in both modes, and a failed request now
-  ends the task with the server's reason instead of spinning.
-
 ### Added
 
 - **Swarm Dispatch, the phone app** (`mobile/`, Flutter). Pairs with Swarm IDE on your
   computer by QR code or address, remembers recent computers, and shows that computer's
   own phone page, with clear errors when it cannot be reached. Android: an APK on each
-  release (64-bit, Android 7+). iPhone: built from source with Xcode for now; installing
-  an iOS app needs Apple signing.
+  release (64-bit, Android 7+), signed with the project's key so later versions install
+  over it. iPhone: built from source with Xcode for now; installing an iOS app needs
+  Apple signing.
 - **Connect a phone** (desktop app: Account → Connect a phone…). Lets phones on the same
   network reach the app's server on a fixed port, shows the address and a QR code, warns
   when there is no account yet (phones must sign in), and checks whether a firewall is
@@ -31,6 +25,21 @@ next release (see [Releases and versioning](README.md#releases-and-versioning)).
   port every launch, so no phone could reach it.
 - `npm run mobile:check` drives the mobile page the way a phone does (sign-in, both
   send modes, every tab), with throwaway data and nobody's API keys or Claude plan.
+
+### Changed
+
+- The README is now a short overview with diagrams of the architecture and of how a
+  request survives failures; the details moved, unchanged, to `docs/`.
+- The release workflow is now **Build and release** (`release.yml`). It also builds and
+  tests the phone app (Android end to end on an emulator, iOS compiled), and a release
+  waits for every job.
+
+### Fixed
+
+- **Mobile dispatch could not send.** Since August every message from a phone failed:
+  the page called helper functions an earlier change had deleted, then stayed
+  "generating" for good. Sending works again in both modes, and a failed request now
+  ends the task with the server's reason instead of spinning.
 
 ## [1.0.0] - 2026-10-04
 
