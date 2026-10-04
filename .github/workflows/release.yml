@@ -194,6 +194,16 @@ jobs:
           channel: stable
           cache: true
 
+      # The project lets Gradle take 8 GB of heap. Next to an emulator on a 16 GB runner,
+      # that (plus a daemon left over from the release build) ran the runner out of memory,
+      # so here Gradle gets 3 GB, compiles Kotlin in-process and leaves no daemon behind.
+      # ~/.gradle/gradle.properties overrides the project's for this runner only.
+      - name: Keep Gradle small enough to share the runner with an emulator
+        run: |
+          mkdir -p ~/.gradle
+          printf '%s\n' 'org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g' 'org.gradle.daemon=false' \
+            'kotlin.compiler.execution.strategy=in-process' >> ~/.gradle/gradle.properties
+
       - name: Analyze and unit-test
         run: |
           flutter pub get
