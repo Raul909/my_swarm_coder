@@ -157,8 +157,12 @@ jobs:
     if: needs.plan.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # The release key's certificate (public). See mobile/README.md, Release signing.
+      ANDROID_CERT_SHA256: 6692a16fdc64a67e58f54cc1b9d641cd6530ff0343d6125817dd38bba714eed3
     defaults:
       run:
+        shell: bash          # with pipefail, so a failing command in a pipe fails the step
         working-directory: mobile
     steps:
       - uses: actions/checkout@v7
@@ -214,8 +218,15 @@ jobs:
           name="Swarm-Dispatch-$version-Android.apk"
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk "dist/$name"
-          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$apksigner" verify --print-certs "dist/$name" | grep -E "Signer #1 certificate DN"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          certs=$("$apksigner" verify --print-certs "dist/$name" 2> /dev/null)
+          echo "$certs"
+          # Signed with the project's key, the APK must carry exactly its certificate: one
+          # signed with any other key would not install over earlier versions.
+          if [[ -n "$SWARM_ANDROID_KEY_PROPERTIES" ]] && ! grep -qi "SHA-256 digest: $ANDROID_CERT_SHA256" <<< "$certs"; then
+            echo "::error::The APK is not signed with the Swarm Dispatch release key ($ANDROID_CERT_SHA256)."
+            exit 1
+          fi
           (cd dist && sha256sum "$name" > SHA256SUMS-Android.txt)
           echo "APK=$PWD/dist/$name" >> "$GITHUB_ENV"
 

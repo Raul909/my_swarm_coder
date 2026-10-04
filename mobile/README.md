@@ -73,6 +73,15 @@ the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 them. Keep a backup of the keystore: an app signed with a lost key cannot be updated, only
 uninstalled and installed again.
 
+Every release APK carries the same certificate, and CI fails a release signed with any
+other key. Its SHA-256 digest, pinned in the workflow:
+
+```
+6692a16fdc64a67e58f54cc1b9d641cd6530ff0343d6125817dd38bba714eed3
+```
+
+To check a download yourself: `apksigner verify --print-certs Swarm-Dispatch-<version>-Android.apk`.
+
 The app's version follows the project's (`npm version` updates `pubspec.yaml`); the build
 number is `major×10000 + minor×100 + patch`.
 
