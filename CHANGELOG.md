@@ -19,6 +19,11 @@ next release (see [Releases and versioning](README.md#-releases-and-versioning))
 
 ### Added
 
+- **Swarm Dispatch, the phone app** (`mobile/`, Flutter). Pairs with Swarm IDE on your
+  computer by QR code or address, remembers recent computers, and shows that computer's
+  own phone page, with clear errors when it cannot be reached. Android: an APK on each
+  release (64-bit, Android 7+). iPhone: built from source with Xcode for now; installing
+  an iOS app needs Apple signing.
 - **Connect a phone** (desktop app: Account → Connect a phone…). Lets phones on the same
   network reach the app's server on a fixed port, shows the address and a QR code, warns
   when there is no account yet (phones must sign in), and checks whether a firewall is

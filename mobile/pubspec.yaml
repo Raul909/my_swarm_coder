@@ -1,0 +1,38 @@
+name: swarm_dispatch
+description: "Swarm Dispatch: send coding tasks from your phone to Swarm IDE on your computer."
+publish_to: 'none'
+
+# The project's version (package.json), kept in step by scripts/version.js. The build number
+# is major*10000 + minor*100 + patch, so each release installs over the one before it.
+version: 1.0.0+10000
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  mobile_scanner: ^7.4.2
+  shared_preferences: ^2.5.5
+  webview_flutter: ^4.14.1
+
+dev_dependencies:
+  flutter_launcher_icons: ^0.14.4
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+
+# Icon sources come from tool/render_icon.py; `dart run flutter_launcher_icons` makes the
+# platform icons from them (both are committed).
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: assets/icon/icon.png
+  adaptive_icon_background: "#8ccf2e"
+  adaptive_icon_foreground: assets/icon/foreground.png
+  remove_alpha_ios: true
