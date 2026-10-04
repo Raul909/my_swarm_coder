@@ -122,8 +122,14 @@ async function main() {
       c1.remote === 3 && c1.background <= 1, `remote=${c1.remote} background=${c1.background}`);
 
     settings.set({ 'cpu.maxRemoteConcurrency': 20 });
-    check('raising it takes effect without a restart', mac.concurrency().remote === 20,
-      `remote=${mac.concurrency().remote}`);
+    // Pressure only ever scales the ceiling down (to 6, or 4 when critical), and this
+    // machine may be under some right now (swap left from a big build is enough), so
+    // expect the raise to show through up to whatever cap the current state allows.
+    const c2 = mac.concurrency();
+    const degraded = c2.pressure !== 'normal' || c2.thermal !== 'nominal' || c2.load === 'saturated';
+    const cap = c2.pressure === 'critical' ? 4 : degraded ? 6 : 20;
+    check('raising it takes effect without a restart', c2.remote === cap && c2.remote > c1.remote,
+      `remote=${c2.remote}, state ${c2.pressure}/${c2.thermal}/${c2.load}`);
 
     settings.set({ 'memory.execCeilingMb': 512 });
     const contain = mac.containmentFor('exec');
