@@ -10,6 +10,8 @@ next release (see [Releases and versioning](README.md#releases-and-versioning)).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-10-04
+
 ### Added
 
 - **Swarm Dispatch, the phone app** (`mobile/`, Flutter). Pairs with Swarm IDE on your
@@ -80,5 +82,6 @@ The first release, and the first with desktop apps to download.
 - There is no build for Intel Macs.
 - Accounts live on one computer; they do not sync.
 
-[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Raul909/my_swarm_coder/releases/tag/v1.0.0
