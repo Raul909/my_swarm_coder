@@ -165,6 +165,17 @@ jobs:
         shell: bash          # with pipefail, so a failing command in a pipe fails the step
         working-directory: mobile
     steps:
+      # The runner's disk is mostly preinstalled toolchains this job never uses; without
+      # removing some, the emulator refuses to start ("not enough disk space to run avd").
+      - name: Free disk space
+        working-directory: /
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /opt/ghc /usr/local/share/boost \
+            /usr/local/share/powershell /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null || true
+          df -h / | tail -1
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-java@v6
