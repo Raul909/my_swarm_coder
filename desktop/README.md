@@ -139,7 +139,7 @@ is installed (`winget install JRSoftware.InnoSetup`), the `-Setup.exe` installer
 Builds are per-platform: build on a Mac for macOS and on Windows for Windows. CI does
 both (`.github/workflows/release.yml`): it runs both tests below around the build, and
 on a `vX.Y.Z` tag publishes the GitHub release. See
-[Releases and versioning](../README.md#releases-and-versioning).
+[Releases and versioning](../docs/development.md#releases-and-versioning).
 
 ## Test
 

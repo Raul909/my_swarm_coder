@@ -6,7 +6,7 @@ Every release of Swarm IDE, newest first. The format follows
 that break existing setups, a minor version for new features, a patch for fixes.
 
 Add entries under **Unreleased** as you work; `npm version` turns that section into the
-next release (see [Releases and versioning](README.md#releases-and-versioning)).
+next release (see [Releases and versioning](docs/development.md#releases-and-versioning)).
 
 ## [Unreleased]
 
