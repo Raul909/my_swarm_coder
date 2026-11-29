@@ -33,6 +33,8 @@ const projectDir = (projectId) => {
 
 router.get('/agents', async (req, res) => {
   if (!allowed(req, res)) return;
+  // ?refresh=1 looks again for agents installed since the server started.
+  if (req.query.refresh) require('../agents/cli-agents')._resetCaches();
   try { res.json({ success: true, agents: await sessions.catalog(), permissions: require('../agents/cli-agents').PERMISSIONS }); } catch (e) { fail(res, e); }
 });
 
@@ -59,6 +61,7 @@ router.post('/agents/sessions', (req, res) => {
     const s = sessions.create({
       cwd: project ? project.folderPath : b.cwd, projectId: project ? project.id : null, owner: req.owner,
       agent: b.agent, model: b.model, permission: b.permission, title: b.title, skills: b.skills, seed: b.seed,
+      resumeClaudeSessionId: b.resumeClaudeSessionId, fromAccountDir: b.fromAccountDir,
     });
     res.json({ success: true, session: s });
   } catch (e) { fail(res, e); }

@@ -413,7 +413,7 @@ app.get('/api/metrics', (req, res) => {
 // routes, streams, fails over and records usage. This handler only translates gateway
 // events into the SSE protocol the clients speak.
 app.post('/api/chat/stream', async (req, res) => {
-  const { message, mode = 'simple', model: rawModel = 'auto', history = [] } = req.body || {};
+  const { message, mode = 'simple', model: rawModel = 'auto', history = [], skills: skillIds = [] } = req.body || {};
   if (!message || typeof message !== 'string') {
     return res.status(400).json({ error: 'Message is required' });
   }
@@ -453,7 +453,12 @@ app.post('/api/chat/stream', async (req, res) => {
     retrievedContext = await gatherRetrievedContext(convo.projectId, message);
   }
   const ragBlock = retrievedContext ? `\n\n${retrievedContext}` : '';
-  const systemContent = `${sysPrompt}\n\n${globalContext}${sessionContext}${ragBlock}`;
+  // Skills enabled for this conversation (Settings → Skills), followed like instructions.
+  const skillProject = convo.projectId ? projectManager.get(convo.projectId) : null;
+  const skillsText = Array.isArray(skillIds) && skillIds.length
+    ? require('./server/agents/skills').instructions(skillIds.map(String).slice(0, 20), skillProject ? skillProject.folderPath : null) : '';
+  const skillsBlock = skillsText ? `\n\n[Skills to follow]\n${skillsText}` : '';
+  const systemContent = `${sysPrompt}\n\n${globalContext}${sessionContext}${skillsBlock}${ragBlock}`;
 
   const convoHistory = convo.kind === 'none' ? (Array.isArray(history) ? history : []) : convo.getHistory();
   let cleanHistory = convoHistory.filter((h) => (h.role === 'user' || h.role === 'assistant') && (!h.mode || h.mode === mode));

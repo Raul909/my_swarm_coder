@@ -31,6 +31,11 @@ Part of [Swarm IDE](../README.md). Every endpoint the workbench, the desktop app
 | `/api/claude/sessions` | `GET` / `POST` | Claude Code sessions; `POST …/:id/messages` streams a turn |
 | `/api/claude/accounts` | `GET` / `POST` / `PATCH` / `DELETE` | Claude accounts (one config folder each) |
 | `/api/claude/history` | `GET` | Claude Code sessions for a folder, from every account |
+| `/api/agents` | `GET` | Coding agents (Claude Code, OpenCode, Gemini CLI, Codex, your own): installed, ready, models; `?refresh=1` looks again |
+| `/api/agents/custom` | `POST` / `DELETE` | Add (name, command, args with `{prompt}`) or remove your own agent |
+| `/api/agents/sessions` | `GET` / `POST` / `PATCH` / `DELETE` | Agent conversations; `POST …/:id/messages` streams a turn (`agent` hands over), `…/:id/stop` |
+| `/api/skills` | `GET` / `POST` / `DELETE` | `SKILL.md` skills visible to a project; create one; `…/folders` adds or removes a folder |
+| `/api/tools` | `GET` / `POST` / `DELETE` | Tools (other apps by address); `…/:id/start` and `…/:id/stop` run their start command |
 
 ## Per-request headers
 

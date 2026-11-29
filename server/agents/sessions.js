@@ -123,7 +123,14 @@ class AgentSessions {
     return s;
   }
 
-  _view(s) { return { ...s, status: this.running.has(s.id) ? 'running' : 'idle' }; }
+  _view(s) {
+    const v = { ...s, status: this.running.has(s.id) ? 'running' : 'idle' };
+    // The Claude Code side of the conversation (account in use, its own session id for
+    // "continue in a terminal"), when Claude has run here.
+    const c = s.native && s.native.claude ? claudeAgents.get(s.native.claude) : null;
+    if (c) v.claudeSession = { id: c.id, claudeSessionId: c.claudeSessionId, accountDir: c.accountDir, lastAccountDir: c.lastAccountDir, autoSwitch: c.autoSwitch, totals: c.totals };
+    return v;
+  }
 
   list(owner, { projectId } = {}) {
     this._load();
@@ -139,7 +146,7 @@ class AgentSessions {
     return s ? this._view(s) : null;
   }
 
-  create({ cwd, projectId = null, owner = null, agent = 'opencode', model = '', permission = 'edit', title = '', skills = [], seed = '' }) {
+  create({ cwd, projectId = null, owner = null, agent = 'opencode', model = '', permission = 'edit', title = '', skills = [], seed = '', resumeClaudeSessionId = null, fromAccountDir = null }) {
     this._load();
     const dir = path.resolve(cwd || '');
     if (!cwd || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
@@ -156,6 +163,17 @@ class AgentSessions {
       createdAt: Date.now(), updatedAt: Date.now(), turns: 0,
       totals: { inputTokens: 0, outputTokens: 0, costUsd: 0, durationMs: 0 },
     };
+    // Picking up a Claude Code session started elsewhere (a terminal): Claude resumes it
+    // natively, carrying the transcript over from its account if needed.
+    if (resumeClaudeSessionId) {
+      const c = claudeAgents.create({
+        cwd: dir, projectId, owner, title: s.title, resumeSessionId: resumeClaudeSessionId, fromAccountDir,
+        permissionMode: CLAUDE_PERMISSION[s.permission] || 'acceptEdits',
+      });
+      s.agent = 'claude';
+      s.native.claude = c.id;
+      s.lastAgent = 'claude';
+    }
     this.sessions.set(s.id, s);
     this._save();
     // A conversation that started as a plain chat brings its history along.
@@ -174,6 +192,20 @@ class AgentSessions {
     if (patch.model != null) s.model = String(patch.model);
     if (defs.PERMISSIONS[patch.permission]) s.permission = patch.permission;
     if (Array.isArray(patch.skills)) s.skills = patch.skills.map(String).slice(0, 20);
+    // Which Claude account Claude Code turns use, and whether to move on by itself when
+    // one hits its usage limit. Applies now if Claude has already run here, else at its
+    // first turn.
+    if (patch.claudeAccountDir !== undefined || patch.claudeAutoSwitch !== undefined) {
+      s.claude = { ...(s.claude || {}) };
+      if (patch.claudeAccountDir !== undefined) s.claude.accountDir = patch.claudeAccountDir || null;
+      if (patch.claudeAutoSwitch !== undefined) s.claude.autoSwitch = !!patch.claudeAutoSwitch;
+      if (s.native && s.native.claude && claudeAgents.get(s.native.claude)) {
+        const p = {};
+        if (patch.claudeAccountDir !== undefined) p.accountDir = patch.claudeAccountDir || null;
+        if (patch.claudeAutoSwitch !== undefined) p.autoSwitch = !!patch.claudeAutoSwitch;
+        claudeAgents.update(s.native.claude, p);
+      }
+    }
     s.updatedAt = Date.now();
     this._save();
     return this._view(s);
@@ -402,6 +434,7 @@ class AgentSessions {
       const created = claudeAgents.create({
         cwd: s.cwd, projectId: s.projectId, owner: s.owner, title: s.title,
         model: s.model || 'default', permissionMode: CLAUDE_PERMISSION[s.permission] || 'acceptEdits',
+        accountDir: (s.claude && s.claude.accountDir) || null, autoSwitch: !!(s.claude && s.claude.autoSwitch),
       });
       cid = created.id;
       s.native.claude = cid;
