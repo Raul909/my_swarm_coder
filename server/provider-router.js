@@ -10,6 +10,8 @@ const settings = require('./settings');
 const endpoints = require('./providers/endpoints');
 const modelCatalog = require('./providers/model-catalog');
 const registry = require('./providers/provider-registry');
+const taskProfile = require('./routing/task-profile');
+const modelFit = require('./routing/model-fit');
 
 // What a provider can take beyond text. Only used to keep image-bearing requests away
 // from providers that would reject them.
@@ -149,18 +151,9 @@ class ProviderRouter {
     this.failureHistory[provider] = this.failureHistory[provider].filter((t) => now - t < FAILURE_WINDOW_MS);
   }
 
+  /** What kind of work the request is and how hard (see routing/task-profile.js). */
   classifyTask(mode, prompt) {
-    const lower = (typeof prompt === 'string' ? prompt : JSON.stringify(prompt) || '').toLowerCase();
-    if (lower.includes('data:image/') || lower.includes('"type":"image_url"') || lower.includes('"type": "image_url"')) {
-      return { role: 'vision', tier: 2, label: 'vision-adapter', requiredCap: 'vision' };
-    }
-    if (mode === 'build') return { role: 'coder', tier: 1, label: 'code' };
-    if (mode === 'plan') return { role: 'orchestrator', tier: 2, label: 'plan' };
-    if (mode === 'swarm') return { role: 'auto', tier: 0, label: 'swarm' };
-    if (/\b(code|implement|write|function|class|bug|fix|refactor|test)\b/.test(lower)) return { role: 'coder', tier: 1, label: 'code' };
-    if (/\b(plan|architect|design|system)\b/.test(lower)) return { role: 'orchestrator', tier: 2, label: 'plan' };
-    if (/\b(algorithm|math|reason|prove|explain)\b/.test(lower)) return { role: 'reasoning', tier: 1, label: 'reasoning' };
-    return { role: 'general', tier: 0, label: 'general' };
+    return taskProfile.profile(mode, prompt);
   }
 
   /**
@@ -227,12 +220,44 @@ class ProviderRouter {
     return this.modelsOf(name).filter((m) => !tried.has(`${name}:${m}`));
   }
 
+  /**
+   * Ranked (provider, model) pairs for a task across every eligible provider, best fit
+   * first, without logging a decision. The multi-agent pipeline uses this so each agent
+   * role gets the model that suits its job, through the same gates as a chat request.
+   */
+  rankForTask(task, opts = {}) {
+    let pool = this._scoreProviders(task, opts, false);
+    if (!pool.some((s) => s.eligible)) pool = this._scoreProviders(task, opts, true);
+    return this._rankModels(pool.filter((s) => s.eligible), task, opts);
+  }
+
   routeByTask(task, opts = {}) {
+    const scoreAll = (relaxed) => this._scoreProviders(task, opts, relaxed);
+    let pool = scoreAll(false);
+    let decision = engine.select(pool, opts.strategy, { task });
+    let relaxed = false;
+    if (!decision) {
+      // Nothing passed the gates. Re-score with the health gate relaxed to a penalty —
+      // but never clear breakers or lockouts: those are upstream verdicts we just observed,
+      // and stampeding back into them is how failover storms start.
+      logger.warn('No eligible provider — re-scoring relaxed', {
+        rejected: pool.map((s) => `${s.provider}:${s.reason}`).join(', '),
+      });
+      pool = scoreAll(true);
+      decision = engine.select(pool, opts.strategy, { task });
+      if (!decision) return null;
+      relaxed = true;
+    }
+    return this._finishRoute(decision, pool, relaxed, task, opts);
+  }
+
+  /** Score every provider for a task (gates + composite), honouring exclusions. */
+  _scoreProviders(task, opts = {}, relaxed = false) {
     const rateLimiter = require('./rate-limiter');
     const exclude = new Set(opts.exclude || []);
     const runtime = this._runtimeContext();
 
-    const scoreAll = (relaxed) => Object.entries(this.providers)
+    return Object.entries(this.providers)
       .filter(([name]) => !exclude.has(name))
       .filter(([name]) => endpoints.get(name).autoRoute !== false || opts.includeAgents)
       .filter(([, p]) => !task.requiredCap || p.capabilities[task.requiredCap])
@@ -254,41 +279,73 @@ class ProviderRouter {
         }
         return scored;
       });
+  }
 
-    const scored = scoreAll(false);
-    let decision = engine.select(scored, opts.strategy, { task });
-    if (!decision) {
-      // Nothing passed the gates. Re-score with the health gate relaxed to a penalty —
-      // but never clear breakers or lockouts: those are upstream verdicts we just observed,
-      // and stampeding back into them is how failover storms start.
-      logger.warn('No eligible provider — re-scoring relaxed', {
-        rejected: scored.map((s) => `${s.provider}:${s.reason}`).join(', '),
-      });
-      decision = engine.select(scoreAll(true), opts.strategy, { task });
-      if (!decision) return null;
-      decision.rationale += ' (relaxed: no provider passed the health gate)';
+  /** Turn the engine's provider decision into a route with a model and a key. */
+  _finishRoute(decision, pool, relaxed, task, opts = {}) {
+    // `auto` is model-first: every model on every eligible provider competes on how well
+    // it fits this task, with the provider's live score as its reliability. The other
+    // strategies are deliberate provider policies (cost, latency, local-first…), so they
+    // keep their provider and only the model on it is chosen by fit.
+    if (decision.strategy === 'auto') {
+      const ranked = this._rankModels(pool.filter((s) => s.eligible), task, opts);
+      if (ranked.length) {
+        const best = ranked[0];
+        decision.provider = best.provider;
+        decision.model = best.model;
+        decision.score = best.total;
+        decision.rationale = modelFit.rationale(task, best.provider, best.model, best);
+        decision.factors = (pool.find((s) => s.provider === best.provider) || {}).factors || decision.factors;
+        decision.models = ranked.slice(0, 5).map((r) => ({ provider: r.provider, model: r.model, score: r.total, quality: r.quality }));
+      }
     }
+    if (relaxed) decision.rationale += ' (relaxed: no provider passed the health gate)';
 
-    const route = this._selectKey(decision.provider, task, opts);
+    const route = this._selectKey(decision.provider, task, opts, decision.model);
     if (!route) return null;
     decision.model = route.model;
     decision.task = task.label;
+    decision.difficulty = task.difficultyName;
     route.decision = decision;
     engine.noteDecision(decision);
     return route;
   }
 
-  /** A key plus a model this provider can serve for the task, skipping locked or tried models. */
-  _selectKey(name, task, opts = {}) {
-    const keyObj = registry.nextKey(name);
-    if (!keyObj) return null;
+  /** Models a provider can still serve for this request: not tried, not locked (unless all are), and fitting the context. */
+  _modelPool(name, opts = {}) {
     const all = this._candidateModels(name, opts);
     const routable = lockout.usable(name, all);
-    const pool = routable.length ? routable : all;
-    const models = modelCatalog.models(name).filter((m) => pool.includes(m.id));
-    const pick = models.find((m) => m.role === task.role)
-      || models.find((m) => m.role === 'general')
-      || models[0];
+    const ids = routable.length ? routable : all;
+    const models = modelCatalog.models(name).filter((m) => ids.includes(m.id));
+    const fitting = models.filter((m) => modelFit.fitsContext(m, opts.promptTokens, opts.maxTokens));
+    return fitting.length ? fitting : models;
+  }
+
+  /** Every (provider, model) pair across the eligible providers, best fit first. */
+  _rankModels(eligible, task, opts = {}) {
+    const rows = [];
+    for (const s of eligible) {
+      for (const m of this._modelPool(s.provider, opts)) {
+        const fit = modelFit.score(s.provider, m, task, s.total);
+        rows.push({ provider: s.provider, model: m.id, ...fit });
+      }
+    }
+    return rows.sort((a, b) => b.total - a.total);
+  }
+
+  /**
+   * A key plus a model this provider can serve for the task, skipping locked or tried
+   * models. `preferred` is the model the ranking already chose; otherwise the provider's
+   * models are ranked by fit.
+   */
+  _selectKey(name, task, opts = {}, preferred = null) {
+    const keyObj = registry.nextKey(name);
+    if (!keyObj) return null;
+    const models = this._modelPool(name, opts);
+    let pick = preferred && models.find((m) => m.id === preferred);
+    if (!pick) {
+      pick = [...models].sort((a, b) => modelFit.score(name, b, task).total - modelFit.score(name, a, task).total)[0];
+    }
     if (!pick) return null;
     return { keyObj, model: pick.id, providerName: name, task };
   }

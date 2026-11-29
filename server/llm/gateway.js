@@ -44,7 +44,11 @@ async function complete({
   mode = 'simple', message = '', messages, model = 'auto', strategy, temperature = 0.2,
   maxTokens = 4096, signal, onEvent = () => {}, kind = 'chat', chatId, compressionSaved = 0,
 }) {
-  let route = router.selectProvider(mode, message, model, { strategy });
+  // Rough size of what will be sent, so routing skips models whose context window it
+  // would overflow (chars/4 is close enough for a gate with 10% headroom).
+  const promptTokens = Math.ceil((messages || []).reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length), 0) / 4);
+  const fit = { promptTokens, maxTokens };
+  let route = router.selectProvider(mode, message, model, { strategy, ...fit });
   if (!route) {
     const err = new Error('No provider is available. Add an API key under Keys, or start Ollama for local models.');
     err.code = 'NO_PROVIDER';
@@ -60,7 +64,7 @@ async function complete({
     // factor reads). An empty bucket means a 429 is likely: take another provider if one
     // is eligible, otherwise go ahead rather than fail a request we might still win.
     if (!rateLimiter.canProceed(route.providerName, route.keyObj.id) && failovers < MAX_FAILOVERS) {
-      const alt = router.selectProvider(mode, message, 'auto', { strategy, exclude: [...tried.providers, route.providerName], excludeModels: [...tried.models] });
+      const alt = router.selectProvider(mode, message, 'auto', { strategy, ...fit, exclude: [...tried.providers, route.providerName], excludeModels: [...tried.models] });
       if (alt) {
         onEvent({ type: 'info', message: `${route.providerName} is near its rate limit — using ${alt.providerName} · ${alt.model}` });
         route = alt;
@@ -128,11 +132,11 @@ async function complete({
         const k = registry.nextKey(provider);
         if (k && !tried.keys.has(k.id)) next = { ...route, keyObj: k, decision: { ...(route.decision || {}), strategy: 'failover', rationale: 'next key on the same provider' } };
       }
-      if (!next && scope === 'model') next = router.routeOnProvider(provider, task, { excludeModels: [...tried.models] });
+      if (!next && scope === 'model') next = router.routeOnProvider(provider, task, { ...fit, excludeModels: [...tried.models] });
       if (!next) {
         tried.providers.add(provider);
         next = router.selectProvider(mode, message, 'auto', {
-          strategy, exclude: [...tried.providers], excludeModels: [...tried.models],
+          strategy, ...fit, exclude: [...tried.providers], excludeModels: [...tried.models],
         });
       }
       if (!next) break;

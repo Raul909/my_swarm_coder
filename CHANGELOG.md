@@ -10,6 +10,21 @@ next release (see [Releases and versioning](README.md#releases-and-versioning)).
 
 ## [Unreleased]
 
+### Changed
+
+- **Routing picks the model for the task, not just the fastest provider.** Each request
+  is profiled for what kind of work it is (code, reasoning, planning, writing, general)
+  and how hard it is, and every model on every healthy provider competes on fit: an easy
+  request goes to a fast small model, a hard one to the strongest model in reach.
+  Health, observed latency, quota and circuit state still gate the choice and break
+  ties. Before, the router chose a provider by health and latency and then took
+  whichever model there matched a keyword ("write an email" counted as code), so a
+  production-grade request and a one-liner were routed the same way. Measured on this
+  machine: "hi" and a one-line function go to Groq's 20B model; a production endpoint
+  with auth goes to NVIDIA's Nemotron Ultra 550B (1.15 s to first token). Long
+  conversations skip models whose context window they would overflow. The decision log
+  (`/api/routing`) says why each model won.
+
 ## [1.1.0] - 2026-10-04
 
 ### Added
