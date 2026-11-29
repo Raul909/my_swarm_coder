@@ -101,7 +101,7 @@ async function main() {
     });
     check('an account can be made on the computer', reg.ok, `HTTP ${reg.status}`);
 
-    browser = await chromium.launch();
+    browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
     const ctx = await browser.newContext({ ...devices['Pixel 7'] });
     const page = await ctx.newPage();
     const pageErrors = [];
