@@ -135,7 +135,7 @@ def run_app(exe: Path, work: Path, out: Path) -> None:
 
     log = data / ".swarm" / "logs" / "server.log"
     text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-    ports = re.findall(r"Open:\s+http://localhost:(\d+)", text)
+    ports = re.findall(r"Open:\s+http://(?:localhost|127\.0\.0\.1):(\d+)", text)
     check("the server keeps its state and log in the data folder", bool(ports), str(log))
     if ports:
         port = int(ports[-1])

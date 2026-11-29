@@ -57,7 +57,10 @@ async function boot() {
   await loadAuth();
   if (state.auth.requireLogin && !state.auth.user) return;   // the sign-in screen is showing
 
-  await Promise.all([loadProjects(), ensureGlobalSession(), loadModels(), loadAgents(), loadClaude()]);
+  // The agent list asks each installed CLI for its version and models, which can take a
+  // few seconds; the picker fills in when it arrives rather than holding up the page.
+  loadAgents();
+  await Promise.all([loadProjects(), ensureGlobalSession(), loadModels(), loadClaude()]);
   state.agentSessionId = storage.get('agentSession', null);
   await Promise.all([loadChats({ select: true }), loadTree()]);
   if (storage.get('panelOpen', false)) emit('toggle-terminal', true);

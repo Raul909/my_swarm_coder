@@ -135,6 +135,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: swarm-ide-${{ runner.os }}
+          retention-days: 3          # only the release job needs these; keeps the storage quota free
           if-no-files-found: error
           compression-level: 0          # .dmg, .zip and the installer are compressed already
           path: |
@@ -147,6 +148,7 @@ jobs:
         if: always()
         with:
           name: screenshots-${{ runner.os }}
+          retention-days: 3          # only the release job needs these; keeps the storage quota free
           path: screenshots
           if-no-files-found: ignore
 
@@ -293,6 +295,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: swarm-ide-Android
+          retention-days: 3          # only the release job needs these; keeps the storage quota free
           if-no-files-found: error
           compression-level: 0
           path: |

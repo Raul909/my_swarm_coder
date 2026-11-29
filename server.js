@@ -1210,7 +1210,9 @@ server.listen(PORT, BIND_HOST, () => {
   const lan = BIND_HOST === '0.0.0.0' ? lanAddress() : null;
   console.log('\n==================================================');
   console.log('  Swarm IDE');
-  console.log(`  Open:     http://localhost:${PORT}`);
+  // The address it really listens on: `localhost` can resolve to IPv6 first and reach a
+  // different app that has the same port there.
+  console.log(`  Open:     http://127.0.0.1:${PORT}`);
   if (lan) console.log(`  Mobile:   http://${lan}:${PORT}/mobile/  (sign in required)`);
   console.log(`  Data:     ${paths.DATA_DIR}`);
   console.log('==================================================\n');
