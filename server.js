@@ -74,6 +74,8 @@ app.get('/api/ping', (req, res) => res.json({ ok: true, version: require('./pack
 app.use('/api', account.router);
 app.use('/api', require('./server/routes/usage').router);
 app.use('/api', workbench.router);
+const hub = require('./server/routes/hub');
+app.use('/api', hub.router);
 
 // ─── System Prompts ─────────────────────────────────────────────────────────
 const SYSTEM_PROMPTS = {
@@ -1224,6 +1226,7 @@ function shutdown(signal) {
   logger.info('Shutting down', { signal, terminals: terminals.list().length });
   try { terminals.killAll(); } catch (e) { /* best effort */ }
   try { claudeAgents.stopAll(); } catch (e) { /* best effort */ }
+  try { hub.stopAll(); } catch (e) { /* best effort */ }
   try { ledger.flush(); } catch (e) { /* best effort */ }
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();

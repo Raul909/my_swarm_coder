@@ -10,6 +10,24 @@ next release (see [Releases and versioning](README.md#releases-and-versioning)).
 
 ## [Unreleased]
 
+### Added
+
+- **Every coding agent in one conversation.** Besides Claude Code, Swarm can run
+  OpenCode, Gemini CLI, Codex and any agent you add by command (with `{prompt}`,
+  `{cwd}` and `{model}` placeholders), in your project folder, with tool calls and
+  usage streamed as they happen. A conversation can move from one agent to another
+  without losing context: an agent that can resume its own session does, and any other
+  agent is given the conversation so far. Claude Code turns still go through your
+  Claude accounts, so account switching and auto-switch keep working. Gemini CLI is
+  given your saved Gemini API key, because Google no longer accepts individual Google
+  sign-ins for it.
+- **Skills.** Swarm finds `SKILL.md` skills where they already live (`~/.claude/skills`,
+  a project's `.claude/skills` and `.agents/skills`, folders you add) and lets you
+  create your own. Skills you enable are followed by whichever agent runs the turn.
+- **Tools.** Add other apps you use next to your agents, such as Open Design, by name
+  and address, optionally with the command that starts them; Swarm starts, stops and
+  opens them for you.
+
 ### Changed
 
 - **Routing picks the model for the task, not just the fastest provider.** Each request
