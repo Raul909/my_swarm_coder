@@ -119,10 +119,11 @@ jobs:
           npm ci --no-audit --no-fund
           python -m pip install -r desktop/packaging/requirements-build.txt
 
+      # The window is the system web view (WebKit / WebView2), so these open a real window
+      # on the runner's desktop session; the app checks every page and quits by itself.
       - name: Test the app from source
         run: python desktop/tests/smoke.py --out screenshots/source
         env:
-          QT_QPA_PLATFORM: offscreen
           SWARM_DATA_DIR: ${{ runner.temp }}/swarm-data
 
       - name: Build
@@ -130,8 +131,6 @@ jobs:
 
       - name: Test the packaged app as a user installs it
         run: python desktop/tests/packaged.py --out screenshots/packaged
-        env:
-          QT_QPA_PLATFORM: offscreen
 
       - uses: actions/upload-artifact@v7
         with:

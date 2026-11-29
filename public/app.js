@@ -5,7 +5,7 @@
 
 import { api, state, on, emit } from './js/api.js';
 import { $, storage } from './js/ui.js';
-import { initLayout } from './js/layout.js';
+import { initLayout, setPage } from './js/layout.js';
 import { loadAuth } from './js/auth.js';
 import { initWorkspace, loadProjects, loadChats, loadTree, ensureGlobalSession } from './js/workspace.js';
 import { initChat, loadModels } from './js/chat.js';
@@ -66,6 +66,13 @@ async function boot() {
   runtimeTimer = setInterval(pollRuntime, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollRuntime(); });
   on('auth-changed', () => { loadAgents(); });
+  // Hooks for the desktop app's menus (File → Open Folder…, Account → Connect a Phone…).
+  window.swarmDesktop = {
+    newConversation: () => emit('new-conversation'),
+    openFolder: () => emit('open-folder'),
+    page: (p) => setPage(p),
+    settings: (section) => setPage('settings', { section }),
+  };
   window.__swarmReady = true;
 }
 

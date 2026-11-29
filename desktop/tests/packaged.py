@@ -5,10 +5,11 @@
   then uninstalls it.
 - --app PATH tests an app bundle or folder directly instead.
 
-The app runs in its screenshot mode: it starts its bundled server on its bundled
-Node.js, loads every view, saves a PNG of each and quits. The test checks the exit code
-and the screenshots, that the server stopped with the app and, on Windows, that the
-uninstaller leaves nothing behind. Exit code 0 means every check passed.
+The app runs in its self-test mode: it starts its bundled server on its bundled
+Node.js, opens the workbench in the system web view, visits every page and quits. The
+test checks the exit code and the app's own results, that the server stopped with the
+app and, on Windows, that the uninstaller leaves nothing behind. Exit code 0 means every
+check passed.
 
     python desktop/tests/packaged.py [--app PATH] [--out DIR]
 """
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -28,7 +30,6 @@ import time
 from pathlib import Path
 
 DIST = Path(__file__).resolve().parent.parent / "dist"
-SHOTS = ["01-chat", "02-claude", "03-files", "04-usage", "05-keys", "06-terminal"]
 results: list[tuple[str, bool, str]] = []
 
 
@@ -115,19 +116,22 @@ def run_app(exe: Path, work: Path, out: Path) -> None:
     check("the app carries its own server and Node.js", not missing, ", ".join(missing))
     data = work / "data"
     env = {**os.environ, "SWARM_DATA_DIR": str(data)}
-    env.setdefault("QT_QPA_PLATFORM", "offscreen")
-    if sys.platform == "win32":    # offscreen Qt on Windows finds fonts only here
-        env.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
     env.pop("SWARM_SERVER_URL", None)
     t0 = time.time()
     try:
-        code = subprocess.run([str(exe), "--screenshot", str(out), "--profile", str(work / "profile")],
-                              env=env, timeout=300).returncode
+        code = subprocess.run([str(exe), "--self-test", str(out)], env=env, timeout=300).returncode
     except subprocess.TimeoutExpired:
         code = "timeout"
-    check("the app starts its server, opens every view and quits", code == 0, f"exit {code} after {time.time() - t0:.0f}s")
-    absent = [s for s in SHOTS if not (out / f"{s}.png").exists()]
-    check("every view renders", not absent, f"missing: {', '.join(absent)}" if absent else f"{len(SHOTS)} screenshots in {out}")
+    check("the app starts its server, opens every page and quits", code == 0, f"exit {code} after {time.time() - t0:.0f}s")
+    report = out / "self-test.json"
+    try:
+        result = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        result = {"ok": False, "checks": [], "error": f"no {report}"}
+    for c in result.get("checks", []):
+        check(f"in the app: {c['name']}", c["ok"], c.get("detail", ""))
+    if result.get("error"):
+        check("the app reported no error", False, result["error"])
 
     log = data / ".swarm" / "logs" / "server.log"
     text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
@@ -146,11 +150,11 @@ def run_app(exe: Path, work: Path, out: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--app", help="an app bundle or folder to test directly (default: the newest .dmg or installer in desktop/dist)")
-    ap.add_argument("--out", help="where to save the screenshots (default: a temporary folder)")
+    ap.add_argument("--out", help="where to save the app's self-test report (default: a temporary folder)")
     args = ap.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="swarm-packaged-"))
-    out = Path(args.out).resolve() if args.out else work / "shots"
+    out = Path(args.out).resolve() if args.out else work / "report"
     out.mkdir(parents=True, exist_ok=True)
     if args.app:
         source = contextlib.nullcontext(executable(Path(args.app).resolve()))

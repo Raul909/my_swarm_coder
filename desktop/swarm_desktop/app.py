@@ -1,722 +1,264 @@
-"""Swarm IDE desktop: a native window around the Swarm IDE server.
+"""Swarm IDE desktop app: the workbench in the system's own web view.
 
-The app starts the bundled server on a private loopback port (or connects to one given
-with --server), then drives it over the same HTTP/SSE/WebSocket API as the web UI:
-chat, Claude Code, a real terminal, files, usage and API keys."""
+The window is the operating system's web view (WebKit on macOS, WebView2 on Windows),
+showing the same workbench as the browser. No browser engine is bundled, which is what
+keeps the app small and light next to Electron-based editors, and there is one interface
+to learn and to maintain. This used to be a separate Qt Widgets app that re-implemented
+every view.
+
+What only the desktop adds, the page reaches through `window.pywebview.api` (see the Api
+class): a native folder picker, phone access (which restarts the server on the network),
+and opening the data folder or the server log.
+
+    python -m swarm_desktop [--server URL] [--diagnose] [--self-test DIR]
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import platform
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu,
-                               QMessageBox, QPushButton, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+import webview
+from webview.menu import Menu, MenuAction, MenuSeparator
 
-from . import __version__, theme
-from .api import Api
-from .chat import ChatView
-from .claude import ClaudeView
-from .files import FilesView
-from .icons import app_icon_image, icon
-from .keys import Auth, KeysView
-from .phone import PhoneDialog, lan_addresses
-from .server import APP_NAME, ServerManager, data_dir
-from .terminal import TerminalPanel
-from .usage import UsageView
-from .widgets import ElidedLabel, ToastHost, button, fmt_int, fmt_num, fmt_pct, hbox, label, vbox
+from . import __version__
+from . import phone
+from .server import APP_NAME, ServerError, ServerManager, bundle_root, data_dir, node_binary, server_dir, set_phone_access
 
-# The physical Control key: Qt calls it Meta on macOS, where Ctrl means Cmd (and Cmd+` cycles windows).
-TERMINAL_KEY = "Meta+`" if sys.platform == "darwin" else "Ctrl+`"
-
-VIEWS = [("chat", "chat", "Chat", "Ctrl+1"), ("claude", "bot", "Claude Code", "Ctrl+2"), ("files", "files", "Files", "Ctrl+3"),
-         ("usage", "chart", "Usage", "Ctrl+4"), ("keys", "key", "API keys", "Ctrl+5")]
+BG = "#111110"   # the workbench's dark background, so the first frame does not flash white
 
 
-class AppState(QObject):
-    """The open project and the global conversation, shared by every view."""
-
-    project_changed = Signal()
-    projects_changed = Signal()
-
-    def __init__(self, api: Api):
-        super().__init__()
-        self.api = api
-        self.settings = QSettings()
-        self.projects: list[dict] = []
-        self.project: dict | None = None
-        self.session_id: str | None = self.settings.value("state/session") or None
-
-    def load_projects(self, then=None) -> None:
-        def got(d):
-            self.projects = d.get("projects", [])
-            saved = self.settings.value("state/project")
-            if self.project is None and saved:
-                self.project = next((p for p in self.projects if p["id"] == saved), None)
-            elif self.project and not any(p["id"] == self.project["id"] for p in self.projects):
-                self.project = None
-            self.projects_changed.emit()
-            if then:
-                then()
-        self.api.get("/api/projects").ok(got).err(lambda e: then and then())
-
-    def select(self, pid: str | None) -> None:
-        self.project = next((p for p in self.projects if p["id"] == pid), None) if pid else None
-        self.settings.setValue("state/project", self.project["id"] if self.project else "")
-        self.project_changed.emit()
-
-    def ensure_session(self, then=None) -> None:
-        def fresh():
-            self.api.post("/api/session", {"mode": "simple", "model": "auto"}).ok(
-                lambda d: (self.set_session(d["session"]["id"]), then and then())).err(lambda e: then and then())
-        if self.session_id:
-            self.api.get(f"/api/session/{self.session_id}").ok(lambda d: then and then()).err(lambda e: fresh())
-        else:
-            fresh()
-
-    def set_session(self, sid: str) -> None:
-        self.session_id = sid
-        self.settings.setValue("state/session", sid)
+def _page(title: str, body: str) -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+:root {{ color-scheme: light dark; }}
+body {{ margin: 0; height: 100vh; display: grid; place-items: center; background: {BG}; color: #f3f2ee;
+  font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }}
+@media (prefers-color-scheme: light) {{ body {{ background: #f6f6f3; color: #0b0b0b; }} }}
+main {{ max-width: 560px; padding: 24px; text-align: center; }}
+.mark {{ width: 36px; height: 36px; border-radius: 9px; background: #8ccf2e; display: inline-grid; place-items: center; }}
+h1 {{ font-size: 17px; margin: 14px 0 6px; }} p {{ color: #8f8d86; line-height: 1.5; }}
+pre {{ text-align: left; white-space: pre-wrap; font: 11.5px ui-monospace, Menlo, monospace; color: #8f8d86;
+  max-height: 40vh; overflow: auto; padding: 10px; border-radius: 8px; background: rgba(127,127,127,.12); }}
+</style></head><body><main>
+<span class="mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0b0d06" stroke-width="2.4"
+  stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
+<h1>{title}</h1>{body}</main></body></html>"""
 
 
-class Splash(QWidget):
-    retry = Signal()
-
-    def __init__(self):
-        super().__init__()
-        logo = label()
-        logo.setPixmap(QPixmap.fromImage(app_icon_image(96)))
-        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.title = label("Starting Swarm IDE…", "H2")
-        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.detail = label("", "Muted", wrap=True, selectable=True)
-        self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.detail.setMaximumWidth(620)
-        self.retry_btn = button("Try again", "primary", "refresh", on=self.retry.emit)
-        self.log_btn = button("Open server log", "", "file", on=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_dir() / ".swarm" / "logs" / "server.log"))))
-        self.retry_btn.hide()
-        self.log_btn.hide()
-        self.setLayout(vbox("stretch", logo, self.title, hbox("stretch", self.detail, "stretch"), hbox("stretch", self.retry_btn, self.log_btn, "stretch"), "stretch", spacing=14))
-
-    def busy(self, text: str) -> None:
-        self.title.setText(text)
-        self.detail.setText("")
-        self.retry_btn.hide()
-        self.log_btn.hide()
-
-    def failed(self, reason: str) -> None:
-        self.title.setText("Swarm IDE could not start")
-        self.detail.setText(reason.strip()[-1500:])
-        self.retry_btn.show()
-        self.log_btn.show()
+def splash() -> str:
+    return _page("Starting Swarm IDE…", "<p>Starting the local server. This takes a few seconds the first time.</p>")
 
 
-class MainWindow(QMainWindow):
-    def __init__(self, server_url: str | None = None):
-        super().__init__()
-        self.settings = QSettings()
+def failure(reason: str) -> str:
+    import html
+    head, _, rest = reason.partition("\n\n")
+    return _page("Swarm IDE could not start", f"<p>{html.escape(head)}</p>" + (f"<pre>{html.escape(rest)}</pre>" if rest else "")
+                 + "<p>Quit and reopen Swarm IDE to try again. Help → Open Server Log shows the details.</p>")
+
+
+def _reveal(path: Path) -> None:
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    elif sys.platform == "win32":
+        os.startfile(str(path))  # noqa: S606 — opening a folder or file the user asked for
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+class Api:
+    """Methods the page can call as `await window.pywebview.api.<name>(…)`."""
+
+    def __init__(self, app: "DesktopApp") -> None:
+        self._app = app
+
+    def version(self) -> dict:
+        return {"version": __version__, "platform": sys.platform, "external": self._app.server.external}
+
+    def pick_folder(self) -> str | None:
+        """A native folder chooser; the chosen path, or None when cancelled."""
+        win = self._app.window
+        picked = win.create_file_dialog(webview.FileDialog.FOLDER) if win else None
+        return picked[0] if picked else None
+
+    def phone_status(self) -> dict:
+        return phone.status(self._app.server)
+
+    def set_phone_access(self, on: bool) -> dict:
+        """Turn phone access on or off. Restarts the server (on the network, or loopback
+        only) and reloads the page from it."""
+        if self._app.server.external:
+            return {**phone.status(self._app.server), "error": "This window uses a server started elsewhere. Start that one with npm run dev:lan."}
+        set_phone_access(bool(on))
+        threading.Thread(target=self._app.restart, daemon=True).start()
+        return {"restarting": True}
+
+    def open_data_folder(self) -> None:
+        _reveal(data_dir())
+
+    def open_log(self) -> None:
+        log = self._app.server.log_path()
+        _reveal(log if log.exists() else log.parent)
+
+
+class DesktopApp:
+    def __init__(self, server_url: str | None = None, self_test: Path | None = None) -> None:
+        self.server = ServerManager()
         self.server_url = server_url
-        self.server = ServerManager(self)
-        self.server.ready.connect(self._server_ready)
-        self.server.failed.connect(self._server_failed)
-        self.api: Api | None = None
-        self.views: dict[str, QWidget] = {}
-        self._auth_prompting = False
-        self._closing = False
+        self.self_test = self_test
+        self.window = None
+        self.exit_code = 0
 
-        self.setWindowTitle(APP_NAME)
-        self.setWindowIcon(QIcon(QPixmap.fromImage(app_icon_image(256))))
-        self.setMinimumSize(900, 600)
-        self.root = QStackedWidget()
-        self.splash = Splash()
-        self.splash.retry.connect(self.start)
-        self.root.addWidget(self.splash)
-        self.setCentralWidget(self.root)
-        self.toasts = ToastHost(self)
-        geo = self.settings.value("window/geometry")
-        if geo is not None:
-            self.restoreGeometry(geo)
-        else:
-            screen = QGuiApplication.primaryScreen().availableGeometry()
-            self.resize(min(1440, int(screen.width() * 0.86)), min(920, int(screen.height() * 0.86)))
-
-    # ── startup ─────────────────────────────────────────────────────────────
-    def start(self) -> None:
-        if self.server_url:
-            self.splash.busy(f"Connecting to {self.server_url}…")
-            self.server.connect_to(self.server_url)
-        else:
-            self.splash.busy("Starting Swarm IDE…")
-            self.server.start()
-
-    def _server_failed(self, reason: str) -> None:
-        if self._closing:
+    # ── lifecycle ───────────────────────────────────────────────────────────
+    def boot(self) -> None:
+        """Runs once the window exists: start (or reach) the server, then show the workbench."""
+        try:
+            url = self.server.connect_to(self.server_url) if self.server_url else self.server.start()
+        except ServerError as e:
+            self.window.load_html(failure(str(e)))
+            if self.self_test:
+                self._finish({"ok": False, "error": str(e)})
             return
-        if self.api is None:
-            self.splash.failed(reason)
-            self.root.setCurrentWidget(self.splash)
-        else:
-            # The server died under a running workbench: say so plainly and offer a restart.
-            self.status_dot.setPixmap(icon("alert", theme.current().critical, 12).pixmap(12, 12))
-            self.status_text.setText("Server stopped")
-            r = QMessageBox.critical(self, "The Swarm IDE server stopped", reason[-1200:],
-                                     QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Close)
-            if r == QMessageBox.StandardButton.Retry:
-                self.status_text.setText("Restarting…")
-                self.server.start()
+        self.window.load_url(url)
+        if self.self_test:
+            self._run_self_test()
 
-    def _server_ready(self, url: str) -> None:
-        if self.api is not None:
-            # A restart: same window, new port.
-            self.api.base = url
-            self.status_dot.setPixmap(icon("check", theme.current().good, 12).pixmap(12, 12))
-            self.status_text.setText(self._server_label(url))
-            self._paint_phone()
-            self.toast("Server restarted", "good")
+    def restart(self) -> None:
+        self.window.load_html(splash())
+        try:
+            url = self.server.restart()
+        except ServerError as e:
+            self.window.load_html(failure(str(e)))
             return
-        self.api = Api(url, keyring_account="embedded" if not self.server_url else url)
-        self.api.auth_required.connect(self._auth_required)
-        self.auth = Auth(self.api, lambda: self)
-        self.auth.toast.connect(self.toast)
-        self.state = AppState(self.api)
-        self._build()
-        self.status_text.setText(self._server_label(url))
-        self.splash.busy("Loading your workspace…")
-        self.auth.load(self._after_auth)
+        self.window.load_url(url)
 
-    def _server_label(self, url: str) -> str:
-        return f"{'Embedded server' if not self.server_url else 'Server'} · {url.replace('http://', '')}"
+    def js(self, code: str):
+        try:
+            return self.window.evaluate_js(code)
+        except Exception:  # noqa: BLE001 — a page mid-navigation has nothing to evaluate in
+            return None
 
-    def restart_server(self) -> None:
-        """Restart the embedded server (phone access changed). The window stays; when the
-        server is back, _server_ready points the API at its new address."""
-        self.status_text.setText("Restarting…")
-        self.server.stop()
-        self.server.start()
+    # ── menus ───────────────────────────────────────────────────────────────
+    def menus(self) -> list:
+        call = lambda code: (lambda: self.js(code))   # noqa: E731
+        return [
+            Menu("File", [
+                MenuAction("New Conversation", call("window.swarmDesktop && window.swarmDesktop.newConversation()")),
+                MenuAction("Open Folder…", call("window.swarmDesktop && window.swarmDesktop.openFolder()")),
+            ]),
+            Menu("View", [
+                MenuAction("Chat", call("window.swarmDesktop && window.swarmDesktop.page('chat')")),
+                MenuAction("Files", call("window.swarmDesktop && window.swarmDesktop.page('files')")),
+                MenuAction("Usage", call("window.swarmDesktop && window.swarmDesktop.page('usage')")),
+                MenuAction("Settings", call("window.swarmDesktop && window.swarmDesktop.page('settings')")),
+                MenuSeparator(),
+                MenuAction("Reload", call("location.reload()")),
+            ]),
+            Menu("Account", [
+                MenuAction("Connect a Phone…", call("window.swarmDesktop && window.swarmDesktop.settings('phone')")),
+                MenuAction("API Keys", call("window.swarmDesktop && window.swarmDesktop.settings('keys')")),
+                MenuAction("Claude Accounts", call("window.swarmDesktop && window.swarmDesktop.settings('claude')")),
+            ]),
+            Menu("Help", [
+                MenuAction("Open Data Folder", lambda: _reveal(data_dir())),
+                MenuAction("Open Server Log", lambda: Api(self).open_log()),
+            ]),
+        ]
 
-    def open_phone(self) -> None:
-        PhoneDialog(self).exec()
+    # ── self-test (CI, and the packaged-app check) ──────────────────────────
+    def _run_self_test(self) -> None:
+        """Load the workbench, visit every page and check each one drew, then quit. The
+        result lands in <dir>/self-test.json; the exit code says whether it all passed."""
+        checks: list[dict] = []
 
-    def _paint_phone(self) -> None:
-        on = self.server.lan and not self.server_url
-        self.phone_chip.setVisible(on)
-        if on:
-            ip = (lan_addresses() or ["no network"])[0]
-            self.phone_chip.setText(f"Phones · {ip}:{self.server.port}")
-            self.phone_chip.setToolTip("Phones on this network can connect (they have to sign in). Click to show the QR code.")
+        def check(name: str, ok, detail: str = "") -> None:
+            checks.append({"name": name, "ok": bool(ok), "detail": detail})
 
-    def _after_auth(self, status: dict) -> None:
-        if status.get("requireLogin") and not status.get("user"):
-            self.splash.busy("Sign in to continue")
-            if not self.auth.sign_in():
-                self.splash.failed("Signing in is required on this server. Use Try again to sign in.")
-                self.splash.retry.disconnect()
-                self.splash.retry.connect(lambda: self.auth.load(self._after_auth))
-                return
-            return            # auth.load → changed → _auth_changed continues
-        self._boot_workspace()
+        deadline = time.monotonic() + 90
+        ready = False
+        while time.monotonic() < deadline:
+            if self.js("window.__swarmReady === true") is True:
+                ready = True
+                break
+            time.sleep(0.4)
+        check("workbench booted", ready)
+        if ready:
+            self.js("window.__selfTestErrors = []; window.addEventListener('error', (e) => window.__selfTestErrors.push(String(e.message)));")
+            pages = {
+                "chat": "!!document.querySelector('#chat-input') && !document.querySelector('#assistant').hidden",
+                "files": "!!document.querySelector('#file-tree')",
+                "usage": "document.querySelectorAll('#u-kpis .stat').length",
+                "settings": "document.querySelectorAll('.settings-nav .nav-item').length",
+            }
+            for page, probe in pages.items():
+                self.js(f"document.querySelector('.sb-nav .nav-item[data-page=\"{page}\"]').click()")
+                got = None
+                for _ in range(20):
+                    time.sleep(0.4)
+                    got = self.js(probe)
+                    if got:
+                        break
+                check(f"{page} page drew", got, str(got))
+            self.js("document.querySelector('.sb-nav .nav-item[data-page=\"chat\"]').click()")
+            check("desktop bridge reachable from the page", self.js("!!(window.pywebview && window.pywebview.api)") is True)
+            errs = self.js("JSON.stringify(window.__selfTestErrors || [])") or "[]"
+            check("no page errors", errs == "[]", errs)
+        check("server running", self.server.running() or self.server.external)
+        self._finish({"ok": all(c["ok"] for c in checks), "checks": checks, "server": self.server.base_url,
+                      "version": __version__})
 
-    def _boot_workspace(self) -> None:
-        if getattr(self, "_booted", False):
-            return
-        self._booted = True
-        self.root.setCurrentWidget(self.workbench)
-        self.state.load_projects(lambda: (self._paint_project(), self.views["chat"].load_chats(), self.views["files"].load_tree(),
-                                          self.views["claude"].load()))
-        self.state.ensure_session(lambda: None if self.state.project else self.views["chat"].load_chats())
-        self.views["chat"].load_models()
-        self.views["keys"].refresh()
-        self._refresh_usage_chip()
-        self._poll_runtime()
-        self.terminal.restore(show=self.settings.value("layout/terminal", False, type=bool))
-        self.show_view(self.settings.value("layout/view", "chat"))
+    def _finish(self, result: dict) -> None:
+        self.self_test.mkdir(parents=True, exist_ok=True)
+        (self.self_test / "self-test.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        self.exit_code = 0 if result.get("ok") else 1
+        self.window.destroy()
 
-    # ── building ────────────────────────────────────────────────────────────
-    def _build(self) -> None:
-        t = theme.current()
-        chat = ChatView(self.api, self.state)
-        claude = ClaudeView(self.api, self.state)
-        files = FilesView(self.api, self.state)
-        usage = UsageView(self.api)
-        keys = KeysView(self.api, self.auth)
-        self.views = {"chat": chat, "claude": claude, "files": files, "usage": usage, "keys": keys}
-        for v in (chat, claude):
-            v.status.connect(self.set_route)
-            v.usage_changed.connect(self._usage_changed)
-        for v in (claude, files, usage, keys):
-            v.toast.connect(self.toast)
-        chat.open_keys.connect(lambda: self.show_view("keys"))
-        claude.open_terminal.connect(lambda opts: self.terminal.open(opts.pop("profile", "claude"), **opts))
-        files.open_folder.connect(self.open_folder)
-        usage.totals_changed.connect(lambda tot: None)
-        keys.open_claude.connect(lambda: self.show_view("claude"))
-        keys.keys_changed.connect(lambda: (chat.load_models(), self._refresh_keys_summary()))
-        keys.summary.connect(self._paint_keys_summary)
-        self.auth.changed.connect(self._auth_changed)
-        self.state.project_changed.connect(self._project_changed)
-
-        # Activity bar
-        bar = QFrame()
-        bar.setObjectName("ActivityBar")
-        bar.setFixedWidth(52)
-        bl = QVBoxLayout(bar)
-        bl.setContentsMargins(6, 10, 6, 10)
-        bl.setSpacing(4)
-        self.act_group = QButtonGroup(self)
-        self.act_buttons: dict[str, QToolButton] = {}
-        for key, ic, title, sc in VIEWS:
-            b = QToolButton()
-            b.setObjectName("Act")
-            b.setCheckable(True)
-            b.setIcon(icon(ic, t.text2, 20))
-            b.setIconSize(b.iconSize().expandedTo(b.iconSize()))
-            b.setToolTip(f"{title}  ({QKeySequence(sc).toString(QKeySequence.SequenceFormat.NativeText)})")
-            b.clicked.connect(lambda _=False, k=key: self.show_view(k))
-            self.act_group.addButton(b)
-            self.act_buttons[key] = b
-            bl.addWidget(b)
-        bl.addStretch(1)
-        self.term_btn = QToolButton()
-        self.term_btn.setObjectName("Act")
-        self.term_btn.setCheckable(True)
-        self.term_btn.setIcon(icon("terminal", t.text2, 20))
-        self.term_btn.setToolTip(f"Terminal  ({QKeySequence(TERMINAL_KEY).toString(QKeySequence.SequenceFormat.NativeText)})")
-        self.term_btn.clicked.connect(lambda: self.toggle_terminal(self.term_btn.isChecked()))
-        bl.addWidget(self.term_btn)
-        self.account_btn = QToolButton()
-        self.account_btn.setObjectName("Act")
-        self.account_btn.setIcon(icon("user", t.text2, 20))
-        self.account_btn.setToolTip("Account")
-        self.account_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.account_menu = QMenu(self)
-        self.account_btn.setMenu(self.account_menu)
-        bl.addWidget(self.account_btn)
-
-        # Title strip: project · route · usage chips
-        strip = QFrame()
-        strip.setObjectName("TitleStrip")
-        self.project_btn = QPushButton()
-        self.project_btn.setObjectName("Ghost")
-        self.project_btn.setIcon(icon("folder-open", t.text2, 15))
-        self.project_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.project_menu = QMenu(self)
-        self.project_btn.setMenu(self.project_menu)
-        self.project_menu.aboutToShow.connect(self._fill_project_menu)
-        self.route_label = ElidedLabel("", "StatusText")
-        self.route_label.setMaximumWidth(420)
-        self.usage_chip = QPushButton()
-        self.usage_chip.setObjectName("StatusChip")
-        self.usage_chip.setIcon(icon("chart", t.text3, 13))
-        self.usage_chip.clicked.connect(lambda: self.show_view("usage"))
-        self.claude_chip = QPushButton()
-        self.claude_chip.setObjectName("StatusChip")
-        self.claude_chip.setIcon(icon("bot", t.text3, 13))
-        self.claude_chip.clicked.connect(lambda: self.show_view("claude"))
-        self.claude_chip.hide()
-        self.route_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        strip.setLayout(hbox(self.project_btn, "stretch", self.route_label, self.claude_chip, self.usage_chip, spacing=6, margins=(10, 4, 10, 4)))
-
-        # Views + terminal
-        self.stack = QStackedWidget()
-        for v in self.views.values():
-            self.stack.addWidget(v)
-        self.terminal = TerminalPanel(self.api, lambda: self.state.project, lambda: claude.accounts)
-        self.terminal.visibility_wanted.connect(self.toggle_terminal)
-        self.vsplit = QSplitter(Qt.Orientation.Vertical)
-        self.vsplit.addWidget(self.stack)
-        self.vsplit.addWidget(self.terminal)
-        self.vsplit.setStretchFactor(0, 1)
-        self.vsplit.setCollapsible(0, False)
-        self.terminal.hide()
-        sizes = self.settings.value("layout/vsplit")
-        self._term_sizes = [int(x) for x in sizes] if sizes else None
-
-        # Status bar
-        sb = QFrame()
-        sb.setObjectName("StatusBar")
-        self.status_dot = label()
-        self.status_dot.setPixmap(icon("check", t.good, 12).pixmap(12, 12))
-        self.status_text = label("", "StatusText")
-        self.keys_chip = QPushButton("Keys…")
-        self.keys_chip.setObjectName("StatusChip")
-        self.keys_chip.setIcon(icon("key", t.text3, 13))
-        self.keys_chip.clicked.connect(lambda: self.show_view("keys"))
-        self.mac_chip = QPushButton("")
-        self.mac_chip.setObjectName("StatusChip")
-        self.mac_chip.setIcon(icon("cpu", t.text3, 13))
-        self.user_chip = QPushButton("")
-        self.user_chip.setObjectName("StatusChip")
-        self.user_chip.setIcon(icon("user", t.text3, 13))
-        self.user_chip.clicked.connect(lambda: self.account_btn.showMenu())
-        self.phone_chip = QPushButton("")
-        self.phone_chip.setObjectName("StatusChip")
-        self.phone_chip.setIcon(icon("phone", t.text3, 13))
-        self.phone_chip.clicked.connect(self.open_phone)
-        sb.setLayout(hbox(self.status_dot, self.status_text, "stretch", self.phone_chip, self.mac_chip, self.keys_chip, self.user_chip,
-                          spacing=6, margins=(10, 2, 8, 2)))
-
-        right = QWidget()
-        right.setLayout(vbox(strip, self.vsplit, spacing=0))
-        main = QWidget()
-        main.setObjectName("Root")
-        main.setLayout(hbox(bar, right, spacing=0))
-        self.workbench = QWidget()
-        self.workbench.setLayout(vbox(main, sb, spacing=0))
-        self.root.addWidget(self.workbench)
-
-        self._build_menus()
-        self._paint_account()
-        self._paint_project()
-        self._paint_phone()
-        self.runtime_timer = QTimer(self, interval=12000, timeout=self._poll_runtime)
-        self.runtime_timer.start()
-        self.usage_timer = QTimer(self, interval=60000, timeout=self._refresh_usage_chip)
-        self.usage_timer.start()
-
-    def _build_menus(self) -> None:
-        mb = self.menuBar()
-        mb.clear()
-        f = mb.addMenu("&File")
-        f.addAction("Open Folder…", QKeySequence("Ctrl+O"), self.open_folder)
-        f.addAction("New Chat", QKeySequence("Ctrl+N"), lambda: (self.show_view("chat"), self.views["chat"].new_chat()))
-        f.addAction("New Claude Code Session", QKeySequence("Ctrl+Shift+N"), lambda: (self.show_view("claude"), self.views["claude"].new_session()))
-        f.addAction("New Terminal", QKeySequence("Ctrl+T"), lambda: self.terminal.open("shell"))
-        f.addSeparator()
-        f.addAction("Save", QKeySequence.StandardKey.Save, self.views["files"].save_current)
-        f.addAction("Close Project", lambda: self.state.select(None))
-        f.addSeparator()
-        quit_action = f.addAction("Quit Swarm IDE", QKeySequence.StandardKey.Quit, self.close)
-        quit_action.setMenuRole(QAction.MenuRole.QuitRole)
-
-        v = mb.addMenu("&View")
-        for key, ic, title, sc in VIEWS:
-            v.addAction(title, QKeySequence(sc), lambda k=key: self.show_view(k))
-        v.addSeparator()
-        v.addAction("Toggle Terminal", QKeySequence(TERMINAL_KEY), lambda: self.toggle_terminal(not self.terminal.isVisible()))
-        tm = v.addMenu("Theme")
-        grp = QActionGroup(self)
-        current = self.settings.value("ui/theme", "system")
-        for key, title in (("system", "Match System"), ("dark", "Dark"), ("light", "Light")):
-            a = tm.addAction(title, lambda k=key: self.set_theme(k))
-            a.setCheckable(True)
-            a.setChecked(key == current)
-            grp.addAction(a)
-        v.addAction("Refresh Models", lambda: self.api.post("/api/models/refresh", {}, timeout_ms=60000).ok(
-            lambda _: (self.views["chat"].load_models(), self.toast("Model list refreshed", "good"))))
-
-        a = mb.addMenu("&Account")
-        a.aboutToShow.connect(lambda: self._fill_account_menu(a))
-
-        h = mb.addMenu("&Help")
-        h.addAction("Open Server Log", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.server.log_path()))))
-        h.addAction("Open Data Folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_dir()))))
-        h.addAction("Open in Browser", lambda: QDesktopServices.openUrl(QUrl(self.api.base)))
-        about = h.addAction("About Swarm IDE", self._about)
-        about.setMenuRole(QAction.MenuRole.AboutRole)
-        self.account_menu.aboutToShow.connect(lambda: self._fill_account_menu(self.account_menu))
-
-    def _fill_account_menu(self, m: QMenu) -> None:
-        m.clear()
-        u = self.auth.user
-        if u:
-            m.addSection(f"Signed in as {u['username']}")
-            m.addAction("API keys", lambda: self.show_view("keys"))
-            m.addAction("Connect a phone…", self.open_phone)
-            m.addAction("Change password…", self.auth.change_password)
-            m.addSeparator()
-            m.addAction("Sign out", self.auth.sign_out)
-        else:
-            m.addSection("Keep your API keys with your account")
-            m.addAction("Sign in…", self.auth.sign_in)
-            if self.auth.status.get("canRegister"):
-                m.addAction("Create account…", self.auth.create_account)
-            m.addSeparator()
-            m.addAction("API keys", lambda: self.show_view("keys"))
-            m.addAction("Connect a phone…", self.open_phone)
-
-    def _fill_project_menu(self) -> None:
-        m = self.project_menu
-        m.clear()
-        m.addSection("Projects")
-        cur = self.state.project
-        for p in self.state.projects:
-            a = m.addAction(p["name"], lambda pid=p["id"]: self.select_project(pid))
-            a.setCheckable(True)
-            a.setChecked(bool(cur and cur["id"] == p["id"]))
-            a.setToolTip(p.get("folderPath", ""))
-        if self.state.projects:
-            m.addSeparator()
-        m.addAction(icon("folder-open", theme.current().text2, 14), "Open folder…", self.open_folder)
-        if cur:
-            m.addAction(icon("refresh", theme.current().text2, 14), "Re-index this project", self._reindex)
-            m.addAction(icon("x", theme.current().text2, 14), "Close project", lambda: self.select_project(None))
-            m.addAction(icon("trash", theme.current().critical, 14), "Remove from list…", self._remove_project)
-
-    # ── actions ─────────────────────────────────────────────────────────────
-    def show_view(self, key: str) -> None:
-        if key not in self.views:
-            key = "chat"
-        self.stack.setCurrentWidget(self.views[key])
-        self.act_buttons[key].setChecked(True)
-        self.settings.setValue("layout/view", key)
-        if key == "claude":
-            self.views["claude"].load_accounts()
-            self.views["claude"].load_history()
-
-    def toggle_terminal(self, show: bool) -> None:
-        if show == self.terminal.isVisible():
-            self.term_btn.setChecked(show)
-            if show:
-                self.terminal.ensure_one()
-            return
-        if not show:
-            self._term_sizes = self.vsplit.sizes()
-        self.terminal.setVisible(show)
-        self.term_btn.setChecked(show)
-        self.settings.setValue("layout/terminal", show)
-        if show:
-            total = sum(self.vsplit.sizes()) or self.height()
-            sizes = self._term_sizes if self._term_sizes and len(self._term_sizes) == 2 and self._term_sizes[1] > 80 else [int(total * 0.64), int(total * 0.36)]
-            self.vsplit.setSizes(sizes)
-            self.terminal.ensure_one()
-
-    def open_folder(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Open a project folder", self.settings.value("state/lastDir", str(Path.home())))
-        if not path:
-            return
-        self.settings.setValue("state/lastDir", str(Path(path).parent))
-        name = Path(path).name
-
-        def created(d):
-            pid = d["project"]["id"]
-            self.toast(f"Indexing {name} for codebase-aware answers…")
-            self.api.post(f"/api/projects/{pid}/reindex", {}, timeout_ms=600000).ok(lambda _: self.toast(f"{name} indexed", "good"))
-            self.state.load_projects(lambda: self.select_project(pid))
-        self.api.post("/api/projects", {"folderPath": path, "name": name}).ok(created).err(lambda e: self.toast(str(e), "crit"))
-
-    def select_project(self, pid: str | None) -> None:
-        files = self.views["files"]
-        if self.state.project and pid == self.state.project["id"]:
-            return
-        n = files.dirty_count()
-        if n and QMessageBox.question(self, "Discard unsaved changes?", f"{n} open file{'s have' if n != 1 else ' has'} unsaved changes.") != QMessageBox.StandardButton.Yes:
-            return
-        files.drop_all()
-        self.state.select(pid)
-
-    def _project_changed(self) -> None:
-        self._paint_project()
-        chat = self.views["chat"]
-        chat.chat_id = None
-        chat.load_chats()
-        self.views["files"].load_tree()
-        self.views["claude"].project_changed()
-
-    def _reindex(self) -> None:
-        p = self.state.project
-        self.toast("Re-indexing…")
-        self.api.post(f"/api/projects/{p['id']}/reindex", {}, timeout_ms=600000).ok(lambda _: self.toast("Index updated", "good")).err(lambda e: self.toast(str(e), "crit"))
-
-    def _remove_project(self) -> None:
-        p = self.state.project
-        if QMessageBox.question(self, "Remove project?", f"“{p['name']}” leaves the project list with its chats and index. Files on disk are not touched.") != QMessageBox.StandardButton.Yes:
-            return
-        self.api.delete(f"/api/projects/{p['id']}").ok(lambda _: (self.state.select(None), self.state.load_projects(self._paint_project)))
-
-    def _paint_project(self) -> None:
-        p = self.state.project
-        self.project_btn.setText(f"  {p['name']}" if p else "  No project — open a folder")
-        self.project_btn.setToolTip(p.get("folderPath", "") if p else "Open a project folder")
-        self.setWindowTitle(f"{p['name']} — {APP_NAME}" if p else APP_NAME)
-        if p and sys.platform == "darwin":
-            self.setWindowFilePath(p.get("folderPath", ""))
-
-    def set_route(self, text: str, state: str) -> None:
-        self.route_label.setText(text)
-
-    def _usage_changed(self) -> None:
-        self.views["usage"].changed()
-        QTimer.singleShot(800, self._refresh_usage_chip)
-
-    def _refresh_usage_chip(self) -> None:
-        if not self.api or not self.isVisible():
-            return
-
-        def got(d):
-            t = d.get("totals") or {}
-            self.usage_chip.setText(f"{fmt_num(t.get('totalTokens', 0))} tokens · 24h")
-            self.usage_chip.setToolTip(f"{fmt_int(t.get('totalTokens', 0))} tokens in the last 24 hours ({fmt_int(t.get('completed', 0))} requests) — open the dashboard")
-            accts = list(((d.get("claude") or {}).get("accounts") or {}).values()) or ([d["claude"]["rateLimit"]] if (d.get("claude") or {}).get("rateLimit") else [])
-            w = next((((a or {}).get("unifiedWindows") or {}).get("five_hour") for a in accts if ((a or {}).get("unifiedWindows") or {}).get("five_hour")), None)
-            if w and isinstance(w.get("utilization"), (int, float)):
-                self.claude_chip.setText(f"Claude {fmt_pct(w['utilization'])}")
-                self.claude_chip.setToolTip(f"Claude subscription: {fmt_pct(w['utilization'])} of the 5-hour window used")
-                self.claude_chip.show()
-        self.api.get("/api/usage/summary?range=24h").ok(got)
-
-    def _refresh_keys_summary(self) -> None:
-        self.views["keys"].refresh()
-
-    def _paint_keys_summary(self, ready: int, total: int) -> None:
-        self.keys_chip.setText(f"{ready}/{total} keys ready" if total else "No API keys — add one")
-        self.keys_chip.setToolTip("Open API keys")
-
-    def _poll_runtime(self) -> None:
-        if not self.api or self.isMinimized() or not self.isVisible():
-            return   # nothing to show: let the Mac idle
-
-        def got(r):
-            s, c = r.get("state") or {}, r.get("concurrency") or {}
-            bits = []
-            if s.get("lowPowerMode"):
-                bits.append("Low Power Mode")
-            if s.get("pressure") and s["pressure"] != "normal":
-                bits.append(f"memory {s['pressure']}")
-            if s.get("thermal") and s["thermal"] != "nominal":
-                bits.append(f"thermal {s['thermal']}")
-            if s.get("load") == "saturated":
-                bits.append("CPU saturated")
-            self.mac_chip.setText(" · ".join(bits) if bits else f"{round(s.get('freePercent') or 0)}% memory free")
-            cores = s.get("cores") or {}
-            chip = (f"{cores.get('performance')}P + {cores.get('efficiency')}E cores" if cores else "Apple Silicon") if s.get("appleSilicon") else (s.get("platform") or "not a Mac")
-            self.mac_chip.setToolTip("\n".join([
-                f"Apple Silicon governor — {chip}",
-                f"Memory: {round(s.get('freePercent') or 0)}% free, {(s.get('availableGb') or 0):.1f} GB available, pressure {s.get('pressure')}",
-                f"Thermal: {s.get('thermal')} · Power: {s.get('powerSource')}{' · Low Power Mode' if s.get('lowPowerMode') else ''}",
-                f"Local generation: {'allowed' if c.get('local') else 'paused — routed to hosted providers'} · background workers {c.get('background')}",
-                "Background work runs on the efficiency cores."]))
-        self.api.get("/api/runtime").ok(got).err(lambda e: self.mac_chip.setText("governor offline"))
-
-    def _auth_changed(self, status: dict) -> None:
-        self._paint_account()
-        if not getattr(self, "_booted", False):
-            if status.get("user") or not status.get("requireLogin"):
-                self._boot_workspace()
-            return
-        # Keys follow the account: reload everything that depends on them.
-        self.views["chat"].load_models()
-        self.views["keys"].refresh()
-        self._refresh_usage_chip()
-
-    def _paint_account(self) -> None:
-        u = self.auth.user
-        self.user_chip.setText(u["username"] if u else "Not signed in")
-        self.user_chip.setToolTip("Signed in — your API keys are loaded from your account" if u else "Sign in to keep your API keys with your account")
-        self.account_btn.setToolTip(f"Account — {u['username']}" if u else "Account — sign in")
-
-    def _auth_required(self, message: str) -> None:
-        if self._auth_prompting:
-            return
-        self._auth_prompting = True
-        QTimer.singleShot(0, lambda: (self.auth.sign_in(), setattr(self, "_auth_prompting", False)))
-
-    def set_theme(self, key: str) -> None:
-        self.settings.setValue("ui/theme", key)
-        self.retheme()
-
-    def retheme(self) -> None:
-        """Re-apply the palette and stylesheet. Icons follow on their own (they resolve their
-        colour when painted); views that draw content from data are re-rendered."""
-        apply_theme(QApplication.instance())
-        for w in QApplication.allWidgets():
-            w.update()
-        if self.views:
-            self.views["keys"].paint()
-            self.views["usage"].paint()
-            self.views["claude"]._paint_accounts()
-
-    def toast(self, text: str, kind: str = "info") -> None:
-        self.toasts.show_toast(text, kind)
-
-    def _about(self) -> None:
-        QMessageBox.about(self, "About Swarm IDE",
-                          f"<b>Swarm IDE</b> {__version__}<br>Multi-provider AI coding workbench — chat, Claude Code, terminal and usage."
-                          f"<br><br>Data: {data_dir()}<br>Server: {self.api.base if self.api else '—'}")
-
-    # ── shutdown ────────────────────────────────────────────────────────────
-    def closeEvent(self, e) -> None:
-        files = self.views.get("files")
-        n = files.dirty_count() if files else 0
-        if n and QMessageBox.question(self, "Quit with unsaved changes?", f"{n} open file{'s have' if n != 1 else ' has'} unsaved changes. Quit anyway?") != QMessageBox.StandardButton.Yes:
-            e.ignore()
-            return
-        self._closing = True
-        self.settings.setValue("window/geometry", self.saveGeometry())
-        if getattr(self, "vsplit", None) is not None and self.terminal.isVisible():
-            self.settings.setValue("layout/vsplit", self.vsplit.sizes())
-        for key in ("chat", "claude"):
-            v = self.views.get(key)
-            if v is not None and v.stream:
-                v.stream.abort()
-        self.server.stop()
-        e.accept()
+    # ── run ─────────────────────────────────────────────────────────────────
+    def run(self) -> int:
+        self.window = webview.create_window(
+            APP_NAME, html=splash(), js_api=Api(self),
+            width=1360, height=860, min_size=(900, 560),
+            background_color=BG, text_select=True,
+        )
+        try:
+            webview.start(self.boot, private_mode=False, storage_path=str(data_dir() / ".swarm" / "webview"),
+                          menu=self.menus(), debug=bool(os.environ.get("SWARM_WEBVIEW_DEBUG")))
+        finally:
+            self.server.stop()
+        return self.exit_code
 
 
-def apply_theme(app) -> None:
-    pref = QSettings().value("ui/theme", "system")
-    tokens = theme.DARK if pref == "dark" else theme.LIGHT if pref == "light" else None
-    theme.apply(app, tokens)
+def _dist_version(name: str) -> str | None:
+    try:
+        from importlib.metadata import version
+        return version(name)
+    except Exception:  # noqa: BLE001 — a frozen app may not carry the metadata
+        return None
 
 
 def diagnose() -> int:
-    import json
-    import platform
-
-    from PySide6 import __version__ as pyside_version
-
-    from .server import bundle_root, node_binary, server_dir
-    QApplication.setOrganizationName("LaunchPixel")
-    QApplication.setApplicationName(APP_NAME)
-    try:
-        import keyring
-        backend = type(keyring.get_keyring()).__module__ + "." + type(keyring.get_keyring()).__name__
-    except Exception as e:  # noqa: BLE001
-        backend = f"unavailable: {e}"
     print(json.dumps({
-        "version": __version__, "python": platform.python_version(), "pyside": pyside_version,
+        "version": __version__, "python": platform.python_version(), "pywebview": _dist_version("pywebview"),
         "machine": platform.machine(), "frozen": bundle_root() is not None,
-        "server": str(server_dir()), "node": node_binary(), "data": str(data_dir()), "keyring": backend,
+        "server": str(server_dir()), "node": node_binary(), "data": str(data_dir()),
     }, indent=2))
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="swarm-ide", description="Swarm IDE desktop app")
-    parser.add_argument("--server", help="connect to a running Swarm IDE server (e.g. http://127.0.0.1:3000) instead of starting one")
-    parser.add_argument("--screenshot", help=argparse.SUPPRESS)
-    parser.add_argument("--profile", help=argparse.SUPPRESS)   # isolated settings, no keychain (tests)
+    parser.add_argument("--server", help="use a running Swarm IDE server (e.g. http://127.0.0.1:3000) instead of starting one")
     parser.add_argument("--diagnose", action="store_true", help="print where the app finds its server, Node.js and data, then exit")
-    args, _qt = parser.parse_known_args(argv if argv is not None else sys.argv[1:])
+    parser.add_argument("--self-test", metavar="DIR", help=argparse.SUPPRESS)
+    args, _rest = parser.parse_known_args(argv if argv is not None else sys.argv[1:])
     if args.diagnose:
         return diagnose()
-    if args.profile:
-        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, args.profile)
-        os.environ["SWARM_NO_KEYRING"] = "1"
-
-    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-    app = QApplication([sys.argv[0], *_qt])
-    app.setApplicationName(APP_NAME)
-    app.setApplicationDisplayName(APP_NAME)
-    app.setOrganizationName("LaunchPixel")
-    app.setOrganizationDomain("launchpixel.in")
-    app.setApplicationVersion(__version__)
-    app.setWindowIcon(QIcon(QPixmap.fromImage(app_icon_image(512))))
-    apply_theme(app)
-    win = MainWindow(server_url=args.server or os.environ.get("SWARM_SERVER_URL"))
-    try:   # follow the system's light/dark switch live
-        QGuiApplication.styleHints().colorSchemeChanged.connect(
-            lambda _s: QSettings().value("ui/theme", "system") == "system" and win.retheme())
-    except AttributeError:
-        pass
-    win.show()
-    win.start()
-    if args.screenshot:
-        from .shots import schedule
-        schedule(win, args.screenshot)
-    code = app.exec()
-    win.server.stop()
-    return code
+    app = DesktopApp(server_url=args.server or os.environ.get("SWARM_SERVER_URL"),
+                     self_test=Path(args.self_test) if args.self_test else None)
+    return app.run()

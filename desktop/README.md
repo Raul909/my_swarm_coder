@@ -1,19 +1,18 @@
 # Swarm IDE — desktop app
 
-A native window for Swarm IDE, written with PySide6 / Qt Widgets, for macOS and Windows.
-It runs the same server as `npm run dev` and speaks the same API, so chat, Claude Code,
-the terminal, files, usage and API keys all behave as they do in the browser. The
-difference is that nothing needs installing first: the installed app carries the server,
-its dependencies, a Node.js runtime and the embedding model.
+Swarm IDE for macOS and Windows: the same workbench as the browser, in a window of its
+own. The window is the operating system's web view (WebKit on macOS, WebView2 on
+Windows), so no browser engine is bundled; a small Python shell (pywebview) starts the
+server and adds what a browser tab cannot do. Nothing needs installing first: the app
+carries the server, its dependencies, a Node.js runtime and the embedding model.
 
-| View | What it does |
-|---|---|
-| **Chat** | Simple (one model, fastest answer) or Multi-agent. Streams the answer with its thinking, then shows exact input/output tokens, time to first token, speed and the model used. |
-| **Claude Code** | Your own Claude Code working in the project. Every tool call appears as a card with its diff or output, and each turn shows its exact cost. Sessions resume. You can run several Claude accounts and switch between them mid-session without losing the conversation (or turn on auto-switch for when one hits its limit). History lists sessions started in a terminal, too. |
-| **Files** | The project tree, plus an editor with line numbers, syntax colouring and auto-indent. Saves go through the server, which keeps every path inside the project. |
-| **Usage** | Tokens over time (input vs output), by provider, mode and model, the size distribution of prompts, latency percentiles, Claude subscription windows, and every recent request. |
-| **API keys** | Paste, test (free) and save keys for every provider. Signed in, keys go to your account, encrypted with your password, and load whenever you sign in. |
-| **Terminal** | A real shell (zsh, bash, PowerShell or cmd) on a PTY, or Claude Code's own interactive interface, in the project folder. |
+What the desktop app adds to the workbench:
+
+- a native folder chooser for **Open folder**;
+- **Account → Connect a Phone…** (phone access, below);
+- menus for every page, **Help → Open Data Folder** and **Open Server Log**;
+- the server starts and stops with the window, and keeps one address between launches,
+  so the page remembers its theme and layout.
 
 ## Install
 
@@ -55,71 +54,67 @@ npm run desktop                  # creates desktop/.venv on first run, then open
 
 From a checkout, the app shares state and keys with `npm run dev`. To use an existing
 server instead of starting one, pass `python3 desktop/dev.py --server http://127.0.0.1:3000`.
-`--diagnose` prints where the app finds its server, Node.js, data folder and keychain.
+`--diagnose` prints where the app finds its server, Node.js and data folder.
 
 ## Accounts and keys
 
 - **Without an account**, a key you save goes into the `.env` file on this computer, the
   same file `npm run dev` reads.
-- **With an account** (**Account → Create account**), keys you save are encrypted with a
+- **With an account** (**Settings → Swarm account**), keys you save are encrypted with a
   key derived from your password (scrypt, then AES-256-GCM) and stored in your account.
   Signing in loads them; signing out unloads them. If this computer already has keys in
   `.env`, creating an account offers to copy them in.
-- **Keep me signed in** stores the session token in the macOS Keychain or the Windows
-  Credential Manager; the app never writes it to a file.
+- **Keep me signed in** keeps the session in the app's own web storage, in the data folder.
 - Accounts are local to the computer running the server. They do not sync between
   machines.
 
 ## Claude accounts
 
-Claude Code signs in per config folder. Each account you add in the **Claude Code** view
-gets its own folder (`~/.claude-<name>`) and a sign-in terminal. Pick an account in a
-session's header to run the next turn on it: the transcript is carried over to that
-account first, so Claude keeps the full context. With **Auto-switch** on, a session that
-hits one account's usage limit continues on the next signed-in account by itself.
+Claude Code signs in per config folder. Each account you add under **Settings → Claude
+accounts** gets its own folder (`~/.claude-<name>`) and a sign-in terminal. In a
+conversation, pick the account in the header: the next Claude Code turn runs on it, with
+the transcript carried over first, so Claude keeps the full context. With
+**Auto-switch** on, a conversation that hits one account's usage limit continues on the
+next signed-in account by itself.
 
 ## Phone access
 
-**Account → Connect a phone…** lets phones on the same network send tasks to this
-computer, with the Swarm Dispatch app ([mobile/README.md](../mobile/README.md)) or a
-phone's browser.
+**Account → Connect a Phone…** (or **Settings → Phone**) lets phones on the same network
+send tasks to this computer, with the Swarm Dispatch app
+([mobile/README.md](../mobile/README.md)) or a phone's browser.
 
 - Turning it on restarts the server listening on every network interface, on a fixed port
-  (3000, or the one used before), so a paired phone keeps working across launches. Off,
-  the server listens on this computer only, on a new port each launch. Turning it on or
-  off ends open terminals and running Claude Code turns.
-- The window shows the address and a QR code for it, and the status bar shows the
-  address while phone access is on.
-- Phones have to sign in, and accounts are made on this computer: the window offers to
+  (3000, or the one used before), so a paired phone keeps working across launches.
+  Turning it on or off ends open terminals and running agent turns.
+- The page shows the address and a QR code for it.
+- Phones have to sign in, and accounts are made on this computer: the page offers to
   create one if there is none.
-- It checks that the address answers. If not, a firewall is blocking the server; the
-  window says where to allow it. macOS asks once whether “node” may accept incoming
-  connections: choose **Allow**.
+- If a phone cannot connect, a firewall is blocking the server; the page says where to
+  allow it. macOS asks once whether "node" may accept incoming connections: choose
+  **Allow**.
+- Updating from 1.x: turn phone access on again once; the setting moved with the new
+  window.
 
 ## Keyboard
 
 | | macOS | Windows |
 |---|---|---|
-| Chat / Claude Code / Files / Usage / Keys | ⌘1 … ⌘5 | Ctrl+1 … Ctrl+5 |
+| Chat / Files / Usage · Settings | ⌘1 ⌘2 ⌘3 · ⌘, | Ctrl+1 Ctrl+2 Ctrl+3 · Ctrl+, |
+| New conversation · Toggle sidebar | ⌘N · ⌘B | Ctrl+N · Ctrl+B |
 | Toggle terminal | ⌃\` | Ctrl+\` |
-| New chat · New Claude session · New terminal | ⌘N · ⇧⌘N · ⌘T | Ctrl+N · Ctrl+Shift+N · Ctrl+T |
-| Open folder · Save | ⌘O · ⌘S | Ctrl+O · Ctrl+S |
+| Save a file | ⌘S | Ctrl+S |
 | Send · newline · stop | Enter · ⇧Enter · Esc | Enter · Shift+Enter · Esc |
-
-While the terminal has focus, Control-key combinations go to the shell (Ctrl+R, Ctrl+N,
-…), not to the menus.
 
 ## Apple Silicon
 
-- The build is native arm64: Python, Qt and Node all run without Rosetta.
+- The build is native arm64: Python, WebKit and Node all run without Rosetta.
+- The window is macOS's own WebKit, shared with the system, rather than a private copy
+  of Chromium.
 - Background work (indexing, embeddings) runs on the efficiency cores via the server's
   QoS clamps. Low Power Mode, memory pressure and thermal state are reflected in the
   status bar, and local generation pauses in favour of hosted providers when the machine
   is constrained.
-- The window stops polling while it is minimised or the dashboard is hidden, so an idle
-  app lets the Mac idle.
-- The embedding model ships inside the app: indexing works offline from the first run,
-  with no 33 MB download.
+- The embedding model ships inside the app: indexing works offline from the first run.
 
 ## Build
 
@@ -144,35 +139,32 @@ on a `vX.Y.Z` tag publishes the GitHub release. See
 ## Test
 
 ```bash
-QT_QPA_PLATFORM=offscreen desktop/.venv/bin/python desktop/tests/smoke.py [--server URL] [--chat] [--account]
-QT_QPA_PLATFORM=offscreen desktop/.venv/bin/python desktop/tests/packaged.py [--app PATH]
+desktop/.venv/bin/python desktop/tests/smoke.py [--server URL]
+desktop/.venv/bin/python desktop/tests/packaged.py [--app PATH]
 ```
 
-`smoke.py` drives the app from source through every view:
+Both run the app in its self-test mode: it opens the workbench in the system web view,
+visits every page, checks each one drew, that the page can reach the desktop bridge and
+that nothing threw, then quits and writes its results. The workbench itself is tested in
+depth by `npm run ui:check`.
 
-- opens a throwaway project;
-- edits and saves a file;
-- runs a command in a terminal and checks it ran in the project folder;
-- loads usage, keys and Claude Code;
-- with `--chat`, sends one message;
-- with `--account`, creates an account in the server's data, saves a key from the UI,
-  signs out and back in, and checks that the key follows the account.
-
-Without `--server` it starts its own server, exactly as the installed app does, and
-checks that the server stops with the app. Set `SWARM_DATA_DIR` to keep the test's state
-out of your checkout.
+`smoke.py` runs the app from source. Without `--server` it starts its own server on a
+throwaway data folder, exactly as the installed app does.
 
 `packaged.py` checks a build the way a user gets it. On macOS it mounts the newest
 `.dmg` in `desktop/dist/` read-only and runs the app from it; on Windows it installs the
 newest `-Setup.exe` silently, runs the installed app, then uninstalls it and checks
 nothing is left behind (`--app` tests a `.app` or app folder directly instead). The app
-must start its own bundled server and Node.js, render every view and quit cleanly, and
+must start its own bundled server and Node.js, pass its self-test and quit cleanly, and
 its server must stop with it.
 
 ## Known limits
 
 - No Apple notarization and no Windows code signing yet. See *Install* for the one-time
   prompts.
+- Windows uses the Microsoft Edge WebView2 Runtime for its window. Windows 11 and
+  up-to-date Windows 10 already have it; otherwise install it from
+  https://developer.microsoft.com/microsoft-edge/webview2/.
 - No automatic updates: new versions are downloaded from Releases.
 - Intel Macs are not built by CI. `npm run desktop:build` on an Intel Mac produces an
   x64 build.

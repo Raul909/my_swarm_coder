@@ -1,27 +1,36 @@
 """Runs the Swarm IDE server for the desktop app, or connects to one that is running.
 
-Embedded mode starts the bundled Node server on a free loopback port, or with phone
-access on, on every interface at a fixed port (see phone.py). Running from a
-source checkout it shares the checkout's state and keys (the same as `npm run dev`); an
-installed app keeps its state in the per-user data folder, never inside the read-only
-bundle. The server also watches this process's pid, so it exits with the app even if
-the app crashes.
+Embedded mode starts the bundled Node server on loopback, or with phone access on, on
+every interface (see phone.py). The port is remembered, so the page's own storage (theme,
+last page, chosen agent) survives restarts: a browser keys that storage by address, port
+included. From a source checkout the app shares the checkout's state and keys (the same as
+`npm run dev`); an installed app keeps its state in the per-user data folder, never inside
+the read-only bundle. The server also watches this process's pid, so it exits with the
+app even if the app crashes.
+
+No GUI toolkit here: the window is the system's web view (app.py), and this module is
+plain subprocess and socket code, so it is the same on macOS and Windows.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
+import threading
+import time
+import urllib.request
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSettings, QStandardPaths, QTimer, QUrl, Signal
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-
 APP_NAME = "Swarm IDE"
+ORG_NAME = "LaunchPixel"
+PHONE_PORT = 3000
 
 
+# ── where things are ─────────────────────────────────────────────────────────
 def bundle_root() -> Path | None:
     """Resources of a packaged app (PyInstaller), else None."""
     base = getattr(sys, "_MEIPASS", None)
@@ -37,11 +46,21 @@ def source_root() -> Path | None:
 def server_dir() -> Path | None:
     b = bundle_root()
     if b:
-        # Windows/Linux: next to the app's libraries. macOS: the bundle's Resources folder.
+        # Windows: next to the app's libraries. macOS: the bundle's Resources folder.
         for cand in (b / "server", Path(sys.executable).resolve().parent.parent / "Resources" / "server"):
             if (cand / "server.js").exists():
                 return cand
     return source_root()
+
+
+def app_data_location() -> Path:
+    """The per-user folder the 1.x app used (Qt's AppDataLocation for LaunchPixel/Swarm IDE),
+    so updating keeps every project, key and conversation."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / ORG_NAME / APP_NAME
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / ORG_NAME / APP_NAME
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / ORG_NAME / APP_NAME
 
 
 def data_dir() -> Path:
@@ -50,8 +69,7 @@ def data_dir() -> Path:
         return Path(override).expanduser()
     if bundle_root() is None and source_root() is not None:
         return source_root()          # shares state with `npm run dev`
-    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
-    return Path(base or Path.home() / f".{APP_NAME.replace(' ', '').lower()}")
+    return app_data_location()
 
 
 def node_binary() -> str | None:
@@ -70,11 +88,47 @@ def node_binary() -> str | None:
             return p
     nvm = Path.home() / ".nvm/versions/node"
     if nvm.is_dir():
-        versions = sorted(nvm.iterdir(), reverse=True)
-        for v in versions:
+        for v in sorted(nvm.iterdir(), reverse=True):
             if (v / "bin/node").exists():
                 return str(v / "bin/node")
     return None
+
+
+# ── the app's own settings (a small JSON file next to the data) ─────────────────
+def _store_path() -> Path:
+    return data_dir() / ".swarm" / "desktop.json"
+
+
+def store_get(key: str, default=None):
+    try:
+        return json.loads(_store_path().read_text(encoding="utf-8")).get(key, default)
+    except (OSError, ValueError):
+        return default
+
+
+def store_set(key: str, value) -> None:
+    p = _store_path()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data[key] = value
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+# ── ports ────────────────────────────────────────────────────────────────────
+def _bindable(port: int, host: str) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if sys.platform != "win32":     # as Node does, so a just-closed server's port counts as free
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+            return True
+        except OSError:
+            return False
 
 
 def free_port() -> int:
@@ -83,170 +137,152 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-# ── phone access ─────────────────────────────────────────────────────────────
-# Off by default: the server listens on loopback only. On, it listens on every interface
-# so phones on the same network can reach /mobile/, on a fixed port so a paired phone
-# keeps working across launches. The server makes every such request sign in.
-PHONE_PORT = 3000
-
-
-def phone_access() -> bool:
-    return QSettings().value("phone/enabled", False, type=bool)
-
-
-def set_phone_access(on: bool) -> None:
-    QSettings().setValue("phone/enabled", bool(on))
-
-
-def _bindable(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        if sys.platform != "win32":     # as Node does, so a just-closed server's port counts as free
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.bind(("0.0.0.0", port))
-            return True
-        except OSError:
-            return False
-
-
-def phone_port() -> int:
-    """The port phones use: the one used before, else 3000, else any free one (remembered)."""
-    saved = QSettings().value("phone/port", 0, type=int)
-    for p in (saved, PHONE_PORT):
-        if p and _bindable(p):
+def pick_port(lan: bool) -> int:
+    """The port used last time if it is free, else (for phones) 3000, else any free one."""
+    key = "phonePort" if lan else "port"
+    saved = int(store_get(key, 0) or 0)
+    host = "0.0.0.0" if lan else "127.0.0.1"
+    for p in ([saved, PHONE_PORT] if lan else [saved]):
+        if p and _bindable(p, host):
             break
     else:
         p = free_port()
-    QSettings().setValue("phone/port", p)
+    store_set(key, p)
     return p
 
 
-class ServerManager(QObject):
-    ready = Signal(str)        # base URL
-    failed = Signal(str)       # reason
-    log = Signal(str)
+def phone_access() -> bool:
+    return bool(store_get("phoneAccess", False))
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.proc: QProcess | None = None
+
+def set_phone_access(on: bool) -> None:
+    store_set("phoneAccess", bool(on))
+
+
+# ── the server process ────────────────────────────────────────────────────────
+class ServerError(RuntimeError):
+    pass
+
+
+class ServerManager:
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
         self.base_url = ""
         self.port = 0
-        self.lan = False            # listening for phones (phone access) — embedded server only
-        self._nam = QNetworkAccessManager(self)
-        self._tries = 0
-        self._log_tail: list[str] = []
-        self._log_file = None
+        self.lan = False
+        self.external = False
+        self._tail: list[str] = []
+        self._lock = threading.Lock()
 
-    # ── connect to an existing server ───────────────────────────────────────
-    def connect_to(self, url: str) -> None:
+    def connect_to(self, url: str, timeout: float = 8.0) -> str:
+        """Use a server started elsewhere (`--server`)."""
+        self.external = True
         self.base_url = url.rstrip("/")
-        self._tries = 0
-        self._poll(external=True)
+        if not self._wait_ready(timeout):
+            raise ServerError(f"No Swarm IDE server answered at {self.base_url}.")
+        return self.base_url
 
-    # ── embedded ────────────────────────────────────────────────────────────
-    def start(self) -> None:
+    def start(self, timeout: float = 90.0) -> str:
+        """Start the embedded server and wait until it answers. Returns its base URL."""
         sdir = server_dir()
         node = node_binary()
         if not sdir:
-            self.failed.emit("The Swarm IDE server files are missing from this installation.")
-            return
+            raise ServerError("The Swarm IDE server files are missing from this installation.")
         if not node:
-            self.failed.emit("Node.js was not found. Install it from https://nodejs.org (or `brew install node`), then reopen Swarm IDE.")
-            return
+            raise ServerError("Node.js was not found. Install it from https://nodejs.org, then reopen Swarm IDE.")
         self.lan = phone_access()
-        port = self.port = phone_port() if self.lan else free_port()
-        self.base_url = f"http://127.0.0.1:{port}"
+        self.port = pick_port(self.lan)
+        self.base_url = f"http://127.0.0.1:{self.port}"
         ddir = data_dir()
         ddir.mkdir(parents=True, exist_ok=True)
 
-        env = QProcessEnvironment.systemEnvironment()
-        env.insert("PORT", str(port))
-        env.insert("BIND_HOST", "0.0.0.0" if self.lan else "127.0.0.1")
-        env.insert("SWARM_LAUNCH_QUIET", "1")
-        env.insert("SWARM_PARENT_PID", str(os.getpid()))
+        env = dict(os.environ)
+        env.update({
+            "PORT": str(self.port),
+            "BIND_HOST": "0.0.0.0" if self.lan else "127.0.0.1",
+            "SWARM_LAUNCH_QUIET": "1",
+            "SWARM_PARENT_PID": str(os.getpid()),
+        })
         # Make `claude`, git and Homebrew tools reachable from a GUI launch.
-        path = env.value("PATH", "")
         extra = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin"), str(Path(node).parent)]
-        env.insert("PATH", os.pathsep.join([*(p for p in extra if p not in path.split(os.pathsep)), path]))
+        have = env.get("PATH", "").split(os.pathsep)
+        env["PATH"] = os.pathsep.join([*(p for p in extra if p not in have), *have])
         if bundle_root() is not None or os.environ.get("SWARM_DATA_DIR"):
-            env.insert("SWARM_DATA_DIR", str(ddir))
+            env["SWARM_DATA_DIR"] = str(ddir)
         models = sdir / "models"
         if models.is_dir():
-            env.insert("SWARM_MODEL_DIR", str(models))
+            env["SWARM_MODEL_DIR"] = str(models)
 
         logs = ddir / ".swarm" / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        self._log_file = open(logs / "server.log", "a", encoding="utf-8")
+        log_file = open(logs / "server.log", "a", encoding="utf-8")
 
-        self.proc = QProcess(self)
-        self.proc.setProcessEnvironment(env)
-        self.proc.setWorkingDirectory(str(sdir))
-        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self.proc.readyReadStandardOutput.connect(self._on_output)
-        self.proc.finished.connect(self._on_exit)
-        # On Windows there is no signal forwarding through the launcher, so run the
-        # server directly; elsewhere the launcher sizes the Node heap to the machine.
-        entry = "server.js" if sys.platform == "win32" else "scripts/launch.js"
-        args = ["--max-old-space-size=2048", entry] if sys.platform == "win32" else [entry]
-        self.log.emit(f"Starting server: {node} {' '.join(args)} (data: {ddir})")
-        self.proc.start(node, args)
-        self._tries = 0
-        QTimer.singleShot(400, self._poll)
+        # On Windows there is no signal forwarding through the launcher, so run the server
+        # directly; elsewhere the launcher sizes the Node heap to the machine.
+        args = [node, "--max-old-space-size=2048", "server.js"] if sys.platform == "win32" else [node, "scripts/launch.js"]
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        self.proc = subprocess.Popen(args, cwd=str(sdir), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     stdin=subprocess.DEVNULL, creationflags=flags)
 
-    def _on_output(self) -> None:
-        if not self.proc:
-            return
-        text = bytes(self.proc.readAllStandardOutput().data()).decode("utf-8", "replace")
-        if self._log_file:
-            self._log_file.write(text)
-            self._log_file.flush()
-        for line in text.splitlines():
-            self._log_tail.append(line)
-        self._log_tail = self._log_tail[-60:]
-        self.log.emit(text)
+        def pump(stream, f) -> None:
+            for raw in iter(stream.readline, b""):
+                line = raw.decode("utf-8", "replace")
+                f.write(line)
+                f.flush()
+                with self._lock:
+                    self._tail.append(line.rstrip())
+                    del self._tail[:-60]
+            f.close()
 
-    def _on_exit(self, code, status) -> None:
-        # stop() disconnects this handler first, so any exit that lands here is a failure:
-        # before ready it never came up, after ready it crashed.
-        tail = "\n".join(self._log_tail[-12:])
-        if "EADDRINUSE" in tail:
-            self.failed.emit("The server could not bind its port — another process is using it. Try again.")
-        else:
-            self.failed.emit(f"The server stopped (exit code {code}).\n\n{tail}")
+        threading.Thread(target=pump, args=(self.proc.stdout, log_file), daemon=True).start()
+        if not self._wait_ready(timeout):
+            tail = self.tail(12)
+            code = self.proc.poll()
+            self.stop()
+            if "EADDRINUSE" in tail:
+                raise ServerError("The server could not use its port: another program has it. Try again.")
+            raise ServerError(f"The server did not start{f' (exit code {code})' if code is not None else ''}.\n\n{tail}")
+        return self.base_url
 
-    def _poll(self, external: bool = False) -> None:
-        self._tries += 1
-        req = QNetworkRequest(QUrl(f"{self.base_url}/api/ping"))
-        req.setTransferTimeout(2000)
-        reply = self._nam.get(req)
+    def _wait_ready(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.proc is not None and self.proc.poll() is not None:
+                return False
+            try:
+                with urllib.request.urlopen(f"{self.base_url}/api/ping", timeout=2) as r:
+                    if r.status == 200:
+                        return True
+            except OSError:
+                pass
+            time.sleep(0.25)
+        return False
 
-        def done() -> None:
-            status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute) or 0
-            reply.deleteLater()
-            if status == 200:
-                self._tries = -1          # ready: later exits are reported as crashes
-                self.ready.emit(self.base_url)
-            elif self._tries > (8 if external else 150):
-                self.failed.emit(f"No Swarm IDE server answered at {self.base_url}.")
-            elif not external and self.proc and self.proc.state() == QProcess.ProcessState.NotRunning:
-                return                     # _on_exit reports it
-            else:
-                QTimer.singleShot(250 if not external else 600, lambda: self._poll(external))
+    def tail(self, n: int = 12) -> str:
+        with self._lock:
+            return "\n".join(self._tail[-n:])
 
-        reply.finished.connect(done)
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
 
     def stop(self) -> None:
-        if not self.proc or self.proc.state() == QProcess.ProcessState.NotRunning:
+        """SIGTERM first, so the server closes its shells and agent runs; then make sure."""
+        p = self.proc
+        if p is None or p.poll() is not None:
             return
-        self._tries = 0  # an exit now is expected
-        self.proc.finished.disconnect(self._on_exit)
-        self.proc.terminate()                       # SIGTERM → server closes shells + Claude runs
-        if not self.proc.waitForFinished(4000):
-            self.proc.kill()
-            self.proc.waitForFinished(2000)
-        if self._log_file:
-            self._log_file.close()
-            self._log_file = None
+        try:
+            p.terminate()
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+
+    def restart(self) -> str:
+        self.stop()
+        return self.start()
 
     def log_path(self) -> Path:
         return data_dir() / ".swarm" / "logs" / "server.log"
