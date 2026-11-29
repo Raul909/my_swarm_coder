@@ -6,6 +6,10 @@
 // the critic, the aggregator and the knowledge base replaced by stubs. No network, no
 // keys, no model downloads. Run with `npm run moa:check`.
 
+// Throwaway data folder: these checks read and change settings, and must neither touch
+// nor depend on the real ones (a user's Battery saver once made them fail, and a run
+// once left the user's preset changed).
+process.env.SWARM_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'swarm-test-'));
 const knowledge = require('../server/moa/knowledge-retrieval');
 const planner = require('../server/moa/planner-agent');
 const critic = require('../server/moa/critic-agent');

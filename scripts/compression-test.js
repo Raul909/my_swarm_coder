@@ -6,6 +6,10 @@
 // changes. A compressor that saves 60% and silently reindents a Python block has made
 // the app worse. Run with `npm run compression:check`.
 
+// Throwaway data folder: these checks read and change settings, and must neither touch
+// nor depend on the real ones (a user's Battery saver once made them fail, and a run
+// once left the user's preset changed).
+process.env.SWARM_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'swarm-test-'));
 const { compress, headerFor } = require('../server/context/compressor');
 
 let passed = 0, failed = 0;

@@ -208,6 +208,54 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
     console.log('  message elements:', badge);
   }
 
+  console.log('\n=== 4b. Conversations stay with their folder ===');
+  {
+    const os = require('os');
+    const mk = (n) => { const d = fs.mkdtempSync(require('path').join(os.tmpdir(), `swarm-${n}-`)); fs.writeFileSync(require('path').join(d, 'README.md'), `# ${n}\n`); return d; };
+    const [dirA, dirB] = [mk('alpha'), mk('bravo')];
+    const add = (folderPath, name) => page.evaluate(async ([f, n]) => (await (await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folderPath: f, name: n }) })).json()).project.id, [folderPath, name]);
+    const idA = await add(dirA, 'alpha-proj');
+    const idB = await add(dirB, 'bravo-proj');
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => window.__swarmReady === true, null, { timeout: 30000 });
+    const pick = async (name) => {
+      await page.locator('#btn-project').click();
+      await page.locator('.menu .mi', { hasText: name }).first().click();
+      await page.waitForTimeout(1200);
+    };
+    const ask = async (word) => {
+      await page.locator('#chat-input').fill(`Reply with exactly: ${word}`);
+      await page.locator('#chat-input').press('Enter');
+      await page.waitForFunction((w) => [...document.querySelectorAll('#messages .msg.assistant .body')].some((b) => b.innerText.includes(w)), word, { timeout: 45000 }).catch(() => {});
+      await page.waitForTimeout(800);
+    };
+    await pick('alpha-proj');
+    await ask('ALPHA');
+    const listA = await page.locator('#chat-list .list-item').allInnerTexts();
+    console.log('  alpha conversations:', listA.length, '|', (listA[0] || '').split('\n')[0]);
+    if (listA.length !== 1) bug('FAIL', 'projects', `alpha should list 1 conversation, lists ${listA.length}`);
+    const headA = (await page.locator('#convo-head').innerText()).trim();
+    if (!/Reply with exactly: ALPHA/.test(headA)) bug('FAIL', 'projects', `header should name the conversation, shows "${headA}"`);
+
+    await pick('bravo-proj');
+    const emptyB = await page.locator('#chat-list .list-item').count();
+    const leaked = /ALPHA/.test(await page.locator('#messages').innerText());
+    console.log('  bravo before chatting:', emptyB, 'conversations · alpha messages visible:', leaked);
+    if (emptyB !== 0 || leaked) bug('FAIL', 'projects', 'switching folder shows the other folder\'s conversation');
+    await ask('BRAVO');
+
+    await pick('alpha-proj');
+    const back = await page.locator('#messages').innerText();
+    const listBack = await page.locator('#chat-list .list-item').allInnerTexts();
+    console.log('  back in alpha:', listBack.length, 'conversation(s) · ALPHA shown:', /ALPHA/.test(back), '· BRAVO shown:', /BRAVO/.test(back));
+    if (!/ALPHA/.test(back) || /BRAVO/.test(back) || listBack.length !== 1) bug('FAIL', 'projects', 'returning to a folder does not bring back its own conversation');
+    await page.screenshot({ path: `${SHOTS}/05b-projects.png` });
+    for (const id of [idA, idB]) await page.evaluate((i) => fetch(`/api/projects/${i}`, { method: 'DELETE' }).then((r) => r.json()), id);
+    for (const d of [dirA, dirB]) fs.rmSync(d, { recursive: true, force: true });
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => window.__swarmReady === true, null, { timeout: 30000 });
+  }
+
   console.log('\n=== 5. Mobile viewport ===');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(700);
@@ -237,7 +285,8 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   console.log('  console errors:', consoleErrors.length);
   consoleErrors.slice(0, 8).forEach(e => bug('FAIL', 'console', e.slice(0, 160)));
   pageErrors.slice(0, 8).forEach(e => bug('FAIL', 'pageerror', e.slice(0, 160)));
-  const realFails = failedReqs.filter(f => !/favicon/.test(f));
+  // The live usage stream is closed by every reload; that is not a failure.
+  const realFails = failedReqs.filter(f => !/favicon/.test(f) && !/usage\/live — net::ERR_ABORTED/.test(f));
   realFails.slice(0, 10).forEach(f => bug('WARN', 'network', f.slice(0, 160)));
 
   await browser.close();

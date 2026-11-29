@@ -7,6 +7,10 @@
 // tested without actually exhausting the machine.
 // Run with `npm run ollama:check`.
 
+// Throwaway data folder: these checks read and change settings, and must neither touch
+// nor depend on the real ones (a user's Battery saver once made them fail, and a run
+// once left the user's preset changed).
+process.env.SWARM_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'swarm-test-'));
 const { OllamaGovernor } = require('../server/runtime/ollama-governor');
 
 let passed = 0, failed = 0;

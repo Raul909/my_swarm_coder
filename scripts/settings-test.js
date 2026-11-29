@@ -7,6 +7,10 @@
 // it is "does changing this value visibly change what the subsystem does".
 // Run with `npm run settings:check`.
 
+// Throwaway data folder: these checks read and change settings, and must neither touch
+// nor depend on the real ones (a user's Battery saver once made them fail, and a run
+// once left the user's preset changed).
+process.env.SWARM_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'swarm-test-'));
 const fs = require('fs');
 const settings = require('../server/settings');
 

@@ -18,6 +18,10 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 
+// Throwaway data folder: these checks read and change settings, and must neither touch
+// nor depend on the real ones (a user's Battery saver once made them fail, and a run
+// once left the user's preset changed).
+process.env.SWARM_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'swarm-test-'));
 const runtime = require('../server/runtime/mac-runtime');
 const codeExecutor = require('../server/code-executor');
 
