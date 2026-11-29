@@ -96,7 +96,13 @@ check('thresholds follow the preset', runtime.FREE_ELEVATED === 30 && runtime.FR
     perf['cpu.maxBackgroundConcurrency'] >= 1 && perf['cpu.maxBackgroundConcurrency'] <= settings.BACKGROUND_CORES,
     `${perf['cpu.maxBackgroundConcurrency']} of ${settings.BACKGROUND_CORES}`);
   const portable = runtime._samplePortable();
-  check('off the Mac, free memory is read from the OS', portable.freePercent > 0 && portable.freePercent <= 100, `${portable.freePercent}% free`);
+  // On a Mac os.freemem() counts only never-used pages (often under 1%), which is why the
+  // Mac path reads the kernel's own figure instead; the portable path is for Windows and
+  // Linux, where it is "available" memory. Here it only has to be a sane number.
+  check('off the Mac, free memory is read from the OS',
+    Number.isFinite(portable.freePercent) && portable.freePercent >= 0 && portable.freePercent <= 100 && portable.availableGb >= 0
+      && (process.platform === 'darwin' || portable.freePercent > 0),
+    `${portable.freePercent}% free (${portable.availableGb.toFixed(1)} GB)`);
 }
 
 settings.applyPreset('balanced');
