@@ -13,7 +13,7 @@
     "mac:check": "node scripts/mac-selftest.js",
     "routing:check": "node scripts/routing-test.js",
     "compression:check": "node scripts/compression-test.js",
-    "check": "npm run settings:check && npm run mac:check && npm run routing:check && npm run task:check && npm run compression:check && npm run ollama:check && npm run vector:check && npm run sse:check && npm run pool:check && npm run workbench:check && npm run version:check",
+    "check": "npm run settings:check && npm run mac:check && npm run routing:check && npm run task:check && npm run moa:check && npm run compression:check && npm run ollama:check && npm run vector:check && npm run sse:check && npm run pool:check && npm run workbench:check && npm run version:check",
     "version:check": "node scripts/version.js check",
     "preversion": "node scripts/version.js ready && npm run check",
     "version": "node scripts/version.js sync && git add desktop/swarm_desktop/__init__.py mobile/pubspec.yaml CHANGELOG.md",
@@ -27,7 +27,8 @@
     "mobile:check": "node scripts/mobile-smoke.js",
     "resync": "bash scripts/resync.sh",
     "workbench:check": "node scripts/workbench-test.js",
-    "task:check": "node scripts/task-routing-test.js"
+    "task:check": "node scripts/task-routing-test.js",
+    "moa:check": "node scripts/moa-test.js"
   },
   "dependencies": {
     "@highlightjs/cdn-assets": "^11.12.0",

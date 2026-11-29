@@ -629,7 +629,10 @@ app.post('/api/moa/stream', async (req, res) => {
   // NOTE: detect a real client disconnect via the RESPONSE stream. `req`'s 'close'
   // fires as soon as the (buffered) request body is consumed, which would gag the
   // whole SSE stream after the first event.
-  res.on('close', () => { clientGone = true; clearInterval(heartbeat); });
+  // A closed tab or a Stop click aborts the pipeline, so it stops spending tokens on an
+  // answer nobody will read.
+  const moaAbort = new AbortController();
+  res.on('close', () => { clientGone = true; clearInterval(heartbeat); if (!res.writableEnded) moaAbort.abort(); });
 
   try {
     writeEvent({ type: 'moa_start', message: 'MoA pipeline initialized' });
@@ -719,7 +722,7 @@ app.post('/api/moa/stream', async (req, res) => {
       } else if (event.type === 'pipeline_partial') {
         writeEvent({ type: 'moa_notice', level: 'info', stage: 'partial', message: event.message });
       }
-    }, modelPref, { projectId: convo.projectId, memoryContext, speed });
+    }, modelPref, { projectId: convo.projectId, memoryContext, speed, signal: moaAbort.signal });
 
     // Persist the final answer into the conversation + project vector memory.
     convo.append('assistant', result.finalResult || '', { mode: 'moa' });

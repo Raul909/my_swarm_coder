@@ -24,6 +24,25 @@ next release (see [Releases and versioning](README.md#releases-and-versioning)).
   with auth goes to NVIDIA's Nemotron Ultra 550B (1.15 s to first token). Long
   conversations skip models whose context window they would overflow. The decision log
   (`/api/routing`) says why each model won.
+- **Multi-agent runs give each role a model suited to its job.** The planner, critic and
+  aggregator get strong planning and reasoning models, coding sub-tasks a strong coder,
+  research a fast model; Fast mode uses fast models throughout. Before, every role took
+  the first reachable provider in a fixed list.
+
+### Fixed
+
+- **Multi-agent runs no longer fall over when one agent fails.** A failing agent used
+  to reject the whole pipeline and leave its timer running; now its task is recorded as
+  failed, the others carry on, and the answer notes what is missing (or says plainly
+  that every agent failed, instead of "aggregating" error messages).
+- **Dependent sub-tasks see what they depend on.** A coding task that depends on
+  another coding task now receives its output; only research findings were passed on.
+- **Sub-tasks start as soon as their inputs are ready**, within the Mac's concurrency
+  budget, instead of waiting for a whole batch to finish.
+- **Closing the tab stops a multi-agent run**, so it no longer spends tokens on an
+  answer nobody will read.
+- Failure detection no longer mistakes an answer that mentions "failed:" for an error,
+  and the pipeline history is bounded.
 
 ## [1.1.0] - 2026-10-04
 

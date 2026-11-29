@@ -23,6 +23,14 @@ const ROLE_NEEDS = {
 const PROVIDER_ORDER = ['groq', 'gemini', 'nvidia', 'deepseek', 'moonshot', 'mistral', 'cohere', 'openai',
   'openrouter', 'together', 'fireworks', 'xai', 'hf', 'ollama'];
 
+// The kind of work each role does (task-profile categories), and the least difficulty
+// it is treated as: the planner, critic and aggregator steer the whole run.
+const ROLE_CATEGORY = {
+  planner: 'plan', research: 'general', critic: 'reasoning',
+  coding: 'code', math: 'reasoning', aggregator: 'plan',
+};
+const ROLE_FLOOR = { planner: 1, critic: 1, aggregator: 1, math: 1, coding: 1 };
+
 const TIMEOUTS = { planner: 20000, research: 25000, coding: 45000, math: 50000, critic: 18000, aggregator: 45000 };
 
 function reachable(provider) {
@@ -66,8 +74,24 @@ class MoERouter {
       return { provider: r.provider, model: r.model, fallbackModels: rest, timeoutMs: r.provider === 'ollama' ? 90000 : timeoutMs, reasoning: need === 'reasoning' };
     }
 
-    // 2) Fast mode: the general (smallest, quickest) model on the quickest reachable provider.
-    // 3) Quality: the role's best model on the first reachable provider.
+    // 2) Task-aware: rank every reachable model for this role's job, through the same
+    //    gates and fit scoring as a chat request. The planner, critic and aggregator need
+    //    a capable model (a bad plan or a lax review spoils the whole run); a worker's
+    //    bar follows its task description. Fast mode treats every role as easy.
+    try {
+      const pick = this._rankedPick(agentName, taskContext, fast);
+      if (pick) {
+        return {
+          provider: pick.provider, model: pick.model, fallbackModels: pick.fallbackModels,
+          timeoutMs: pick.provider === 'ollama' ? 90000 : timeoutMs, reasoning: need === 'reasoning', fast,
+          rationale: pick.rationale,
+        };
+      }
+    } catch (e) {
+      logger.warn('MoE: ranked pick failed, using provider order', { agentName, error: e.message });
+    }
+
+    // 3) Fallback: the role's best model on the first reachable provider in a fixed order.
     for (const provider of PROVIDER_ORDER) {
       if (!reachable(provider)) continue;
       const ms = modelsFor(provider, fast ? 'general' : need);
@@ -81,6 +105,26 @@ class MoERouter {
     logger.warn('MoE: no reachable provider for role', { agentName });
     const nim = modelCatalog.ids('nvidia');
     return { provider: 'nvidia', model: nim[0] || 'nvidia/nemotron-3-ultra-550b-a55b', fallbackModels: nim.slice(1, 3), timeoutMs, reasoning: need === 'reasoning' };
+  }
+
+  /** The best-fitting reachable model for a role, with same-provider fallbacks. */
+  _rankedPick(agentName, taskContext, fast) {
+    const router = require('../provider-router');
+    const { difficultyOf } = require('../routing/task-profile');
+    const modelFit = require('../routing/model-fit');
+    const category = ROLE_CATEGORY[agentName] || 'general';
+    let difficulty = fast ? 0 : Math.max(ROLE_FLOOR[agentName] ?? 0, difficultyOf(String(taskContext || ''), category).level);
+    if (fast) difficulty = 0;
+    const task = { category, difficulty, difficultyName: ['easy', 'medium', 'hard'][difficulty], role: ROLE_NEEDS[agentName] || 'general', label: `moa-${agentName}` };
+    const ranked = router.rankForTask(task).filter((r) => reachable(r.provider));
+    if (!ranked.length) return null;
+    const top = ranked[0];
+    return {
+      provider: top.provider,
+      model: top.model,
+      fallbackModels: ranked.filter((r) => r.provider === top.provider && r.model !== top.model).slice(0, 2).map((r) => r.model),
+      rationale: modelFit.rationale(task, top.provider, top.model, top),
+    };
   }
 
   recordFailure(agentName) {
