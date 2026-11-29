@@ -1216,6 +1216,18 @@ server.listen(PORT, BIND_HOST, () => {
   if (lan) console.log(`  Mobile:   http://${lan}:${PORT}/mobile/  (sign in required)`);
   console.log(`  Data:     ${paths.DATA_DIR}`);
   console.log('==================================================\n');
+  // Another app (a Next.js dev server, say) can hold the same port on IPv6. Browsers try
+  // "localhost" as ::1 first and land on that app instead of this one, which looks like
+  // Swarm is broken. Say so, once, rather than leave it to be guessed.
+  if (BIND_HOST === '127.0.0.1') {
+    const probe = require('net').connect({ host: '::1', port: PORT });
+    probe.setTimeout(800, () => probe.destroy());
+    probe.on('connect', () => {
+      probe.destroy();
+      logger.warn('Another app is listening on localhost:' + PORT + ' (IPv6). Open Swarm at http://127.0.0.1:' + PORT + ', or start it with another PORT.');
+    });
+    probe.on('error', () => {});
+  }
   logger.info('Server started', { port: PORT, host: BIND_HOST, lanIp: lan, dataDir: paths.DATA_DIR });
   providerRouter.startHealthCheck();
   modelCatalog.start(providerRegistry);

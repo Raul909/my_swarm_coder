@@ -84,6 +84,25 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
   answer nobody will read.
 - Failure detection no longer mistakes an answer that mentions "failed:" for an error,
   and the pipeline history is bounded.
+- **Resource presets do what they say.** Reading a folder used every core whatever the
+  preset: ONNX Runtime ignores thread limits for models loaded from memory, which is how
+  the embedding library loads them. The model now loads from a file with the preset's
+  limit, measured on an M5: Battery saver 1 core (was 4.7), Balanced 2.9, Performance 4.7.
+- **Memory and CPU states no longer flap.** Under Battery saver, free memory wandering
+  around its 30% line flipped the state every 5-20 seconds, switching local models and
+  background work on and off. Getting better now needs a clear margin held for 20
+  seconds; getting worse still applies at once.
+- **The machine is described correctly everywhere.** Settings shows the chip, memory and
+  the real performance / efficiency split on Apple Silicon (e.g. Apple M5, 16 GB, 4P + 6E),
+  and plain cores elsewhere instead of an invented efficiency split. On Windows the
+  governor now reads real free memory instead of reporting 100%.
+- **Tests no longer touch your settings.** The settings, compression, Mac and governor
+  checks ran against the real settings file; one run left a chosen preset relabelled
+  "custom", and a Battery saver made the compression check fail. They use throwaway data
+  now.
+- **A port shared with another app is pointed out.** If another app listens on the same
+  port on IPv6, browsers opening `localhost` reach it instead of Swarm; the server says so
+  at start-up and prints the `127.0.0.1` address it really uses.
 - **Answers keep their stats.** In a project, every finished answer was re-drawn from the
   stored history, which dropped its time to first token and speed.
 - On a phone-width window the sidebar is a drawer, also when a window is narrowed.
