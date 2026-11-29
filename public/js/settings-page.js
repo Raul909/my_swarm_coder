@@ -285,7 +285,7 @@ function renderResources(host) {
   host.append(h('div', { class: 'card' },
     h('div', { class: 'card-head' }, icon('cpu', 'lg'), h('div', { class: 'grow' },
       h('h3', {}, 'Memory, cores and local models'),
-      h('p', { class: 'sub', style: { marginBottom: 0 } }, 'Presets for battery, balance or speed, and every limit behind them: Node\'s memory ceiling, how many requests run at once, when local models give way to hosted ones. On a Mac, background work stays on the efficiency cores.')),
+      h('p', { class: 'sub', style: { marginBottom: 0 } }, 'Presets for battery, balance or speed, and every limit behind them: Node\'s memory ceiling, how many requests run at once, when local models give way to hosted ones. On a Mac, helper processes run on the efficiency cores, and the preset sets how many cores reading your code may use.')),
     h('button', { class: 'btn', id: 'btn-settings', onclick: openSettings }, icon('sliders', 'sm'), 'Open resource settings'))));
 }
 

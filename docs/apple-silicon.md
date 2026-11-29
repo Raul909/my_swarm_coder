@@ -27,10 +27,36 @@ PASS  runaway process is killed at the ceiling — Killed by the kernel memory l
 | Hardware fact (this M5) | What the app does about it |
 |---|---|
 | **Unified memory** — CPU, GPU and ANE share one 16GB pool | Local model residency is enforced, not advised. There is no separate VRAM to absorb a mistake |
-| **4 P-cores + 6 E-cores**, scheduled by QoS class | Background work is clamped to the E-cluster; the request you are watching stays on P-cores |
+| **4 P-cores + 6 E-cores**, scheduled by QoS class | Helper processes are clamped to the E-cluster; indexing inside the server is capped by thread count; the request you are watching stays on P-cores |
 | **16MB L2** on the performance cluster, **128-byte** cache lines | The vector index is one contiguous `Float32Array` (8.8MB) so it fits in L2 and every line carries 32 useful values |
 | **16KB pages**, compressor before swap | Pressure is read from the kernel's own counters, and the compressor is watched rather than `os.freemem()` |
 | Jetsam kills by priority band under pressure | Helpers sit *below* the server, so the kernel sacrifices a sandbox rather than your stream |
+
+### Reading your code follows the preset
+
+Indexing a folder runs the embedding model inside the server, where QoS clamps cannot
+reach, and ONNX Runtime defaults to one thread per physical core. `onnxruntime-node` 1.14
+also ignores every session option when the model is handed over as a buffer, which is how
+transformers.js loads it, so a thread limit set the obvious way does nothing. Swarm writes
+the model to the data folder once and loads it from there, capped at the preset's
+background budget. Measured embedding 300 code chunks on an M5 (4P + 6E):
+
+| Preset | Threads | Cores busy | Time |
+|---|---|---|---|
+| Battery saver | 1 | 1.0 | 23.7 s |
+| Balanced | 3 | 2.9 | 10.4 s |
+| Performance | 5 | 4.7 | 11.4 s |
+
+Before, every preset used about 4.7 cores.
+
+### Pressure states do not flap
+
+Memory and CPU readings wander a point or two either side of a threshold. Without a
+margin the governor flipped between states every 5-20 seconds (seen with Battery saver's
+30% free-memory line), switching local models and background work on and off each time.
+Getting worse still applies at once; getting better has to clear the threshold by 5
+points of free memory, or fall below 85% of the CPU threshold, and the state has to have
+held for 20 seconds. `npm run governor:check` replays that wobble.
 
 ### QoS is real, not decorative
 

@@ -58,6 +58,7 @@ const run = (cmd, args, timeout = 3000) => new Promise((resolve) => {
 // Pressure tiers, coarsest first. Every gate in the app keys off these three words
 // rather than raw numbers, so the thresholds can be retuned in exactly one place.
 const LEVELS = { normal: 0, elevated: 1, critical: 2 };
+const LOAD_LEVELS = { idle: 0, busy: 1, saturated: 2 };
 
 // ─── Darwin QoS via taskpolicy(8) ────────────────────────────────────────────
 // The actual taskpolicy(8) grammar, verified against the binary on this machine:
@@ -208,6 +209,16 @@ class MacRuntime {
 
     this.SWAP_ELEVATED_MB = 2048;
     this.SWAP_CRITICAL_MB = 4096;
+    // Hysteresis. Readings wander a point or two either side of any threshold (free
+    // memory went 29 → 31 → 30 → 31% under the Battery saver's 30% line), and without a
+    // margin the state flipped every 5-20 seconds, logging a warning and switching local
+    // models and background work on and off each time. Getting worse still applies at
+    // once; getting better has to clear the threshold by a margin and hold for a while.
+    this.FREE_MARGIN = 5;           // percentage points above a free-memory threshold
+    this.LOAD_MARGIN = 0.85;        // fraction of a CPU threshold to fall below
+    this.MIN_DWELL_MS = 20000;      // least time in a state before stepping down
+    this._pressureAt = 0;
+    this._loadAt = 0;
     // CPU saturation, as a multiple of logical cores. Sustained saturation is what
     // actually heats an Apple Silicon package, and unlike CPU_Speed_Limit it is
     // readable for free from os.loadavg(). LOAD_BUSY tracks the user-set saturation
@@ -229,10 +240,10 @@ class MacRuntime {
   }
 
   start() {
-    if (this._timer || !IS_DARWIN) return this;
+    if (this._timer) return this;
     this.sample().catch(() => {});
     this._schedule();
-    logger.info('Mac runtime governor started', {
+    logger.info(IS_DARWIN ? 'Mac runtime governor started' : 'Runtime governor started (memory from the OS, no Mac probes)', {
       totalGb: Math.round(this.totalGb),
       performanceCores: CORES.performance,
       efficiencyCores: CORES.efficiency,
@@ -299,6 +310,7 @@ class MacRuntime {
     this._sampling = true;
     const tick = this._tick++;
     try {
+      if (!IS_DARWIN) return this._commit(this._samplePortable());
       // One fork covers the fast-moving numbers. `sysctl` with names (not -n) makes the
       // output self-describing, so a missing oid on an older macOS just drops a line
       // instead of silently shifting every value onto the wrong field.
@@ -355,8 +367,6 @@ class MacRuntime {
       next.loadAvg1 = os.loadavg()[0];
       const logical = CORES.performance + CORES.efficiency;
       next.cpuSaturation = logical > 0 ? next.loadAvg1 / logical : 0;
-      next.load = next.cpuSaturation >= this.LOAD_SATURATED ? 'saturated'
-        : next.cpuSaturation >= this.LOAD_BUSY ? 'busy' : 'idle';
 
       if (vmStatOut) {
         const pageSize = parseInt((/page size of (\d+) bytes/.exec(vmStatOut) || [])[1], 10) || PAGE_SIZE;
@@ -399,44 +409,85 @@ class MacRuntime {
         }
       }
 
-      next.pressure = this._classify(next);
-
-      const pressureChanged = next.pressure !== this.state.pressure;
-      const thermalChanged = next.thermal !== this.state.thermal;
-      const loadChanged = next.load !== this.state.load;
-
-      if (pressureChanged) {
-        logger.warn('Memory pressure changed', {
-          from: this.state.pressure, to: next.pressure,
-          freePercent: next.freePercent, swapUsedMb: Math.round(next.swapUsedMb),
-          availableGb: Number(next.availableGb.toFixed(1)),
-        });
-      }
-      if (thermalChanged) {
-        logger.warn('Thermal state changed', { from: this.state.thermal, to: next.thermal, speedLimit: next.thermalLimitPercent });
-      }
-      if (loadChanged && next.load !== 'idle') {
-        logger.warn('CPU saturation changed', { from: this.state.load, to: next.load, loadAvg1: Number(next.loadAvg1.toFixed(2)), cores: CORES.performance + CORES.efficiency });
-      }
-
-      this.state = next;
-
-      if (pressureChanged || thermalChanged || loadChanged) {
-        this._notify('change', this.state);
-      }
-
-      return next;
+      return this._commit(next);
     } finally {
       this._sampling = false;
     }
   }
 
-  _classify(s) {
-    if (s.freePercent <= this.FREE_CRITICAL || s.swapUsedMb >= this.SWAP_CRITICAL_MB
-      || s.pageoutsDelta > 5000 || s.kernelPressure === 'critical') return 'critical';
-    if (s.freePercent <= this.FREE_ELEVATED || s.swapUsedMb >= this.SWAP_ELEVATED_MB
-      || s.pageoutsDelta > 1000 || s.kernelPressure === 'warn') return 'elevated';
+  /** Windows and Linux: what Node can see for free (no forks). Pressure follows free memory. */
+  _samplePortable() {
+    const next = { ...this.state, sampledAt: Date.now(), supported: false, sampleForks: 0 };
+    if (!this._startedAt) this._startedAt = Date.now();
+    const total = os.totalmem();
+    const free = os.freemem();
+    next.freePercent = total ? Math.round((free / total) * 100) : 100;
+    next.availableGb = free / BYTES_PER_GB;
+    next.loadAvg1 = os.loadavg()[0];          // 0 on Windows, which has no load average
+    const logical = CORES.performance + CORES.efficiency;
+    next.cpuSaturation = logical > 0 ? next.loadAvg1 / logical : 0;
+    return next;
+  }
+
+  /** Settle the new sample's states (with hysteresis), log real changes, store it. */
+  _commit(next, now = Date.now()) {
+    const first = !this.state.sampledAt;
+    next.pressure = first ? this._classify(next) : this._settle('pressure', this.state.pressure, this._classify(next), this._classify(next, true), now);
+    next.load = first ? this._classifyLoad(next.cpuSaturation) : this._settle('load', this.state.load, this._classifyLoad(next.cpuSaturation), this._classifyLoad(next.cpuSaturation, true), now);
+
+    const pressureChanged = next.pressure !== this.state.pressure;
+    const thermalChanged = next.thermal !== this.state.thermal;
+    const loadChanged = next.load !== this.state.load;
+
+    if (pressureChanged) {
+      logger.warn('Memory pressure changed', {
+        from: this.state.pressure, to: next.pressure,
+        freePercent: next.freePercent, swapUsedMb: Math.round(next.swapUsedMb || 0),
+        availableGb: Number((next.availableGb || 0).toFixed(1)),
+      });
+    }
+    if (thermalChanged) {
+      logger.warn('Thermal state changed', { from: this.state.thermal, to: next.thermal, speedLimit: next.thermalLimitPercent });
+    }
+    if (loadChanged && next.load !== 'idle') {
+      logger.warn('CPU saturation changed', { from: this.state.load, to: next.load, loadAvg1: Number((next.loadAvg1 || 0).toFixed(2)), cores: CORES.performance + CORES.efficiency });
+    }
+
+    this.state = next;
+    if (pressureChanged || thermalChanged || loadChanged) this._notify('change', this.state);
+    return next;
+  }
+
+  /**
+   * Worse applies at once. Better applies only when the reading is better even with the
+   * margin (`clear`) and the current state has held for MIN_DWELL_MS.
+   */
+  _settle(kind, current, raw, clear, now) {
+    const rank = kind === 'pressure' ? LEVELS : LOAD_LEVELS;
+    const at = kind === 'pressure' ? '_pressureAt' : '_loadAt';
+    if (rank[raw] > rank[current]) { this[at] = now; return raw; }
+    if (rank[raw] < rank[current] && rank[clear] < rank[current] && now - this[at] >= this.MIN_DWELL_MS) {
+      this[at] = now;
+      return clear;
+    }
+    return current;
+  }
+
+  /** Pressure tier for a sample. `clear` asks with the margin, for stepping down. */
+  _classify(s, clear = false) {
+    const m = clear ? this.FREE_MARGIN : 0;
+    const k = clear ? 0.85 : 1;
+    if (s.freePercent <= this.FREE_CRITICAL + m || s.swapUsedMb >= this.SWAP_CRITICAL_MB * k
+      || s.pageoutsDelta > 5000 * k || s.kernelPressure === 'critical') return 'critical';
+    if (s.freePercent <= this.FREE_ELEVATED + m || s.swapUsedMb >= this.SWAP_ELEVATED_MB * k
+      || s.pageoutsDelta > 1000 * k || s.kernelPressure === 'warn') return 'elevated';
     return 'normal';
+  }
+
+  /** CPU tier from saturation (load average per core). `clear` asks with the margin. */
+  _classifyLoad(sat, clear = false) {
+    const k = clear ? this.LOAD_MARGIN : 1;
+    return sat >= this.LOAD_SATURATED * k ? 'saturated' : sat >= this.LOAD_BUSY * k ? 'busy' : 'idle';
   }
 
   /** Cheap synchronous read of the last sample — safe to call per-request. */

@@ -110,8 +110,10 @@ send tasks to this computer, with the Swarm Dispatch app
 - The build is native arm64: Python, WebKit and Node all run without Rosetta.
 - The window is macOS's own WebKit, shared with the system, rather than a private copy
   of Chromium.
-- Background work (indexing, embeddings) runs on the efficiency cores via the server's
-  QoS clamps. Low Power Mode, memory pressure and thermal state are reflected in the
+- Helper processes (code you run, swarm sessions) are clamped to the efficiency cores.
+  Reading your code (indexing and embeddings) runs inside the server, limited to as many
+  threads as the resource preset allows: Battery saver 1, Balanced 3, Performance 5 on
+  a 4P + 6E Mac. Low Power Mode, memory pressure and thermal state are reflected in the
   status bar, and local generation pauses in favour of hosted providers when the machine
   is constrained.
 - The embedding model ships inside the app: indexing works offline from the first run.

@@ -36,7 +36,7 @@ async function pollRuntime() {
       `Memory: ${Math.round(s.freePercent || 0)}% free, ${(s.availableGb || 0).toFixed(1)} GB available, pressure ${s.pressure}`,
       `Thermal: ${s.thermal} · Power: ${s.powerSource}${s.lowPowerMode ? ' · Low Power Mode' : ''}`,
       `Local generation: ${c.local ? 'allowed' : 'paused — routed to hosted providers'} · background workers ${c.background}`,
-      'Background work runs on the efficiency cores.',
+      'Helper processes run on the efficiency cores; reading your code uses as many threads as the resource preset allows.',
     ].join('\n');
   } catch (e) { $('#sb-mac-text').textContent = 'governor offline'; }
 }

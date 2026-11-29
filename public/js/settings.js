@@ -38,7 +38,8 @@ function control(s) {
 function render(d) {
   doc = d;
   const m = d.machine;
-  $('#settings-machine').textContent = `${m.totalGb}GB unified memory · ${m.performanceCores}P + ${m.efficiencyCores}E cores · ${m.arch}. Defaults are derived from this machine; changes apply immediately unless marked "restart".`;
+  const cores = m.hybrid ? `${m.performanceCores} performance + ${m.efficiencyCores} efficiency cores` : `${m.logicalCores || m.performanceCores} cores`;
+  $('#settings-machine').textContent = `${m.chip ? `${m.chip} · ` : ''}${m.totalGb} GB ${m.unifiedMemory ? 'unified memory' : 'memory'} · ${cores}. Defaults and presets are worked out from this machine; changes apply immediately unless marked "restart".`;
   $('#settings-presets').replaceChildren(...d.presets.map((p) => {
     const b = h('button', { class: `preset-btn ${d.preset === p.key ? 'active' : ''}`, 'data-preset': p.key }, h('span', { class: 'pb-label' }, p.label), h('span', { class: 'pb-desc' }, p.description));
     b.addEventListener('click', () => applyPreset(p.key));

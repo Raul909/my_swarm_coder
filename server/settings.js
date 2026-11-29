@@ -32,18 +32,35 @@ const BYTES_PER_GB = 1073741824;
 const TOTAL_GB = os.totalmem() / BYTES_PER_GB;
 const LOGICAL = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
 
-// Core split, best effort — mac-runtime does this properly but settings load first.
-function coreSplit() {
+// What this machine is. Defaults and presets are derived from it, so it has to be right
+// on every platform: Apple Silicon reports its real performance / efficiency split and
+// chip name; anything else has plain cores and no efficiency cluster to steer work onto
+// (an invented 50/50 split used to show "4P + 4E cores" on an ordinary PC).
+function detectHardware() {
+  const hw = {
+    platform: process.platform, arch: process.arch, totalGb: TOTAL_GB, logicalCores: LOGICAL,
+    hybrid: false, performance: LOGICAL, efficiency: 0, chip: (os.cpus()[0] || {}).model || null,
+  };
+  if (process.platform !== 'darwin') return hw;
   try {
     const { execFileSync } = require('child_process');
-    const read = (k) => parseInt(execFileSync('/usr/sbin/sysctl', ['-n', k], { encoding: 'utf8', timeout: 2000 }).trim(), 10);
-    const p = read('hw.perflevel0.logicalcpu');
-    const e = read('hw.perflevel1.logicalcpu');
-    if (Number.isFinite(p) && Number.isFinite(e) && p > 0) return { performance: p, efficiency: e };
-  } catch (err) { /* not Darwin, or sysctl unavailable */ }
-  return { performance: Math.max(1, Math.floor(LOGICAL / 2)), efficiency: Math.max(1, Math.ceil(LOGICAL / 2)) };
+    const sysctl = (k) => execFileSync('/usr/sbin/sysctl', ['-n', k], { encoding: 'utf8', timeout: 2000 }).trim();
+    const p = parseInt(sysctl('hw.perflevel0.logicalcpu'), 10);
+    const e = parseInt(sysctl('hw.perflevel1.logicalcpu'), 10);
+    if (Number.isFinite(p) && Number.isFinite(e) && p > 0) Object.assign(hw, { hybrid: e > 0, performance: p, efficiency: e });
+    try { hw.chip = sysctl('machdep.cpu.brand_string') || hw.chip; } catch (err) { /* keep os.cpus() */ }
+  } catch (err) { /* sysctl unavailable: plain cores */ }
+  return hw;
 }
-const CORES = coreSplit();
+const HARDWARE = detectHardware();
+// Kept in this shape for the rest of the code: on a machine without an efficiency
+// cluster, "efficiency" is the share of cores background work may use.
+const CORES = HARDWARE.hybrid
+  ? { performance: HARDWARE.performance, efficiency: HARDWARE.efficiency }
+  : { performance: LOGICAL, efficiency: 0 };
+// How many cores background work (indexing, embeddings) may occupy: the efficiency
+// cluster on Apple Silicon, half the cores elsewhere.
+const BACKGROUND_CORES = HARDWARE.hybrid ? HARDWARE.efficiency : Math.max(1, Math.floor(LOGICAL / 2));
 
 const clampInt = (v, min, max) => Math.max(min, Math.min(max, Math.round(v)));
 
@@ -110,10 +127,12 @@ const SCHEMA = [
   },
   {
     key: 'cpu.maxBackgroundConcurrency', group: 'cpu', label: 'Background workers', unit: 'workers',
-    type: 'int', min: 0, max: Math.max(1, CORES.efficiency), step: 1,
-    default: Math.max(1, Math.min(3, CORES.efficiency - 2)),
+    type: 'int', min: 0, max: Math.max(1, BACKGROUND_CORES), step: 1,
+    default: Math.max(1, Math.min(3, BACKGROUND_CORES - 2)),
     live: true, consumer: 'server/runtime/mac-runtime.js',
-    help: `Indexing and embedding, clamped to the efficiency cluster (${CORES.efficiency} E-cores available).`,
+    help: HARDWARE.hybrid
+      ? `Indexing and embedding, clamped to the efficiency cluster (${HARDWARE.efficiency} efficiency cores).`
+      : `Indexing and embedding, at low priority (up to ${BACKGROUND_CORES} of ${LOGICAL} cores).`,
   },
   {
     key: 'cpu.backgroundQos', group: 'cpu', label: 'Background priority', unit: '',
@@ -247,7 +266,7 @@ const PRESETS = {
       'memory.backgroundCeilingMb': Math.round(defaultOf('memory.backgroundCeilingMb') * 1.5),
       'cpu.maxRemoteConcurrency': 16,
       'cpu.maxLocalConcurrency': Math.max(1, defaultOf('cpu.maxLocalConcurrency')),
-      'cpu.maxBackgroundConcurrency': Math.max(1, CORES.efficiency - 1),
+      'cpu.maxBackgroundConcurrency': Math.max(1, BACKGROUND_CORES - 1),
       'cpu.backgroundQos': 'utility',
       'cpu.reduceOnBattery': false,
       'thermal.freeElevatedPercent': 16,
@@ -471,8 +490,12 @@ class Settings {
       presets: Object.entries(PRESETS).map(([k, p]) => ({ key: k, label: p.label, description: p.description })),
       machine: {
         totalGb: Number(TOTAL_GB.toFixed(1)),
-        performanceCores: CORES.performance,
-        efficiencyCores: CORES.efficiency,
+        logicalCores: LOGICAL,
+        hybrid: HARDWARE.hybrid,
+        performanceCores: HARDWARE.hybrid ? HARDWARE.performance : LOGICAL,
+        efficiencyCores: HARDWARE.hybrid ? HARDWARE.efficiency : 0,
+        chip: HARDWARE.chip,
+        unifiedMemory: process.platform === 'darwin' && process.arch === 'arm64',
         platform: process.platform,
         arch: process.arch,
       },
@@ -499,5 +522,7 @@ module.exports = settings;
 module.exports.SCHEMA = SCHEMA;
 module.exports.PRESETS = PRESETS;
 module.exports.CORES = CORES;
+module.exports.HARDWARE = HARDWARE;
+module.exports.BACKGROUND_CORES = BACKGROUND_CORES;
 module.exports.TOTAL_GB = TOTAL_GB;
 module.exports.FILE = FILE;

@@ -1,5 +1,31 @@
 const logger = require('../logger');
 
+/** The model bytes as a file (written once, named by content), so ONNX Runtime honours session options. */
+function modelFile(bytes) {
+  const fs = require('fs');
+  const path = require('path');
+  const crypto = require('crypto');
+  const paths = require('../paths');
+  const hash = crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 16);
+  const dir = paths.ensureDir(paths.state('models', 'sessions'), 0o700);
+  const file = path.join(dir, `${hash}.onnx`);
+  if (!fs.existsSync(file)) {
+    fs.writeFileSync(`${file}.tmp`, bytes);
+    fs.renameSync(`${file}.tmp`, file);
+  }
+  return file;
+}
+
+/** Threads the embedding model may use: the resource preset's background budget, at least 1. */
+function embedThreads() {
+  try {
+    const settings = require('../settings');
+    return Math.max(1, Math.min(settings.BACKGROUND_CORES || 1, settings.get('cpu.maxBackgroundConcurrency') || 1));
+  } catch (e) {
+    return 1;
+  }
+}
+
 // Shared BGE embedder (Xenova/bge-small-en-v1.5, 384-dim). Loaded ONCE and reused by
 // every vector store — the global knowledge base AND each per-project codebase index —
 // so we never pay for the model twice. Falls back to a deterministic mock embedding when
@@ -37,6 +63,32 @@ class Embedder {
 
   async _doInit() {
     try {
+      // ONNX Runtime defaults to one thread per physical core, so reading a folder used
+      // every core whatever the resource preset said. The session can be capped, but
+      // onnxruntime-node 1.14 ignores every session option when the model arrives as a
+      // buffer, which is how transformers.js hands it over (measured: 1 thread asked,
+      // 5 cores busy). From a file path the options apply (1 thread, 1 core). So the
+      // model is written once to the data folder and loaded from there, capped at the
+      // preset's background budget: Battery saver 1 thread, Balanced 3, Performance 5
+      // on a 4P+6E Mac. Read when the model loads.
+      this.threads = embedThreads();
+      try {
+        const ort = require('onnxruntime-node');
+        if (!ort.InferenceSession.__swarmThreads) {
+          const create = ort.InferenceSession.create.bind(ort.InferenceSession);
+          const threads = this.threads;
+          ort.InferenceSession.create = async (src, opts = {}) => {
+            const options = { ...opts, executionProviders: ['cpu'], intraOpNumThreads: threads, interOpNumThreads: 1 };
+            try {
+              return await create(src instanceof Uint8Array ? modelFile(src) : src, options);
+            } catch (e) {
+              logger.warn('Embedder: thread-capped session failed, using the library default', { error: e.message });
+              return create(src, opts);
+            }
+          };
+          ort.InferenceSession.__swarmThreads = true;
+        }
+      } catch (e) { /* no native runtime: transformers falls back to wasm */ }
       const { pipeline, env } = await import('@xenova/transformers');
       // In an installed app node_modules is read-only, so the model cache lives with the
       // rest of the user's data. A bundled copy (SWARM_MODEL_DIR) is read first, which
@@ -47,7 +99,7 @@ class Embedder {
       this.dim = 384;
       this.mode = 'bge';
       this._ready = true;
-      logger.info('Embedder: BGE loaded (Xenova/bge-small-en-v1.5)');
+      logger.info('Embedder: BGE loaded (Xenova/bge-small-en-v1.5)', { threads: this.threads });
     } catch (e) {
       this.mode = 'mock';
       this._ready = true;
