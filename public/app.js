@@ -6,14 +6,16 @@
 import { api, state, on, emit } from './js/api.js';
 import { $, storage } from './js/ui.js';
 import { initLayout } from './js/layout.js';
-import { loadAuth, accountMenu } from './js/auth.js';
+import { loadAuth } from './js/auth.js';
 import { initWorkspace, loadProjects, loadChats, loadTree, ensureGlobalSession } from './js/workspace.js';
 import { initChat, loadModels } from './js/chat.js';
 import { initClaude, loadClaude } from './js/claude.js';
+import { initAgents, loadAgents } from './js/agents.js';
+import { initSettingsPage } from './js/settings-page.js';
 import { initTerminal } from './js/terminal.js';
 import { initUsage } from './js/usage.js';
 import { initKeys } from './js/keys.js';
-import { initSettings } from './js/settings.js';
+import { initSettings, openSettings } from './js/settings.js';
 
 let runtimeTimer = null;
 
@@ -40,29 +42,30 @@ async function pollRuntime() {
 }
 
 async function boot() {
-  initLayout();
   initWorkspace();
+  initAgents();
   initChat();
   initClaude();
   initTerminal();
   initUsage();
   initKeys();
   initSettings();
-  $('#btn-account').addEventListener('click', (e) => accountMenu(e.currentTarget));
-  $('#sb-mac').addEventListener('click', () => $('#btn-settings').click());
+  initSettingsPage();
+  initLayout();
+  $('#sb-mac').addEventListener('click', openSettings);
 
   await loadAuth();
   if (state.auth.requireLogin && !state.auth.user) return;   // the sign-in screen is showing
 
-  await Promise.all([loadProjects(), ensureGlobalSession(), loadModels()]);
-  await Promise.all([loadChats(), loadTree()]);
-  loadClaude();
+  await Promise.all([loadProjects(), ensureGlobalSession(), loadModels(), loadAgents(), loadClaude()]);
+  state.agentSessionId = storage.get('agentSession', null);
+  await Promise.all([loadChats({ select: true }), loadTree()]);
   if (storage.get('panelOpen', false)) emit('toggle-terminal', true);
 
   pollRuntime();
   runtimeTimer = setInterval(pollRuntime, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollRuntime(); });
-  on('auth-changed', () => { loadClaude(); });
+  on('auth-changed', () => { loadAgents(); });
   window.__swarmReady = true;
 }
 

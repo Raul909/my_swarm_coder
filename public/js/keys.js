@@ -5,14 +5,17 @@
 
 import { api, state, emit, on } from './api.js';
 import { $, h, icon, toast, confirmDialog, fmtNum, fmtInt } from './ui.js';
-import { openTab } from './layout.js';
 import { signIn, createAccount, signOut } from './auth.js';
 
 let doc = null;
 let health = {};    // provider:id → { status, message, latencyMs }
 
-export function openKeys() {
-  openTab({ id: 'keys', kind: 'keys', title: 'API keys', icon: 'key', onActivate: () => { $('#view-keys').hidden = false; refresh(); } });
+let actionsHost = null;
+
+/** Settings → API keys: paints into #view-keys, with the "check all" button in the page header. */
+export function paintKeys(actions) {
+  actionsHost = actions;
+  refresh();
 }
 
 async function refresh() {
@@ -134,6 +137,7 @@ function providerCard(p, rows) {
 
 function paint() {
   const root = $('#view-keys');
+  if (!root || !doc) return;
   const providers = doc.providers.filter((p) => p.pasteable);
   const withKeys = providers.filter((p) => (doc.accounts[p.id] || []).length);
   const without = providers.filter((p) => !(doc.accounts[p.id] || []).length);
@@ -149,22 +153,16 @@ function paint() {
       refresh();
     } catch (e) { toast(e.message, 'crit'); } finally { check.disabled = false; check.replaceChildren(icon('shield', 'sm'), 'Check all keys'); }
   } }, icon('shield', 'sm'), 'Check all keys');
-  const claudeRows = doc.accounts.claude || [];
-  root.replaceChildren(h('div', { class: 'page' }, h('div', { class: 'page-inner' },
-    h('div', { class: 'page-head' }, h('h2', {}, 'API keys'), h('span', { class: 'grow' }), check),
+  if (actionsHost) actionsHost.replaceChildren(check);
+  root.replaceChildren(...[
     accountCard(),
     withKeys.length ? h('div', { class: 'provider-grid', style: { marginBottom: '16px' } }, withKeys.map((p) => providerCard(p, doc.accounts[p.id]))) : null,
-    h('div', { class: 'card', style: { marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' } },
-      icon('bot', 'lg'), h('div', { style: { flex: 1, minWidth: '240px' } }, h('h3', {}, 'Claude Code'),
-        h('div', { class: 'hint' }, claudeRows.length ? `${claudeRows.length} Claude account${claudeRows.length === 1 ? '' : 's'} — uses your Claude login, no API key needed. Add more accounts and switch between them in the Claude Code panel.` : 'Install Claude Code and sign in once; it then works here with your own login.')),
-      h('button', { class: 'btn sm', onclick: () => emit('open-view', 'claude') }, 'Manage Claude accounts')),
-    without.length ? h('h3', { style: { margin: '4px 0 10px', fontSize: '13px' } }, withKeys.length ? 'More providers' : 'Add a provider') : null,
-    without.length ? h('div', { class: 'provider-grid' }, without.map((p) => providerCard(p, []))) : null)));
+    without.length ? h('h3', { class: 'section-sub' }, withKeys.length ? 'More providers' : 'Add a provider') : null,
+    without.length ? h('div', { class: 'provider-grid' }, without.map((p) => providerCard(p, []))) : null].filter(Boolean));
 }
 
 export function initKeys() {
-  on('open-keys', openKeys);
-  on('auth-changed', () => { if (!$('#view-keys').hidden) refresh(); else api('/api/keys').then((d) => { doc = d; paintStatusbar(); }).catch(() => {}); });
+  on('auth-changed', () => { if ($('#view-keys')) refresh(); else api('/api/keys').then((d) => { doc = d; paintStatusbar(); }).catch(() => {}); });
   on('keys-changed', () => api('/api/keys').then((d) => { doc = d; paintStatusbar(); }).catch(() => {}));
   api('/api/keys').then((d) => { doc = d; paintStatusbar(); }).catch(() => {});
 }

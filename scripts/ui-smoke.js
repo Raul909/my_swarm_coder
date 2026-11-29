@@ -13,7 +13,9 @@ const findings = [];
 const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); console.log(`  [${severity}] ${area}: ${msg}`); };
 
 (async () => {
-  const browser = await chromium.launch();
+  // CHROMIUM_PATH lets a machine whose cached browser build differs from the installed
+  // Playwright's expectation use the one it has.
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
 
@@ -43,7 +45,16 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   }));
   if (overflow.docW > overflow.winW + 4) bug('WARN', 'layout', `page scrolls horizontally (${overflow.docW} > ${overflow.winW}): ${overflow.offenders.join(', ')}`);
 
-  console.log('\n=== 2. Settings panel ===');
+  // Pages are named in the sidebar; Settings has its own section list.
+  const goPage = async (p) => { await page.locator(`.sb-nav .nav-item[data-page="${p}"]`).click(); await page.waitForTimeout(500); };
+  const goSettings = async (label) => {
+    await goPage('settings');
+    await page.locator('.settings-nav .nav-item', { hasText: label }).first().click();
+    await page.waitForTimeout(900);
+  };
+
+  console.log('\n=== 2. Resource settings ===');
+  await goSettings('Resources');
   const settingsBtn = page.locator('#btn-settings');
   if (!(await settingsBtn.count())) bug('FAIL', 'settings', 'settings button missing');
   else {
@@ -105,6 +116,7 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   }
 
   console.log('\n=== 2b. Escape + affordances ===');
+  await goSettings('Resources');
   await page.locator('#btn-settings').click(); await page.waitForTimeout(600);
   await page.keyboard.press('Escape'); await page.waitForTimeout(300);
   if (await page.locator('#settings-modal').isVisible()) bug('FAIL', 'a11y', 'Escape does not close the settings modal');
@@ -119,8 +131,12 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   console.log('  presets laid out in', presetLayout && presetLayout.rows, 'row(s) for', presetLayout && presetLayout.count, 'buttons');
   if (presetLayout && presetLayout.rows > 1) bug('WARN', 'settings', `presets wrap onto ${presetLayout.rows} rows on desktop`);
 
-  console.log('\n=== 3. Views ===');
-  await page.locator('.activitybar .act[data-view="usage"]').click();
+  console.log('\n=== 3. Pages ===');
+  const navLabels = await page.locator('.sb-nav .nav-item').allInnerTexts();
+  console.log('  sidebar pages:', navLabels.map((t) => t.trim()).join(', '));
+  if (navLabels.length !== 4) bug('FAIL', 'nav', `expected 4 labelled pages, found ${navLabels.length}`);
+
+  await goPage('usage');
   await page.waitForSelector('#u-kpis .stat', { timeout: 10000 }).catch(() => bug('FAIL', 'usage', 'dashboard did not render'));
   const kpis = await page.locator('#u-kpis .stat').count();
   console.log('  usage tiles:', kpis);
@@ -129,15 +145,32 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   if (/undefined|NaN|\[object/.test(usageText)) bug('FAIL', 'usage', 'dashboard shows undefined/NaN');
   await page.screenshot({ path: `${SHOTS}/04-usage.png` });
 
-  await page.locator('.activitybar .act[data-view="keys"]').click();
-  await page.waitForSelector('.prov-card', { timeout: 10000 }).catch(() => bug('FAIL', 'keys', 'keys view did not render'));
+  await goSettings('API keys');
+  await page.waitForSelector('.prov-card', { timeout: 10000 }).catch(() => bug('FAIL', 'keys', 'keys section did not render'));
   console.log('  provider cards:', await page.locator('.prov-card').count());
   await page.screenshot({ path: `${SHOTS}/04-keys.png` });
 
-  await page.locator('.activitybar .act[data-view="claude"]').click();
-  await page.waitForTimeout(1200);
-  const ccTitle = await page.locator('#cc-messages .welcome h1').first().textContent().catch(() => '');
-  console.log('  claude panel:', (ccTitle || '').trim());
+  await goSettings('Claude accounts');
+  console.log('  claude accounts:', await page.locator('.acct-card').count());
+
+  await goSettings('Coding agents');
+  const agentCards = await page.locator('.agent-card').count();
+  console.log('  agent cards:', agentCards);
+  if (agentCards < 3) bug('FAIL', 'agents', `expected Claude Code, OpenCode, Gemini CLI and Codex cards, found ${agentCards}`);
+
+  for (const label of ['Skills', 'Tools', 'Swarm account']) {
+    await goSettings(label);
+    const txt = await page.locator('#view-settings').innerText();
+    if (/undefined|NaN|\[object|\bnull\b/.test(txt)) bug('FAIL', 'settings', `${label} shows undefined/NaN/null`);
+  }
+
+  await goPage('chat');
+  await page.locator('#agent-picker').click();
+  await page.waitForTimeout(300);
+  const pickerItems = await page.locator('.menu .mi').allInnerTexts();
+  console.log('  picker:', pickerItems.map((t) => t.trim()).join(' | '));
+  if (!pickerItems.some((t) => /Claude Code/.test(t)) || !pickerItems.some((t) => /^Auto/.test(t.trim()))) bug('FAIL', 'picker', 'picker is missing Auto or Claude Code');
+  await page.locator('.menu .mi', { hasText: 'Auto' }).first().click();
 
   await page.keyboard.press('Control+`');
   await page.waitForSelector('.xterm', { timeout: 10000 }).catch(() => bug('FAIL', 'terminal', 'terminal did not open'));
@@ -150,7 +183,7 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   if (!/smoke-42/.test(term)) bug('FAIL', 'terminal', 'command output did not appear');
   await page.screenshot({ path: `${SHOTS}/04-terminal.png` });
   await page.keyboard.press('Control+`');
-  await page.locator('.activitybar .act[data-view="chat"]').click();
+  await goPage('chat');
 
   console.log('\n=== 4. Chat round-trip ===');
   const input = page.locator('#chat-input');
@@ -176,6 +209,9 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   console.log('  horizontal overflow:', mOverflow, 'px');
   if (mOverflow > 4) bug('FAIL', 'mobile', `page overflows horizontally by ${mOverflow}px`);
 
+  await page.locator('#btn-sidepanel').click();
+  await page.waitForTimeout(300);
+  await goSettings('Resources');
   await page.locator('#btn-settings').click();
   await page.waitForTimeout(800);
   await page.screenshot({ path: `${SHOTS}/07-mobile-settings.png` });

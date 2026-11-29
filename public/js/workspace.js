@@ -22,7 +22,6 @@ function paintProject() {
   $('#project-name').textContent = p ? p.name : 'No project';
   $('#btn-project').title = p ? p.folderPath : 'Open a project folder';
   $('#explorer-title').textContent = p ? p.name : 'Explorer';
-  $('#assistant-context').textContent = p ? p.name : '';
 }
 
 export async function selectProject(id) {
@@ -36,8 +35,9 @@ export async function selectProject(id) {
   state.chatId = null;
   storage.set('projectId', state.projectId);
   paintProject();
+  state.agentSessionId = null;
   emit('project-changed', activeProject());
-  await Promise.all([loadChats(), loadTree()]);
+  await Promise.all([loadChats({ select: true }), loadTree()]);
 }
 
 export async function addProject(folderPath) {
@@ -92,43 +92,92 @@ export async function ensureGlobalSession() {
   } catch (e) { /* offline */ }
 }
 
-export async function loadChats() {
+/**
+ * The sidebar's conversation list: chats (Auto / Multi-agent) and agent conversations
+ * for this project, newest first. `select` re-opens the current one (after a project
+ * switch or at start-up); a plain refresh leaves what is on screen alone, so a finished
+ * answer keeps its live stats instead of being re-rendered from stored history.
+ */
+export async function loadChats({ select = false } = {}) {
   const list = $('#chat-list');
   if (!state.projectId) {
-    list.replaceChildren(h('button', { class: 'list-item on' }, icon('chat', 'sm'), h('span', { class: 't' }, 'Conversation'), h('span', { class: 'sub' }, 'No project')),
-      h('p', { class: 'sp-empty' }, 'Open a project folder to keep separate chats per codebase and let answers use your code.'),
+    list.replaceChildren(h('button', { class: 'list-item on' }, icon('chat', 'sm'), h('span', { class: 't' }, 'Conversation', h('span', { class: 'sub' }, 'No project'))),
+      h('p', { class: 'sp-empty' }, 'Open a project folder to keep conversations per codebase, let answers use your code, and let coding agents work in it.'),
       h('button', { class: 'btn sm', onclick: openFolder }, icon('folder-open', 'sm'), 'Open folder…'));
-    emit('chat-selected', null);
+    if (select) emit('chat-selected', null);
     return;
   }
+  const agents = await import('./agents.js');
   let chats = [];
-  try { chats = (await api(`/api/projects/${state.projectId}/chats`)).chats || []; } catch (e) { /* project vanished */ }
-  chats.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  if (!state.chatId && chats.length) state.chatId = chats[0].id;
-  list.replaceChildren(...(chats.length ? chats.map(chatRow) : [h('p', { class: 'sp-empty' }, 'No chats yet — ask something below to start one.')]));
-  emit('chat-selected', state.chatId);
+  let sessions = [];
+  [chats, sessions] = await Promise.all([
+    api(`/api/projects/${state.projectId}/chats`).then((d) => d.chats || []).catch(() => []),
+    agents.listAgentSessions(),
+  ]);
+  state.chats = chats;
+  const rows = [
+    ...chats.map((c) => ({ kind: 'chat', at: c.updatedAt || 0, c })),
+    ...sessions.map((a) => ({ kind: 'agent', at: a.updatedAt || 0, a })),
+  ].sort((x, y) => y.at - x.at);
+  if (select && !state.agentSessionId && !state.chatId && chats.length) state.chatId = [...chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id;
+  list.replaceChildren(...(rows.length ? rows.map((r) => (r.kind === 'chat' ? chatRow(r.c) : agentRow(r.a, agents)))
+    : [h('p', { class: 'sp-empty' }, 'No conversations yet. Ask something below to start one.')]));
+  if (select) {
+    if (state.agentSessionId && sessions.some((a) => a.id === state.agentSessionId)) emit('agent-session-selected', state.agentSessionId);
+    else { state.agentSessionId = null; emit('chat-selected', state.chatId); }
+  }
 }
 
+function markOn(row) { for (const r of $$('#chat-list .list-item')) r.classList.toggle('on', r === row); }
+
 function chatRow(c) {
-  const more = h('button', { class: 'icon-btn sm', title: 'More', 'aria-label': 'Chat actions' }, icon('more', 'sm'));
-  const row = h('div', { class: `list-item ${c.id === state.chatId ? 'on' : ''}`, role: 'button', tabindex: 0 },
+  const more = h('button', { class: 'icon-btn sm', title: 'More', 'aria-label': 'Conversation actions' }, icon('more', 'sm'));
+  const row = h('div', { class: `list-item ${!state.agentSessionId && c.id === state.chatId ? 'on' : ''}`, role: 'button', tabindex: 0 },
     icon('chat', 'sm'),
     h('span', { class: 't' }, c.title || 'Untitled', h('span', { class: 'sub' }, `${c.messageCount || (c.history || []).length || 0} messages · ${fmtAgo(c.updatedAt)}`)),
     h('span', { class: 'acts' }, more));
-  const select = () => { state.chatId = c.id; for (const r of $$('#chat-list .list-item')) r.classList.toggle('on', r === row); emit('chat-selected', c.id); };
+  const select = () => { state.chatId = c.id; state.agentSessionId = null; markOn(row); emit('chat-selected', c.id); emit('open-view', 'chat'); };
   row.addEventListener('click', select);
   row.addEventListener('keydown', (e) => { if (e.key === 'Enter') select(); });
   more.addEventListener('click', (e) => {
     e.stopPropagation();
     menu(more, [
       { label: 'Rename', icon: 'pencil', onclick: async () => {
-        const t = await promptDialog('Rename chat', { value: c.title || '', confirm: 'Rename' });
+        const t = await promptDialog('Rename conversation', { value: c.title || '', confirm: 'Rename' });
         if (t) { await api(`/api/projects/${state.projectId}/chats/${c.id}`, { method: 'PATCH', body: { title: t } }); loadChats(); }
       } },
       { label: 'Delete', icon: 'trash', danger: true, onclick: async () => {
-        if (!(await confirmDialog('Delete chat?', `"${c.title || 'Untitled'}" and its history will be deleted.`, { confirm: 'Delete', danger: true }))) return;
+        if (!(await confirmDialog('Delete conversation?', `"${c.title || 'Untitled'}" and its history will be deleted.`, { confirm: 'Delete', danger: true }))) return;
         await api(`/api/projects/${state.projectId}/chats/${c.id}`, { method: 'DELETE' });
-        if (state.chatId === c.id) state.chatId = null;
+        if (state.chatId === c.id) { state.chatId = null; emit('chat-selected', null); }
+        loadChats();
+      } },
+    ]);
+  });
+  return row;
+}
+
+function agentRow(a, agents) {
+  const more = h('button', { class: 'icon-btn sm', title: 'More', 'aria-label': 'Conversation actions' }, icon('more', 'sm'));
+  const name = (agents.agentCatalog().find((x) => x.id === a.agent) || {}).name || a.agent;
+  const row = h('div', { class: `list-item ${a.id === state.agentSessionId ? 'on' : ''}`, role: 'button', tabindex: 0 },
+    icon(a.status === 'running' ? 'refresh' : 'bot', `sm ${a.status === 'running' ? 'spin' : ''}`),
+    h('span', { class: 't' }, a.title, h('span', { class: 'sub' }, `${name} · ${a.turns || 0} turn${a.turns === 1 ? '' : 's'} · ${fmtAgo(a.updatedAt)}`)),
+    h('span', { class: 'acts' }, more));
+  const select = () => { markOn(row); emit('agent-session-selected', a.id); emit('open-view', 'chat'); };
+  row.addEventListener('click', select);
+  row.addEventListener('keydown', (e) => { if (e.key === 'Enter') select(); });
+  more.addEventListener('click', (e) => {
+    e.stopPropagation();
+    menu(more, [
+      { label: 'Rename', icon: 'pencil', onclick: async () => {
+        const t = await promptDialog('Rename conversation', { value: a.title || '', confirm: 'Rename' });
+        if (t) { await agents.renameAgentSession(a.id, t); loadChats(); }
+      } },
+      { label: 'Delete', icon: 'trash', danger: true, onclick: async () => {
+        if (!(await confirmDialog('Delete conversation?', `"${a.title}" leaves the list. Files the agent changed stay changed.`, { confirm: 'Delete', danger: true }))) return;
+        await agents.deleteAgentSession(a.id);
+        if (!state.agentSessionId) emit('chat-selected', state.chatId);
         loadChats();
       } },
     ]);
@@ -144,9 +193,12 @@ export async function newChat() {
     emit('chat-selected', null);
     return;
   }
-  const d = await api(`/api/projects/${state.projectId}/chats`, { method: 'POST', body: { title: 'New chat' } });
-  state.chatId = d.chat.id;
-  await loadChats();
+  // The chat is created with the first message (ensureChat), so an empty "New chat"
+  // never piles up in the list.
+  state.chatId = null;
+  state.agentSessionId = null;
+  emit('chat-selected', null);
+  loadChats();
 }
 
 /** Called by chat before the first message in a project with no chat selected. */
@@ -386,7 +438,8 @@ function setPreviewTab(tab) {
 
 export function initWorkspace() {
   $('#btn-project').addEventListener('click', (e) => projectMenu(e.currentTarget));
-  $('#btn-new-chat').addEventListener('click', () => newChat().catch((e) => toast(e.message, 'crit')));
+  on('open-folder', () => openFolder());
+  on('conversations-changed', () => loadChats());
   $('#btn-new-file').addEventListener('click', () => createEntry(false));
   $('#btn-new-folder').addEventListener('click', () => createEntry(true));
   $('#btn-refresh-tree').addEventListener('click', loadTree);

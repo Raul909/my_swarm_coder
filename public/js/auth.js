@@ -18,7 +18,7 @@ export async function loadAuth() {
 
 function paintAccountButton() {
   const u = state.auth.user;
-  $('#account-label').textContent = u ? u.username : 'Sign in';
+  $('#account-label').textContent = u ? u.username : 'Not signed in';
   const av = $('#account-avatar');
   av.replaceChildren(u ? document.createTextNode(u.username.slice(0, 1)) : icon('user', 'sm'));
 }
@@ -102,7 +102,7 @@ export async function signOut() {
   await afterAuthChange('Signed out — keys saved to your account are no longer loaded');
 }
 
-async function changePassword() {
+export async function changePassword() {
   const cur = h('input', { class: 'field', type: 'password', autocomplete: 'current-password', required: true });
   const next = h('input', { class: 'field', type: 'password', autocomplete: 'new-password', required: true, minlength: 8 });
   const error = h('p', { class: 'form-error', hidden: true });

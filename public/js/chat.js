@@ -2,10 +2,10 @@
 
 import { api, stream, state, emit, on, convoHeaders, activeProject } from './api.js';
 import { $, $$, h, icon, toast, renderMarkdown, decorateCode, fmtNum, fmtInt, fmtMs, fmtUsd, autosize, stickToBottom, storage } from './ui.js';
-import { setRouteStatus, setSpeedStatus } from './layout.js';
-import { ensureChat, loadChats, showPreview, openFolder } from './workspace.js';
+import { setRouteStatus, setSpeedStatus, setPage } from './layout.js';
+import { ensureChat, loadChats, showPreview, openFolder, newChat } from './workspace.js';
+import { isAgent, sendToAgent, stopAgent, agentBusy, agentContext, closeAgentSession, newAgentConversation, activeSkills, selectAgent } from './agents.js';
 
-let mode = storage.get('chatMode', 'simple');
 let busy = false;
 let controller = null;
 let windows = {};
@@ -19,22 +19,27 @@ let pin;
 
 // ── Models ───────────────────────────────────────────────────────────────────
 export async function loadModels() {
-  const sel = $('#model-select');
   let d;
   try { d = await api('/api/models'); } catch (e) { return; }
   state.models = d.providers;
+  if (!isAgent(state.agent)) fillModelSelect();
+  try { windows = (await api('/api/usage/context-windows')).windows || {}; } catch (e) { windows = {}; }
+}
+
+/** The model list for Auto and Multi-agent: "best for the task", or a specific model. */
+export function fillModelSelect() {
+  const sel = $('#model-select');
   const keep = storage.get('model', 'auto');
-  sel.replaceChildren(h('option', { value: 'auto' }, 'Auto — best available'));
-  for (const p of d.providers) {
-    const group = h('optgroup', { label: `${p.name}${p.agent ? ' (via Claude Code)' : ''}${p.usable ? '' : ' — cooling down'}` });
+  sel.replaceChildren(h('option', { value: 'auto' }, 'Best model for the task'));
+  for (const p of state.models || []) {
+    if (p.agent) continue;   // agents are in the picker, not here
+    const group = h('optgroup', { label: `${p.name}${p.usable ? '' : ' (cooling down)'}` });
     for (const m of p.models) {
-      group.append(h('option', { value: m.value, disabled: m.locked || undefined },
-        `${m.id}${m.locked ? ' — unavailable' : ''}`));
+      group.append(h('option', { value: m.value, disabled: m.locked || undefined }, `${m.id}${m.locked ? ' (unavailable)' : ''}`));
     }
     if (p.models.length) sel.append(group);
   }
   sel.value = [...sel.options].some((o) => o.value === keep && !o.disabled) ? keep : 'auto';
-  try { windows = (await api('/api/usage/context-windows')).windows || {}; } catch (e) { windows = {}; }
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────
@@ -42,10 +47,10 @@ function welcome() {
   const hasKeys = state.models.some((p) => p.id !== 'claude' && p.id !== 'ollama');
   const proj = activeProject();
   const cards = [];
-  if (!hasKeys) cards.push(card('key', 'Add an API key', 'Groq, Gemini, NVIDIA NIM and more — saved to your account.', () => emit('open-view', 'keys')));
-  if (!proj) cards.push(card('folder-open', 'Open a project folder', 'Answers use your codebase; chats are kept per project.', openFolder));
-  cards.push(card('bot', 'Work with Claude Code', 'Let Claude Code read, edit and run things in your project.', () => emit('open-view', 'claude')));
-  cards.push(card('terminal', 'Open a terminal', 'A real shell in your project folder.', () => emit('toggle-terminal', true)));
+  if (!hasKeys) cards.push(card('key', 'Add an API key', 'Groq, Gemini, NVIDIA NIM and more. Stored on this computer, encrypted if you sign in.', () => emit('open-view', 'keys')));
+  if (!proj) cards.push(card('folder-open', 'Open a project folder', 'Answers use your code, and coding agents can work in it.', openFolder));
+  cards.push(card('bot', 'Hand it to a coding agent', 'Claude Code, OpenCode, Gemini CLI and others, in one conversation.', () => document.querySelector('#agent-picker').click()));
+  if (cards.length < 3) cards.push(card('terminal', 'Open a terminal', 'A real shell in your project folder.', () => emit('toggle-terminal', true)));
   const prompts = [
     'Explain how this project is structured and where to start reading.',
     'Write a production-ready Express SSE endpoint with rate limiting.',
@@ -53,10 +58,10 @@ function welcome() {
   ];
   return h('div', { class: 'column welcome', style: { marginTop: '6vh' } },
     h('h1', {}, proj ? `What should we build in ${proj.name}?` : 'What should we build?'),
-    h('p', {}, 'Auto routes each request to the fastest healthy model you have keys for and fails over when one is down.'),
+    h('p', {}, 'Auto picks the model that fits each request: a fast one for quick questions, the strongest one you have for hard problems. If one is down, it moves to the next.'),
     h('div', { class: 'welcome-actions' }, cards),
-    h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '18px' } },
-      prompts.map((p) => h('button', { class: 'btn ghost', style: { justifyContent: 'flex-start', height: 'auto', padding: '7px 10px', whiteSpace: 'normal', textAlign: 'left' }, onclick: () => { $('#chat-input').value = p; $('#chat-input').dispatchEvent(new Event('input')); $('#chat-input').focus(); } }, icon('chat', 'sm'), p))));
+    h('div', { class: 'prompt-list' },
+      prompts.map((p) => h('button', { class: 'btn ghost prompt', onclick: () => { $('#chat-input').value = p; $('#chat-input').dispatchEvent(new Event('input')); $('#chat-input').focus(); } }, icon('chat', 'sm'), p))));
 }
 
 function card(ic, title, text, onclick) {
@@ -125,8 +130,17 @@ function updateContextMeter(provider, model, promptTokens) {
 }
 
 // ── History ──────────────────────────────────────────────────────────────────
+function paintChatHead() {
+  const c = (state.chats || []).find((x) => x.id === state.chatId);
+  const proj = activeProject();
+  $('#convo-head').replaceChildren(...[
+    h('span', { class: 'title' }, c ? (c.title || 'Untitled') : 'New conversation'),
+    proj ? h('span', { class: 'muted' }, proj.name) : null].filter(Boolean));
+}
+
 export async function showHistory() {
   if (busy) return;
+  paintChatHead();
   let history = [];
   try {
     if (state.projectId && state.chatId) history = (await api(`/api/projects/${state.projectId}/chats/${state.chatId}`)).chat.history || [];
@@ -145,8 +159,7 @@ export async function showHistory() {
 }
 
 // ── Sending ──────────────────────────────────────────────────────────────────
-function setBusy(b) {
-  busy = b;
+function paintSend(b) {
   const send = $('#chat-send');
   send.classList.toggle('stop', b);
   send.replaceChildren(icon(b ? 'stop' : 'send'));
@@ -154,21 +167,50 @@ function setBusy(b) {
   send.disabled = !b && !$('#chat-input').value.trim();
 }
 
+function setBusy(b) {
+  busy = b;
+  paintSend(b);
+}
+
+/** One composer for everything: the picker decides who gets the message. */
 async function send() {
   const input = $('#chat-input');
   const text = input.value.trim();
-  if (!text || busy) return;
+  if (!text || busy || agentBusy()) return;
+
+  if (isAgent(state.agent)) {
+    // Reading a chat and picking an agent: the agent conversation starts with that chat.
+    const seed = state.agentSessionId ? '' : await chatContext();
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    const sent = await sendToAgent(text, { seed });
+    if (!sent) { input.value = text; input.dispatchEvent(new Event('input')); }
+    return;
+  }
+
+  setBusy(true);
+  // Reading an agent conversation and picking Auto or Multi-agent: a new chat that
+  // starts with what the agents did, so nothing is lost.
+  let prefix = '';
+  if (state.agentSessionId) {
+    const ctx = await agentContext();
+    closeAgentSession();
+    state.chatId = null;
+    box().replaceChildren();
+    paintChatHead();
+    if (ctx) prefix = `[Context: the conversation so far with coding agents]\n${ctx}\n\n[Question]\n`;
+  }
   input.value = '';
   input.dispatchEvent(new Event('input'));
+  paintSend(true);
   if (box().querySelector('.welcome')) box().replaceChildren();
   box().append(userMsg(text));
   pin.force();
-  setBusy(true);
   controller = new AbortController();
   try {
     await ensureChat(text);
-    if (mode === 'moa') await runMoa(text);
-    else await runSimple(text);
+    if (state.agent === 'moa') await runMoa(prefix + text);
+    else await runSimple(prefix + text);
   } catch (e) {
     if (e.name !== 'AbortError') notice(e.message, 'crit');
   } finally {
@@ -177,6 +219,13 @@ async function send() {
     if (state.projectId) loadChats();
     emit('usage-changed');
   }
+}
+
+/** The chat on screen as plain text, for carrying into an agent conversation. */
+async function chatContext() {
+  const msgs = [...box().querySelectorAll('.msg')];
+  if (!msgs.length) return '';
+  return msgs.map((m) => `${m.classList.contains('user') ? 'User' : 'Assistant'}: ${(m.querySelector('.bubble, .body') || m).innerText.trim()}`).join('\n\n').slice(-8000);
 }
 
 async function runSimple(text) {
@@ -191,7 +240,7 @@ async function runSimple(text) {
   const paint = () => { frame = 0; renderAnswer(a.body, full, thinking); pin.follow(); };
   setRouteStatus({ text: 'Routing…', state: 'busy' });
   try {
-    await stream('/api/chat/stream', { message: text, mode: 'simple', model: $('#model-select').value }, (ev) => {
+    await stream('/api/chat/stream', { message: text, mode: 'simple', model: $('#model-select').value, skills: activeSkills() }, (ev) => {
       if (ev.type === 'meta') {
         route = { provider: ev.provider, model: ev.model, cached: ev.cached };
         a.head.querySelector('.route').textContent = ev.cached ? 'cache' : `${ev.provider} · ${ev.model}`;
@@ -281,27 +330,33 @@ export function initChat() {
   pin = stickToBottom(box());
   const input = $('#chat-input');
   const fit = autosize(input);
-  input.addEventListener('input', () => { if (!busy) $('#chat-send').disabled = !input.value.trim(); fit(); });
+  input.addEventListener('input', () => { if (!busy && !agentBusy()) $('#chat-send').disabled = !input.value.trim(); fit(); });
   input.addEventListener('keydown', (e) => {
     // Enter sends; Shift+Enter is a newline; never send mid-IME composition (CJK input).
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
-    else if (e.key === 'Escape' && busy) { controller?.abort(); }
+    else if (e.key === 'Escape') { if (busy) controller?.abort(); else if (agentBusy()) stopAgent(); }
   });
-  $('#chat-send').addEventListener('click', () => (busy ? controller?.abort() : send()));
-  for (const b of $$('#mode-seg button')) {
-    b.classList.toggle('on', b.dataset.mode === mode);
-    b.addEventListener('click', () => {
-      mode = b.dataset.mode;
-      storage.set('chatMode', mode);
-      for (const x of $$('#mode-seg button')) x.classList.toggle('on', x === b);
-      $('#fast-wrap').hidden = mode !== 'moa';
-    });
-  }
-  $('#fast-wrap').hidden = mode !== 'moa';
+  $('#chat-send').addEventListener('click', () => {
+    if (busy) controller?.abort();
+    else if (agentBusy()) stopAgent();
+    else send();
+  });
   $('#fast-mode').checked = storage.get('fastMoa', false);
   $('#fast-mode').addEventListener('change', (e) => storage.set('fastMoa', e.target.checked));
-  $('#model-select').addEventListener('change', (e) => storage.set('model', e.target.value));
-  on('chat-selected', () => showHistory());
+  $('#model-select').addEventListener('change', (e) => { if (!isAgent(state.agent)) storage.set('model', e.target.value); });
+  on('paint-model-select', fillModelSelect);
+  on('composer-busy', (b) => paintSend(b));
+  on('composer-send', () => send());
+  on('chat-selected', () => { closeAgentSession(); showHistory(); });
+  on('new-conversation', () => {
+    if (busy || agentBusy()) return toast('Wait for the current answer to finish, or stop it first.', 'warn');
+    setPage('chat');
+    if (isAgent(state.agent)) newAgentConversation();
+    else { closeAgentSession(); newChat().catch((e) => toast(e.message, 'crit')); }
+    $('#chat-input').focus();
+  });
   on('keys-changed', () => loadModels());
   on('auth-changed', () => loadModels().then(showHistory));
 }
+
+export { selectAgent };

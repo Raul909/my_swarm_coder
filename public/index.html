@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111110">
   <title>Swarm IDE</title>
-  <meta name="description" content="Multi-provider AI coding workbench: chat, Claude Code, a real terminal and token usage statistics.">
+  <meta name="description" content="AI coding workbench: every model and coding agent in one conversation, a real terminal, and detailed usage statistics.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%238ccf2e'/%3E%3Cpath d='M18 5 8 18h7l-1 9 10-13h-7l1-9z' fill='%230b0d06'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
   <link rel="stylesheet" href="/vendor/codemirror/lib/codemirror.css">
@@ -100,46 +100,35 @@
 
   <div class="app" id="app">
     <header class="titlebar">
-      <button class="icon-btn" id="btn-sidepanel" title="Toggle side panel (⌘B)" aria-label="Toggle side panel"><svg class="ico"><use href="#i-sidebar"/></svg></button>
+      <button class="icon-btn" id="btn-sidepanel" title="Show or hide the sidebar (⌘B)" aria-label="Toggle sidebar"><svg class="ico"><use href="#i-sidebar"/></svg></button>
       <div class="brand"><span class="brand-mark"><svg class="ico"><use href="#i-zap"/></svg></span>Swarm</div>
       <button class="btn ghost title-project" id="btn-project" title="Switch project">
         <svg class="ico"><use href="#i-files"/></svg><span class="name" id="project-name">No project</span><svg class="ico sm"><use href="#i-chev-down"/></svg>
       </button>
       <div class="spacer"></div>
-      <button class="chip usage-chip" id="chip-usage" title="Token usage today — open the dashboard">
+      <button class="chip usage-chip" id="chip-usage" title="Token usage today. Opens the dashboard.">
         <svg class="ico sm"><use href="#i-chart"/></svg><strong id="chip-tokens">0</strong><span>tokens today</span>
       </button>
       <button class="chip" id="chip-claude" title="Claude subscription usage (5-hour window)" hidden>
         <svg class="ico sm"><use href="#i-bot"/></svg><strong id="chip-claude-pct">0%</strong><span>Claude 5h</span>
       </button>
-      <button class="icon-btn" id="btn-theme" title="Toggle light / dark"><svg class="ico"><use href="#i-moon"/></svg></button>
-      <button class="btn ghost" id="btn-account" title="Account"><span class="avatar" id="account-avatar"><svg class="ico sm"><use href="#i-user"/></svg></span><span id="account-label">Sign in</span></button>
+      <button class="icon-btn" id="btn-theme" title="Light or dark"><svg class="ico"><use href="#i-moon"/></svg></button>
     </header>
 
     <div class="workbench" id="workbench">
-      <nav class="activitybar" aria-label="Views">
-        <button class="act on" data-view="chat" title="Chat (⌘1)" aria-label="Chat"><svg class="ico"><use href="#i-chat"/></svg></button>
-        <button class="act" data-view="claude" title="Claude Code (⌘2)" aria-label="Claude Code"><svg class="ico"><use href="#i-bot"/></svg></button>
-        <button class="act" data-view="files" title="Files (⌘3)" aria-label="Files"><svg class="ico"><use href="#i-files"/></svg></button>
-        <button class="act" data-view="usage" title="Usage statistics (⌘4)" aria-label="Usage"><svg class="ico"><use href="#i-chart"/></svg></button>
-        <button class="act" data-view="keys" title="API keys &amp; accounts (⌘5)" aria-label="Keys"><svg class="ico"><use href="#i-key"/></svg></button>
-        <div class="grow"></div>
-        <button class="act desk-only" id="act-terminal" title="Terminal (⌃`)" aria-label="Terminal"><svg class="ico"><use href="#i-terminal"/></svg></button>
-        <button class="act" id="btn-settings" title="Resource settings" aria-label="Settings"><svg class="ico"><use href="#i-sliders"/></svg></button>
-      </nav>
-
       <aside class="sidepanel" id="sidepanel">
+        <div class="sb-top">
+          <button class="btn block" id="btn-new-chat" title="New conversation (⌘N)"><svg class="ico sm"><use href="#i-plus"/></svg>New conversation</button>
+        </div>
+        <nav class="sb-nav" aria-label="Pages">
+          <button class="nav-item" data-page="chat" title="Chat (⌘1)"><svg class="ico"><use href="#i-chat"/></svg><span class="t">Chat</span></button>
+          <button class="nav-item" data-page="files" title="Files (⌘2)"><svg class="ico"><use href="#i-files"/></svg><span class="t">Files</span></button>
+          <button class="nav-item" data-page="usage" title="Usage (⌘3)"><svg class="ico"><use href="#i-chart"/></svg><span class="t">Usage</span></button>
+          <button class="nav-item" data-page="settings" title="Settings (⌘,)"><svg class="ico"><use href="#i-sliders"/></svg><span class="t">Settings</span></button>
+        </nav>
         <section class="sp-view" data-sp="chat">
-          <div class="sp-head"><span>Chats</span><div class="actions"><button class="icon-btn sm" id="btn-new-chat" title="New chat"><svg class="ico sm"><use href="#i-plus"/></svg></button></div></div>
+          <div class="sp-head"><span>Conversations</span></div>
           <div class="sp-section scroll-y" style="flex:1"><div class="list" id="chat-list"></div></div>
-        </section>
-        <section class="sp-view" data-sp="claude" hidden>
-          <div class="sp-head"><span>Claude Code</span><div class="actions"><button class="icon-btn sm" id="btn-new-cc" title="New Claude Code session"><svg class="ico sm"><use href="#i-plus"/></svg></button></div></div>
-          <div class="scroll-y" style="flex:1">
-            <div class="sp-section"><div class="list" id="cc-session-list"></div></div>
-            <div class="sp-section"><h4><span>Accounts</span><button class="icon-btn sm" id="btn-add-claude-account" title="Add another Claude account"><svg class="ico sm"><use href="#i-plus"/></svg></button></h4><div class="list" id="cc-account-list"></div></div>
-            <div class="sp-section"><h4><span>History in this folder</span><button class="icon-btn sm" id="btn-cc-history-refresh" title="Refresh"><svg class="ico sm"><use href="#i-refresh"/></svg></button></h4><div class="list" id="cc-history-list"></div></div>
-          </div>
         </section>
         <section class="sp-view" data-sp="files" hidden>
           <div class="sp-head"><span id="explorer-title">Explorer</span><div class="actions">
@@ -149,6 +138,10 @@
           </div></div>
           <div class="scroll-y" style="flex:1"><div class="tree" id="file-tree"></div></div>
         </section>
+        <div class="sb-foot">
+          <button class="nav-item" id="act-terminal" title="Terminal (⌃`)"><svg class="ico"><use href="#i-terminal"/></svg><span class="t">Terminal</span></button>
+          <button class="nav-item" id="btn-account" title="Your Swarm account"><span class="avatar" id="account-avatar"><svg class="ico sm"><use href="#i-user"/></svg></span><span class="t" id="account-label">Not signed in</span></button>
+        </div>
       </aside>
       <div class="resizer" data-resize="side"></div>
 
@@ -165,60 +158,38 @@
                 <div class="editor-host" id="editor-host"></div>
               </div>
               <div class="center-view" id="view-usage" hidden></div>
-              <div class="center-view" id="view-keys" hidden></div>
+              <div class="center-view" id="view-settings" hidden></div>
+              <div class="center-view" id="view-tool" hidden></div>
             </div>
           </main>
           <div class="resizer" data-resize="assist"></div>
 
           <section class="assistant full" id="assistant">
-            <div class="assistant-head">
-              <div class="seg" role="tablist" id="assistant-tabs">
-                <button class="on" data-assist="chat"><svg class="ico sm"><use href="#i-chat"/></svg>Chat</button>
-                <button data-assist="claude"><svg class="ico sm"><use href="#i-bot"/></svg>Claude Code</button>
+            <div class="convo-head" id="convo-head"></div>
+            <div class="messages" id="messages"></div>
+            <div class="messages" id="agent-messages" hidden></div>
+            <div class="composer-wrap"><div class="column">
+              <div class="composer">
+                <textarea id="chat-input" rows="1" placeholder="Ask anything, or describe what to build…" aria-label="Message"></textarea>
+                <div class="composer-bar">
+                  <button class="picker" id="agent-picker" title="Who answers: a model chosen for the task, the multi-agent pipeline, or a coding agent" aria-haspopup="menu">
+                    <svg class="ico sm" id="agent-icon"><use href="#i-zap"/></svg><span id="agent-label">Auto</span><svg class="ico sm"><use href="#i-chev-down"/></svg>
+                  </button>
+                  <select class="field" id="model-select" aria-label="Model"><option value="auto">Best model for the task</option></select>
+                  <select class="field" id="perm-select" aria-label="What the agent may do" title="What the agent may do without asking" hidden></select>
+                  <label class="switch" id="fast-wrap" hidden title="Fast multi-agent: smaller models, shorter budgets"><input type="checkbox" id="fast-mode"><span class="track"></span>Fast</label>
+                  <button class="btn ghost sm" id="skills-btn" title="Skills this conversation follows"><svg class="ico sm"><use href="#i-layers"/></svg><span id="skills-label">Skills</span></button>
+                  <div class="grow"></div>
+                  <button class="send" id="chat-send" title="Send (Enter)" disabled><svg class="ico"><use href="#i-send"/></svg></button>
+                </div>
               </div>
-              <span class="muted" id="assistant-context"></span>
-            </div>
-
-            <div class="assistant-view" id="view-chat">
-              <div class="messages" id="messages"></div>
-              <div class="composer-wrap"><div class="column">
-                <div class="composer">
-                  <textarea id="chat-input" rows="1" placeholder="Ask anything, or describe what to build…" aria-label="Message"></textarea>
-                  <div class="composer-bar">
-                    <div class="seg" id="mode-seg">
-                      <button class="on" data-mode="simple" title="One model, fastest answer">Simple</button>
-                      <button data-mode="moa" title="Planner → specialist agents → critic → aggregator"><svg class="ico sm"><use href="#i-layers"/></svg>Multi-agent</button>
-                    </div>
-                    <label class="switch" id="fast-wrap" hidden title="Fast multi-agent: smaller models, shorter budgets"><input type="checkbox" id="fast-mode"><span class="track"></span>Fast</label>
-                    <select class="field" id="model-select" aria-label="Model"><option value="auto">Auto — best available</option></select>
-                    <div class="grow"></div>
-                    <button class="send" id="chat-send" title="Send (Enter)" disabled><svg class="ico"><use href="#i-send"/></svg></button>
-                  </div>
-                </div>
-                <div class="composer-foot">
-                  <span class="ctx-meter" id="ctx-meter" title="How much of the model's context window the last request used"><span class="bar"><i style="width:0%"></i></span><span id="ctx-text">Context —</span></span>
-                  <span class="grow"></span>
-                  <span><span class="kbd">Enter</span> send · <span class="kbd">⇧ Enter</span> newline</span>
-                </div>
-              </div></div>
-            </div>
-
-            <div class="assistant-view" id="view-claude" hidden>
-              <div class="cc-head" id="cc-head"></div>
-              <div class="messages" id="cc-messages"></div>
-              <div class="composer-wrap"><div class="column">
-                <div class="composer">
-                  <textarea id="cc-input" rows="1" placeholder="Tell Claude Code what to do in this project…" aria-label="Claude Code task"></textarea>
-                  <div class="composer-bar">
-                    <select class="field" id="cc-mode" title="What Claude Code may do without asking" aria-label="Permissions"></select>
-                    <select class="field" id="cc-model" title="Model" aria-label="Claude model"></select>
-                    <div class="grow"></div>
-                    <button class="send" id="cc-send" title="Run (Enter)" disabled><svg class="ico"><use href="#i-send"/></svg></button>
-                  </div>
-                </div>
-                <div class="composer-foot"><span id="cc-foot">Runs your installed Claude Code with your own login.</span><span class="grow"></span><span><span class="kbd">Enter</span> run</span></div>
-              </div></div>
-            </div>
+              <div class="composer-foot">
+                <span class="ctx-meter" id="ctx-meter" title="How much of the model's context window the last request used"><span class="bar"><i style="width:0%"></i></span><span id="ctx-text">Context —</span></span>
+                <span id="composer-note"></span>
+                <span class="grow"></span>
+                <span><span class="kbd">Enter</span> send · <span class="kbd">⇧ Enter</span> newline</span>
+              </div>
+            </div></div>
           </section>
         </div>
 
@@ -241,7 +212,7 @@
       <span class="item" id="sb-speed" hidden></span>
       <div class="grow"></div>
       <button class="item" id="sb-mac" title="Apple Silicon governor"><svg class="ico sm"><use href="#i-cpu"/></svg><span id="sb-mac-text">—</span></button>
-      <button class="item" id="sb-keys" title="Keys"><svg class="ico sm"><use href="#i-key"/></svg><span id="sb-keys-text">—</span></button>
+      <button class="item" id="sb-keys" title="API keys"><svg class="ico sm"><use href="#i-key"/></svg><span id="sb-keys-text">—</span></button>
       <button class="item" id="sb-terminal" title="Toggle terminal (⌃`)"><svg class="ico sm"><use href="#i-terminal"/></svg>Terminal</button>
     </footer>
   </div>

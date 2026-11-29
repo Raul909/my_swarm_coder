@@ -113,7 +113,6 @@ export function openSettings() {
 
 export function initSettings() {
   const modal = $('#settings-modal');
-  $('#btn-settings').addEventListener('click', openSettings);
   $('#close-settings-modal').addEventListener('click', () => { modal.hidden = true; });
   modal.addEventListener('mousedown', (e) => { if (e.target === modal) modal.hidden = true; });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) modal.hidden = true; });

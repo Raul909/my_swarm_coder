@@ -11,6 +11,9 @@ export const state = {
   chatId: null,
   sessionId: null,
   models: [],
+  chats: [],
+  agent: 'auto',          // who answers the next message: 'auto', 'moa' or an agent id
+  agentSessionId: null,   // the agent conversation on screen, if any
   claude: { installed: false, accounts: [], defaultAccount: null },
 };
 

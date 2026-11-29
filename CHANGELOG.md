@@ -24,6 +24,14 @@ next release (see [Releases and versioning](README.md#releases-and-versioning)).
 - **Skills.** Swarm finds `SKILL.md` skills where they already live (`~/.claude/skills`,
   a project's `.claude/skills` and `.agents/skills`, folders you add) and lets you
   create your own. Skills you enable are followed by whichever agent runs the turn.
+- **A simpler workbench.** A labelled sidebar with four pages (Chat, Files, Usage,
+  Settings) replaces the icon-only activity bar, whose icons each changed a different part
+  of the screen. There is one conversation screen: the picker in the composer says who
+  answers (Auto, Multi-agent, or a coding agent), and switching mid-conversation carries
+  the conversation along in either direction. API keys, Claude accounts, coding agents,
+  skills, tools, resources and the Swarm account are all under Settings. Agent turns show
+  each step as it happens, who answered, and exact tokens and cost where the agent
+  reports them.
 - **Tools.** Add other apps you use next to your agents, such as Open Design, by name
   and address, optionally with the command that starts them; Swarm starts, stops and
   opens them for you.
@@ -61,6 +69,9 @@ next release (see [Releases and versioning](README.md#releases-and-versioning)).
   answer nobody will read.
 - Failure detection no longer mistakes an answer that mentions "failed:" for an error,
   and the pipeline history is bounded.
+- **Answers keep their stats.** In a project, every finished answer was re-drawn from the
+  stored history, which dropped its time to first token and speed.
+- On a phone-width window the sidebar is a drawer, also when a window is narrowed.
 
 ## [1.1.0] - 2026-10-04
 

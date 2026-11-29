@@ -245,7 +245,9 @@ async function main() {
     const app = [require('path').join(pub, 'app.js'), ...fs.readdirSync(require('path').join(pub, 'js')).map((f) => require('path').join(pub, 'js', f))]
       .map((f) => fs.readFileSync(f, 'utf8')).join('\n');
     const ids = ['btn-settings', 'settings-modal', 'settings-groups', 'settings-presets', 'settings-restart', 'settings-reset', 'settings-status', 'settings-machine'];
-    const absent = ids.filter(id => !html.includes(`id="${id}"`));
+    // The button that opens the panel is drawn by Settings → Resources (settings-page.js);
+    // the panel itself is static markup.
+    const absent = ids.filter(id => !html.includes(`id="${id}"`) && !app.includes(`id: '${id}'`));
     check('the panel markup exists for every id app.js binds', absent.length === 0,
       absent.length ? `missing: ${absent.join(', ')}` : `${ids.length} elements`);
     check('the panel talks to the real endpoints',

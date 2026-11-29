@@ -4,7 +4,7 @@
 
 import { api, on, emit } from './api.js';
 import { $, h, icon, toast, confirmDialog, fmtNum, fmtInt, fmtMs, fmtUsd, fmtPct, fmtAgo, debounce, storage } from './ui.js';
-import { openTab } from './layout.js';
+import { setPage } from './layout.js';
 import { stackedColumns, hbars, histogram, legend, table } from './charts.js';
 
 const RANGES = [['1h', '1 hour'], ['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days'], ['90d', '90 days']];
@@ -27,7 +27,7 @@ function bucketLabel(t, bucketMs) {
 }
 
 export function openUsage() {
-  openTab({ id: 'usage', kind: 'usage', title: 'Usage', icon: 'chart', onActivate: () => { $('#view-usage').hidden = false; visible = true; refresh(); } });
+  setPage('usage');
 }
 
 async function refresh() {
@@ -205,8 +205,9 @@ function startLive() {
 
 export function initUsage() {
   on('open-usage', openUsage);
+  on('page-usage', () => { visible = true; refresh(); });
+  on('page-changed', (p) => { visible = p === 'usage'; });
   on('usage-changed', () => { refreshChip(); refreshVisible(); });
-  on('tab-activated', (t) => { visible = t.kind === 'usage'; });
   on('theme-changed', () => { if (visible) paint(); });
   on('layout-resized', debounce(() => { if (visible) paint(); }, 150));
   refreshChip();
