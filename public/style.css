@@ -185,8 +185,6 @@ html, body { overflow: clip; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; letter-spacing: -0.01em; font-size: 13.5px; margin-right: 6px; }
 .brand-mark { width: 20px; height: 20px; border-radius: 5px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; }
 .brand-mark .ico { width: 13px; height: 13px; stroke-width: 2.4; }
-.title-project { max-width: 260px; }
-.title-project .name { overflow: hidden; text-overflow: ellipsis; }
 .titlebar .spacer { flex: 1; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px;
@@ -204,7 +202,16 @@ button.chip:hover { border-color: var(--border-2); color: var(--text); }
   background: var(--surface-1); border-right: 1px solid var(--border);
 }
 .sidepanel.collapsed { display: none; }
-.sb-top { padding: 10px 10px 6px; }
+.sb-top { display: flex; flex-direction: column; gap: 6px; padding: 10px 10px 6px; }
+.project-btn {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: var(--r); background: var(--bg);
+  color: var(--text); font-size: 13px; font-weight: 600; text-align: left;
+}
+.project-btn:hover { border-color: var(--border-2); background: var(--surface-2); }
+.project-btn .ico:first-child { color: var(--accent); }
+.project-btn .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-btn.empty { color: var(--text-2); font-weight: 500; border-style: dashed; }
 .btn.block { width: 100%; justify-content: flex-start; height: 32px; }
 .sb-nav { display: flex; flex-direction: column; gap: 1px; padding: 4px 8px 8px; border-bottom: 1px solid var(--border); }
 .nav-item {
@@ -525,6 +532,13 @@ table.data tr:hover td { background: var(--surface-2); }
 .check-row input { margin-top: 3px; accent-color: var(--accent); width: 15px; height: 15px; }
 .check-row .t { display: flex; flex-direction: column; gap: 1px; }
 .check-row .sub { font-size: 12px; color: var(--text-3); }
+.phone-card { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+.phone-card .grow { flex: 1; min-width: 240px; }
+.qr { width: 200px; height: 200px; flex: none; border-radius: var(--r); overflow: hidden; background: #fff; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.phone-addr { font-size: 15px; font-weight: 600; margin: 2px 0 8px; word-break: break-all; }
+.steps { margin: 12px 0 0; padding-left: 18px; color: var(--text-2); }
+.steps li { margin: 4px 0; }
 .tool-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .tool-frame { flex: 1; width: 100%; border: 0; background: #fff; }
 
@@ -617,7 +631,7 @@ table.data tr:hover td { background: var(--surface-2); }
   .sidepanel { position: fixed; z-index: 45; left: 0; top: var(--titlebar-h); bottom: 0; width: min(320px, 88vw); box-shadow: var(--shadow); padding-bottom: env(safe-area-inset-bottom, 0px); }
   .resizer { display: none; }
   .assistant { width: 100%; border-left: 0; }
-  .titlebar .chip.usage-chip, .titlebar .title-project .name { display: none; }
+  .titlebar .chip.usage-chip { display: none; }
   .statusbar { display: none; }
   .panel { position: fixed; z-index: 44; left: 0; right: 0; bottom: 0; height: 55vh; }
   .messages { padding: 14px 12px 8px; }

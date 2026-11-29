@@ -131,6 +131,13 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   console.log('  presets laid out in', presetLayout && presetLayout.rows, 'row(s) for', presetLayout && presetLayout.count, 'buttons');
   if (presetLayout && presetLayout.rows > 1) bug('WARN', 'settings', `presets wrap onto ${presetLayout.rows} rows on desktop`);
 
+  console.log('\n=== 2c. Folder picker ===');
+  const folderBtn = await page.locator('.sb-top #btn-project').innerText();
+  console.log('  folder button:', folderBtn.trim());
+  if (!/Open a folder|\w/.test(folderBtn)) bug('FAIL', 'project', 'no folder button at the top of the sidebar');
+  const fakeRow = await page.locator('#chat-list .list-item', { hasText: 'No project' }).count();
+  if (fakeRow) bug('FAIL', 'project', 'a placeholder conversation row is shown without a folder');
+
   console.log('\n=== 3. Pages ===');
   const navLabels = await page.locator('.sb-nav .nav-item').allInnerTexts();
   console.log('  sidebar pages:', navLabels.map((t) => t.trim()).join(', '));

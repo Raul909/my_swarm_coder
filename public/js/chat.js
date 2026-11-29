@@ -134,7 +134,7 @@ function paintChatHead() {
   const c = (state.chats || []).find((x) => x.id === state.chatId);
   const proj = activeProject();
   $('#convo-head').replaceChildren(...[
-    h('span', { class: 'title' }, c ? (c.title || 'Untitled') : 'New conversation'),
+    h('span', { class: 'title' }, c ? (c.title || 'Untitled') : (!state.projectId && box().querySelector('.msg') ? 'Conversation' : 'New conversation')),
     proj ? h('span', { class: 'muted' }, proj.name) : null].filter(Boolean));
 }
 
@@ -216,7 +216,8 @@ async function send() {
   } finally {
     setBusy(false);
     controller = null;
-    if (state.projectId) loadChats();
+    if (state.projectId) loadChats().then(paintChatHead);
+    else paintChatHead();
     emit('usage-changed');
   }
 }

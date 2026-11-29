@@ -19,8 +19,9 @@ export async function loadProjects() {
 
 function paintProject() {
   const p = activeProject();
-  $('#project-name').textContent = p ? p.name : 'No project';
-  $('#btn-project').title = p ? p.folderPath : 'Open a project folder';
+  $('#project-name').textContent = p ? p.name : 'Open a folder';
+  $('#btn-project').title = p ? p.folderPath : 'Open a folder to work in';
+  $('#btn-project').classList.toggle('empty', !p);
   $('#explorer-title').textContent = p ? p.name : 'Explorer';
 }
 
@@ -45,14 +46,19 @@ export async function addProject(folderPath) {
     const d = await api('/api/projects', { method: 'POST', body: { folderPath, name: folderPath.split(/[\\/]/).filter(Boolean).pop() } });
     await loadProjects();
     await selectProject(d.project.id);
-    toast(`Indexing ${d.project.name} for codebase-aware answers…`);
+    toast(`Reading ${d.project.name} so answers can use its code…`);
     api(`/api/projects/${d.project.id}/reindex`, { method: 'POST', body: {} })
-      .then(() => toast(`${d.project.name} indexed`, 'good')).catch(() => {});
+      .then(() => toast(`${d.project.name} is ready`, 'good')).catch(() => {});
   } catch (e) { toast(e.message, 'crit'); }
 }
 
 export async function openFolder() {
-  // Native Finder dialog on macOS; typed path everywhere else (or if it is cancelled).
+  // The desktop app's own folder chooser (macOS and Windows).
+  const { pickFolderNative } = await import('./desktop.js');
+  const native = await pickFolderNative();
+  if (native) return addProject(native);
+  if (native === null) return undefined;   // the chooser was cancelled
+  // In a browser: the server's Finder dialog on macOS; a typed path everywhere else.
   try {
     const d = await api('/api/system/pick-folder', { method: 'POST', body: {} });
     if (d.folderPath) return addProject(d.folderPath);
@@ -62,16 +68,18 @@ export async function openFolder() {
 }
 
 export function projectMenu(anchor) {
+  // Nothing to choose between yet: go straight to the folder chooser.
+  if (!state.projects.length) return openFolder();
   menu(anchor, [
-    { header: 'Projects' },
+    { header: 'Recent folders' },
     ...state.projects.map((p) => ({ label: `${p.id === state.projectId ? '✓ ' : ''}${p.name}`, icon: 'files', onclick: () => selectProject(p.id) })),
-    ...(state.projects.length ? ['sep'] : []),
+    'sep',
     { label: 'Open folder…', icon: 'folder-open', onclick: openFolder },
     ...(state.projectId ? [
-      { label: 'Re-index this project', icon: 'refresh', onclick: async () => { toast('Re-indexing…'); await api(`/api/projects/${state.projectId}/reindex`, { method: 'POST', body: {} }).catch((e) => toast(e.message, 'crit')); toast('Index updated', 'good'); } },
-      { label: 'Close project', icon: 'x', onclick: () => selectProject(null) },
-      { label: 'Remove from list', icon: 'trash', danger: true, onclick: async () => {
-        if (!(await confirmDialog('Remove project?', `"${activeProject().name}" leaves the project list with its chats and index. Files on disk are not touched.`, { confirm: 'Remove', danger: true }))) return;
+      { label: 'Read the code again', icon: 'refresh', onclick: async () => { toast(`Reading ${activeProject().name} again…`); await api(`/api/projects/${state.projectId}/reindex`, { method: 'POST', body: {} }).catch((e) => toast(e.message, 'crit')); toast('Up to date', 'good'); } },
+      { label: 'Close folder', icon: 'x', onclick: () => selectProject(null) },
+      { label: 'Remove from recent', icon: 'trash', danger: true, onclick: async () => {
+        if (!(await confirmDialog('Remove from recent folders?', `"${activeProject().name}" and its conversations leave Swarm. Files on disk are not touched.`, { confirm: 'Remove', danger: true }))) return;
         await api(`/api/projects/${state.projectId}`, { method: 'DELETE' });
         await selectProject(null); await loadProjects();
       } },
@@ -101,9 +109,7 @@ export async function ensureGlobalSession() {
 export async function loadChats({ select = false } = {}) {
   const list = $('#chat-list');
   if (!state.projectId) {
-    list.replaceChildren(h('button', { class: 'list-item on' }, icon('chat', 'sm'), h('span', { class: 't' }, 'Conversation', h('span', { class: 'sub' }, 'No project'))),
-      h('p', { class: 'sp-empty' }, 'Open a project folder to keep conversations per codebase, let answers use your code, and let coding agents work in it.'),
-      h('button', { class: 'btn sm', onclick: openFolder }, icon('folder-open', 'sm'), 'Open folder…'));
+    list.replaceChildren(h('p', { class: 'sp-empty' }, 'Conversations are kept per folder. Open one above and answers can use its code, and coding agents can work in it.'));
     if (select) emit('chat-selected', null);
     return;
   }

@@ -102,9 +102,6 @@
     <header class="titlebar">
       <button class="icon-btn" id="btn-sidepanel" title="Show or hide the sidebar (⌘B)" aria-label="Toggle sidebar"><svg class="ico"><use href="#i-sidebar"/></svg></button>
       <div class="brand"><span class="brand-mark"><svg class="ico"><use href="#i-zap"/></svg></span>Swarm</div>
-      <button class="btn ghost title-project" id="btn-project" title="Switch project">
-        <svg class="ico"><use href="#i-files"/></svg><span class="name" id="project-name">No project</span><svg class="ico sm"><use href="#i-chev-down"/></svg>
-      </button>
       <div class="spacer"></div>
       <button class="chip usage-chip" id="chip-usage" title="Token usage today. Opens the dashboard.">
         <svg class="ico sm"><use href="#i-chart"/></svg><strong id="chip-tokens">0</strong><span>tokens today</span>
@@ -118,6 +115,9 @@
     <div class="workbench" id="workbench">
       <aside class="sidepanel" id="sidepanel">
         <div class="sb-top">
+          <button class="project-btn" id="btn-project" title="Open a folder">
+            <svg class="ico"><use href="#i-folder-open"/></svg><span class="name" id="project-name">Open a folder</span><svg class="ico sm"><use href="#i-chev-down"/></svg>
+          </button>
           <button class="btn block" id="btn-new-chat" title="New conversation (⌘N)"><svg class="ico sm"><use href="#i-plus"/></svg>New conversation</button>
         </div>
         <nav class="sb-nav" aria-label="Pages">

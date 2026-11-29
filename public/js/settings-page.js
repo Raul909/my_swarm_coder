@@ -11,6 +11,7 @@ import { renderAccounts, loadAccounts } from './claude.js';
 import { loadAgents } from './agents.js';
 import { openSettings } from './settings.js';
 import { signIn, createAccount, signOut, changePassword } from './auth.js';
+import { whenDesktop } from './desktop.js';
 
 const SECTIONS = [
   ['keys', 'API keys', 'key', 'Keys for hosted models. Several keys per provider take turns.'],
@@ -18,6 +19,7 @@ const SECTIONS = [
   ['agents', 'Coding agents', 'code', 'Agents work in your project folder. Pick one in the composer; switch at any time and the next one picks up the conversation.'],
   ['skills', 'Skills', 'layers', 'Instructions a model or agent follows, in the SKILL.md format Claude Code and other agents use.'],
   ['tools', 'Tools', 'wrench', 'Other apps you use next to your agents, opened inside Swarm. Open Design, a database admin page, your docs.'],
+  ['phone', 'Phone', 'globe', 'Send tasks to this computer from your phone, with the Swarm Dispatch app or any phone browser on the same network.'],
   ['resources', 'Resources', 'gauge', 'How much of this computer Swarm may use.'],
   ['account', 'Swarm account', 'user', 'Optional. Signed in, the API keys you save are encrypted with your password.'],
 ];
@@ -40,7 +42,7 @@ export function renderSettings(want) {
       h('div', { class: 'page-head' }, h('h2', {}, meta[1]), h('span', { class: 'grow' }), actions),
       meta[3] ? h('p', { class: 'section-desc' }, meta[3]) : null,
       host))));
-  const render = { keys: renderKeys, claude: renderClaude, agents: renderAgents, skills: renderSkills, tools: renderTools, resources: renderResources, account: renderAccount }[section];
+  const render = { keys: renderKeys, claude: renderClaude, agents: renderAgents, skills: renderSkills, tools: renderTools, phone: renderPhone, resources: renderResources, account: renderAccount }[section];
   render(host, actions);
 }
 
@@ -236,6 +238,47 @@ export function openTool(t) {
         h('button', { class: 'btn sm', onclick: () => setPage('chat') }, icon('x', 'sm'), 'Close')),
       frame);
   });
+}
+
+async function renderPhone(host) {
+  const api = await whenDesktop();
+  if (!api) {
+    host.append(h('div', { class: 'card' },
+      h('h3', {}, 'Phone access is set up in the desktop app'),
+      h('p', { class: 'sub', style: { marginBottom: 0 } }, 'In Swarm IDE for Mac or Windows, turn it on here and scan the code with your phone. Running from source? Start the server with npm run dev:lan, then open this computer\'s address followed by /mobile/ on your phone.')));
+    return;
+  }
+  const st = await api.phone_status();
+  const toggle = h('input', { type: 'checkbox', checked: st.enabled || undefined, disabled: st.external || undefined });
+  toggle.addEventListener('change', async () => {
+    toggle.disabled = true;
+    toast(toggle.checked ? 'Restarting the server so phones can reach it…' : 'Restarting the server for this computer only…');
+    await api.set_phone_access(toggle.checked);
+  });
+  const rows = [
+    h('label', { class: 'switch' }, toggle, h('span', { class: 'track' }), 'Let phones on this network connect'),
+    h('p', { class: 'hint' }, st.external ? 'This window uses a server started elsewhere. Start that one with npm run dev:lan to let phones reach it.'
+      : 'Turning this on or off restarts the server, which ends open terminals and running agent turns.'),
+  ];
+  host.append(h('div', { class: 'card' }, rows));
+  if (!st.enabled) return;
+  const addr = st.addresses[0];
+  const qr = h('div', { class: 'qr', 'aria-label': `QR code for ${addr || 'this computer'}` });
+  if (st.qr) qr.innerHTML = st.qr;   // SVG made on this computer by the app, from the address above
+  host.append(h('div', { class: 'card phone-card' },
+    addr ? qr : null,
+    h('div', { class: 'grow' },
+      h('span', { class: 'label' }, 'Address'),
+      h('div', { class: 'phone-addr mono' }, addr || 'No network address found. Is this computer on Wi-Fi or Ethernet?'),
+      addr ? h('button', { class: 'btn sm', onclick: () => navigator.clipboard.writeText(addr).then(() => toast('Address copied', 'good')) }, icon('copy', 'sm'), 'Copy address') : null,
+      st.addresses.length > 1 ? h('p', { class: 'hint' }, `Also reachable at ${st.addresses.slice(1).join(', ')}`) : null,
+      h('ol', { class: 'steps' },
+        h('li', {}, 'Get the app. Android: Swarm Dispatch, the .apk on the latest release. iPhone: open the address in Safari, then Share → Add to Home Screen.'),
+        h('li', {}, 'In the app, scan this code or type the address.'),
+        h('li', {}, 'Sign in with your Swarm account.')),
+      !state.auth.hasUsers ? h('div', { class: 'notice warn', style: { margin: '10px 0 0' } }, icon('alert'), h('div', { class: 'grow' }, 'Phones have to sign in, and there is no account yet.'),
+        h('button', { class: 'btn sm', onclick: createAccount }, 'Create account')) : null,
+      st.firewallHelp ? h('p', { class: 'hint' }, st.firewallHelp) : null)));
 }
 
 function renderResources(host) {

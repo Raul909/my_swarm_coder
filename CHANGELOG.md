@@ -32,6 +32,8 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
   skills, tools, resources and the Swarm account are all under Settings. Agent turns show
   each step as it happens, who answered, and exact tokens and cost where the agent
   reports them.
+- **Phone pairing in the workbench.** Settings → Phone (and Account → Connect a Phone… in
+  the desktop app) shows the address and QR code and turns phone access on or off.
 - **Tools.** Add other apps you use next to your agents, such as Open Design, by name
   and address, optionally with the command that starts them; Swarm starts, stops and
   opens them for you.
@@ -54,6 +56,19 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
   aggregator get strong planning and reasoning models, coding sub-tasks a strong coder,
   research a fast model; Fast mode uses fast models throughout. Before, every role took
   the first reachable provider in a fixed list.
+
+- **The desktop app is the workbench in the system web view.** It used to be a separate
+  Qt Widgets app that re-implemented every screen; now the window is macOS's WebKit or
+  Windows' WebView2 showing the same workbench as the browser, with a native folder
+  chooser, menus for every page and phone pairing. No browser engine is bundled. The
+  Mac disk image went from 134 MB to 123 MB; measured idle on an M5 with the workbench
+  open, everything it runs (window, web view helpers and server) uses about 410 MB of
+  memory and about 1% of one core. Data stays where 1.x kept it. Phone access needs
+  turning on again once after updating. Windows needs the WebView2 Runtime, which
+  Windows 11 and up-to-date Windows 10 have.
+- **Open a folder from the sidebar.** The folder picker moved from the title bar to the
+  top of the sidebar, opens the folder chooser straight away when there is nothing to
+  pick from yet, and the placeholder "Conversation · No project" row is gone.
 
 ### Fixed
 
