@@ -1,0 +1,26 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "Apache-2.0",
+  "id": "swarm.goose",
+  "name": "Goose",
+  "description": "An open-source, on-machine AI agent from Block. Adds Goose to the agent picker; it runs one task per turn in your project folder.",
+  "homepage": "https://block.github.io/goose",
+  "contributes": {
+    "agents": [
+      {
+        "id": "goose",
+        "name": "Goose",
+        "command": "goose",
+        "args": [
+          "run",
+          "--text",
+          "{prompt}"
+        ],
+        "site": "https://block.github.io/goose",
+        "install": "brew install block-goose-cli",
+        "note": "Set up a model provider first by running goose configure in a terminal."
+      }
+    ]
+  }
+}

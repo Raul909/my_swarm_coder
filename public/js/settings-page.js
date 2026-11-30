@@ -38,7 +38,7 @@ const KEYWORDS = {
   claude: 'claude accounts login subscription usage limit',
   agents: 'agents coding opencode codex gemini cli custom command',
   skills: 'skills skill.md instructions prompts',
-  tools: 'tools apps open design address url',
+  tools: 'tools apps open design address url storybook jupyter prisma',
   phone: 'phone mobile qr android iphone dispatch network',
   resources: 'resources memory cpu battery preset performance threads ollama local models heap',
   account: 'account sign in sign out password encrypt',
@@ -130,7 +130,7 @@ function resetButton(actions, groups, label) {
 
 // ── Appearance ───────────────────────────────────────────────────────────────
 /** A small picture of the workbench in a theme's colors. */
-function themePreview(t) {
+export function themePreview(t) {
   const v = tokens(t);
   const line = (w, color) => h('i', { style: { width: `${w}%`, background: color } });
   return h('div', { class: 'theme-preview', style: { background: v['--bg'], borderColor: v['--border-2'] }, 'aria-hidden': 'true' },
@@ -183,7 +183,9 @@ function renderAppearance(host, actions) {
       a.followSystem ? row('Light mode theme', null, slotSelect('lightTheme', 'light', 'Theme in light mode')) : null,
       a.followSystem ? row('Dark mode theme', null, slotSelect('darkTheme', 'dark', 'Theme in dark mode')) : null,
       ...group('dark'), ...group('light'),
-      h('p', { class: 'hint', id: 'more-themes-hint' }, 'Themes you install from Extensions appear here too.')),
+      h('div', { class: 'row-actions', style: { justifyContent: 'space-between', alignItems: 'center' } },
+        h('span', { class: 'hint' }, 'Themes you install from Extensions appear here too, including VS Code color themes.'),
+        h('button', { class: 'btn sm', onclick: () => setPage('extensions', { section: 'themes' }) }, icon('puzzle', 'sm'), 'Get more themes'))),
     h('div', { class: 'card form-card' },
       h('h3', {}, 'Text and motion'),
       row('Conversation text size', 'Messages and answers in the conversation. The editor and terminal have their own size under Editor & files.',
@@ -225,6 +227,11 @@ function renderEditor(host, actions) {
       h('p', { class: 'hint' }, '.git and system files such as .DS_Store are never listed.')));
 }
 
+/** "Find more" in a section's header: the Extensions page, filtered to that kind. */
+function moreIn(category) {
+  return h('button', { class: 'btn sm', title: `${category} you can install`, onclick: () => setPage('extensions', { section: category.toLowerCase() }) }, icon('puzzle', 'sm'), `Find more`);
+}
+
 // ── Sections ─────────────────────────────────────────────────────────────────
 function renderKeys(host, actions) {
   host.append(h('div', { id: 'view-keys' }));
@@ -245,7 +252,7 @@ async function renderAgents(host, actions) {
     await loadAgents();
     renderSettings('agents');
   });
-  actions.append(refresh);
+  actions.append(refresh, moreIn('Agents'));
   const list = await loadAgents();
   const card = (a) => h('div', { class: 'card agent-card' },
     h('div', { class: 'card-head' },
@@ -255,7 +262,8 @@ async function renderAgents(host, actions) {
         h('div', { class: 'sub', style: { marginBottom: 0 } },
           a.resume === 'native' ? 'Keeps its own session between turns.' : 'Is given the conversation at the start of each turn.',
           a.models && a.models.length ? ` ${a.models.length} model${a.models.length === 1 ? '' : 's'} available.` : '',
-          a.custom && a.command ? ` Runs ${a.command}.` : '')),
+          a.custom && a.command ? ` Runs ${a.command}.` : '',
+          a.extension ? ` From the ${a.extension} extension.` : '')),
       a.site ? h('a', { class: 'btn sm ghost', href: a.site, target: '_blank', rel: 'noopener' }, 'Website', icon('external', 'sm')) : null,
       a.custom ? h('button', { class: 'icon-btn', title: `Remove ${a.name}`, onclick: async () => {
         if (!(await confirmDialog('Remove agent?', `${a.name} leaves the picker. Conversations it took part in stay.`, { confirm: 'Remove', danger: true }))) return;
@@ -304,7 +312,7 @@ async function renderSkills(host, actions) {
       renderSettings('skills');
     } catch (e) { toast(e.message, 'crit'); }
   });
-  actions.append(addFolder);
+  actions.append(addFolder, moreIn('Skills'));
 
   const groups = {};
   for (const s of d.skills) (groups[s.source] = groups[s.source] || []).push(s);
@@ -347,7 +355,8 @@ async function renderSkills(host, actions) {
     folders, create].filter(Boolean));
 }
 
-async function renderTools(host) {
+async function renderTools(host, actions) {
+  actions.append(moreIn('Tools'));
   let d = { tools: [], suggestions: [] };
   try { d = await api('/api/tools'); } catch (e) { toast(e.message, 'crit'); }
   const name = h('input', { class: 'field', placeholder: 'Open Design' });
@@ -359,7 +368,8 @@ async function renderTools(host) {
   const toolCard = (t) => h('div', { class: 'card tool-card' },
     h('div', { class: 'card-head' },
       h('span', { class: `dot ${t.up ? 'good' : ''}`, style: { marginTop: '6px' } }),
-      h('div', { class: 'grow' }, h('h3', {}, t.name), h('div', { class: 'sub mono', style: { marginBottom: 0 } }, t.url, t.up ? '' : ' · not running')),
+      h('div', { class: 'grow' }, h('h3', {}, t.name, t.extension ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, t.extension) : null),
+        h('div', { class: 'sub mono', style: { marginBottom: 0 } }, t.url, t.up ? '' : ' · not running'), t.note && !t.up ? h('div', { class: 'hint' }, t.note) : null),
       h('button', { class: 'btn sm primary', disabled: !t.up || undefined, onclick: () => openTool(t) }, icon('external', 'sm'), 'Open'),
       t.command ? h('button', { class: 'btn sm', onclick: async (e) => {
         e.currentTarget.disabled = true;
@@ -370,7 +380,7 @@ async function renderTools(host) {
         } catch (err) { toast(err.message, 'crit'); }
         renderSettings('tools');
       } }, t.startedHere ? 'Stop' : t.up ? 'Stop' : 'Start') : null,
-      h('button', { class: 'icon-btn', title: `Remove ${t.name}`, onclick: async () => {
+      t.extension ? null : h('button', { class: 'icon-btn', title: `Remove ${t.name}`, onclick: async () => {
         if (!(await confirmDialog('Remove tool?', `${t.name} leaves the list.${t.startedHere ? ' Swarm stops it too.' : ''}`, { confirm: 'Remove', danger: true }))) return;
         await api(`/api/tools/${t.id}`, { method: 'DELETE' });
         renderSettings('tools');
@@ -484,6 +494,7 @@ function renderAccount(host) {
 export function initSettingsPage() {
   on('page-settings', ({ section: s } = {}) => renderSettings(s));
   on('auth-changed', () => { if (!$('#view-settings').hidden) renderSettings(); });
+  on('themes-changed', () => { if (!$('#view-settings').hidden && section === 'appearance') renderSettings(); });
   $('#btn-account').addEventListener('click', () => setPage('settings', { section: 'account' }));
 }
 

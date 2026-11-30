@@ -76,6 +76,7 @@ app.use('/api', require('./server/routes/usage').router);
 app.use('/api', workbench.router);
 const hub = require('./server/routes/hub');
 app.use('/api', hub.router);
+app.use('/api', require('./server/routes/extensions').router);
 
 // ─── System Prompts ─────────────────────────────────────────────────────────
 const SYSTEM_PROMPTS = {

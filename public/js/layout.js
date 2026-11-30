@@ -1,11 +1,12 @@
 // ─── Workbench layout ────────────────────────────────────────────────────────
-// Four pages, named in the sidebar: Chat, Files, Usage, Settings.
+// Five pages, named in the sidebar: Chat, Files, Usage, Extensions, Settings.
 //
-//   Chat      the conversation takes the whole stage.
-//   Files     the explorer replaces the conversation list; open files appear as tabs
-//             with the conversation beside them.
-//   Usage     the dashboard, full width.
-//   Settings  keys, accounts, agents, skills, tools and resources, full width.
+//   Chat        the conversation takes the whole stage.
+//   Files       the explorer replaces the conversation list; the open folder's details
+//               and open files appear as tabs with the conversation beside them.
+//   Usage       the dashboard, full width.
+//   Extensions  themes, agents, skills and tools to install, full width.
+//   Settings    appearance, editor, keys, accounts, agents, skills, tools and resources.
 //   (Tools)   an app from Settings → Tools, with the conversation beside it.
 //
 // This replaced an icon-only activity bar whose five icons each changed a different
@@ -23,7 +24,7 @@ let activeTab = null;
 let page = 'chat';
 const mobile = window.matchMedia('(max-width: 760px)');
 
-const FULL_PAGES = { usage: '#view-usage', settings: '#view-settings' };
+const FULL_PAGES = { usage: '#view-usage', extensions: '#view-extensions', settings: '#view-settings' };
 
 // ── Theme ────────────────────────────────────────────────────────────────────
 // The theme comes from preferences (Settings → Appearance); the title-bar button opens a
@@ -84,12 +85,14 @@ function themeMenu(anchor) {
     { header: 'Light themes' }, ...themes.filter((t) => t.type === 'light').map(item),
     'sep',
     { label: `${a.followSystem ? '✓ ' : ''}Match the system's light or dark mode`, icon: 'repeat', onclick: () => setPrefs({ appearance: { followSystem: !a.followSystem, theme: now } }) },
+    { label: 'Get more themes…', icon: 'puzzle', onclick: () => setPage('extensions', { section: 'themes' }) },
     { label: 'Appearance settings…', icon: 'palette', onclick: () => setPage('settings', { section: 'appearance' }) },
   ]);
 }
 
 // ── Pages ────────────────────────────────────────────────────────────────────
 export const currentPage = () => page;
+const PAGES = ['chat', 'files', 'usage', 'extensions', 'settings'];
 
 /**
  * Show a page. `section` is passed on to the page (e.g. Settings → 'keys').
@@ -112,7 +115,7 @@ export function openView(view, opts = {}) {
   if (view === 'keys') return setPage('settings', { section: 'keys' });
   if (view === 'claude') return setPage('settings', { section: 'claude' });
   if (['agents', 'skills', 'tools', 'resources', 'account'].includes(view)) return setPage('settings', { section: view });
-  if (['chat', 'files', 'usage', 'settings'].includes(view)) return setPage(view, opts);
+  if (PAGES.includes(view)) return setPage(view, opts);
   return undefined;
 }
 
@@ -277,7 +280,8 @@ function initKeys() {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleSidebar(); }
     else if (e.ctrlKey && e.key === '`') { e.preventDefault(); emit('toggle-terminal'); }
-    else if (mod && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setPage(['chat', 'files', 'usage'][Number(e.key) - 1]); }
+    else if (mod && ['1', '2', '3', '4'].includes(e.key)) { e.preventDefault(); setPage(PAGES[Number(e.key) - 1]); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 'x') { e.preventDefault(); setPage('extensions'); }
     else if (mod && e.key === ',') { e.preventDefault(); setPage('settings'); }
     else if (mod && !e.shiftKey && e.key.toLowerCase() === 'n' && !e.altKey) { e.preventDefault(); emit('new-conversation'); }
     else if (mod && e.key.toLowerCase() === 'w' && activeTab && document.activeElement?.closest('#center')) { e.preventDefault(); closeTab(activeTab); }
@@ -305,5 +309,5 @@ export function initLayout() {
   on('open-view', (v) => openView(v));
   renderTabs();
   const saved = storage.get('page', 'chat');
-  setPage(['chat', 'files', 'usage', 'settings'].includes(saved) ? saved : 'chat');
+  setPage(PAGES.includes(saved) ? saved : 'chat');
 }

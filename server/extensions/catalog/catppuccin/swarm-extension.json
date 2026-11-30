@@ -1,0 +1,67 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.catppuccin",
+  "name": "Catppuccin",
+  "description": "Soothing pastel themes: Mocha for the dark, Latte for the light.",
+  "homepage": "https://catppuccin.com",
+  "contributes": {
+    "themes": [
+      {
+        "id": "mocha",
+        "label": "Catppuccin Mocha",
+        "type": "dark",
+        "colors": {
+          "bg": "#1e1e2e",
+          "surface1": "#181825",
+          "surface2": "#313244",
+          "surface3": "#45475a",
+          "text": "#cdd6f4",
+          "accent": "#cba6f7",
+          "link": "#89b4fa",
+          "selection": "#45475a"
+        },
+        "syntax": {
+          "keyword": "#cba6f7",
+          "function": "#89b4fa",
+          "string": "#a6e3a1",
+          "number": "#fab387",
+          "comment": "#9399b2",
+          "type": "#f9e2af",
+          "property": "#b4befe",
+          "tag": "#89b4fa",
+          "attribute": "#f9e2af",
+          "operator": "#89dceb"
+        }
+      },
+      {
+        "id": "latte",
+        "label": "Catppuccin Latte",
+        "type": "light",
+        "colors": {
+          "bg": "#eff1f5",
+          "surface1": "#f5f6f9",
+          "surface2": "#e6e9ef",
+          "surface3": "#dce0e8",
+          "text": "#4c4f69",
+          "accent": "#8839ef",
+          "accentInk": "#ffffff",
+          "link": "#1e66f5"
+        },
+        "syntax": {
+          "keyword": "#8839ef",
+          "function": "#1e66f5",
+          "string": "#40a02b",
+          "number": "#fe640b",
+          "comment": "#6c6f85",
+          "type": "#df8e1d",
+          "property": "#7287fd",
+          "tag": "#1e66f5",
+          "attribute": "#df8e1d",
+          "operator": "#04a5e5"
+        }
+      }
+    ]
+  }
+}

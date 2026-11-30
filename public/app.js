@@ -18,6 +18,7 @@ import { initUsage } from './js/usage.js';
 import { initKeys } from './js/keys.js';
 import { initSettings, openSettings } from './js/settings.js';
 import { loadPrefs } from './js/prefs.js';
+import { initExtensions, loadExtensions } from './js/extensions.js';
 
 let runtimeTimer = null;
 
@@ -54,13 +55,14 @@ async function boot() {
   initKeys();
   initSettings();
   initSettingsPage();
+  initExtensions();
   initLayout();
   $('#sb-mac').addEventListener('click', openSettings);
 
   await loadAuth();
   if (state.auth.requireLogin && !state.auth.user) return;   // the sign-in screen is showing
-  await loadPrefs();
-  emit('themes-changed');
+  // Preferences say which theme; an installed extension may provide it.
+  await Promise.all([loadPrefs(), loadExtensions()]);
 
   // The agent list asks each installed CLI for its version and models, which can take a
   // few seconds; the picker fills in when it arrives rather than holding up the page.
@@ -79,6 +81,7 @@ async function boot() {
     newConversation: () => emit('new-conversation'),
     openFolder: () => emit('open-folder'),
     page: (p) => setPage(p),
+    extensions: () => setPage('extensions'),
     settings: (section) => setPage('settings', { section }),
   };
   window.__swarmReady = true;

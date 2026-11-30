@@ -1,0 +1,28 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "Apache-2.0",
+  "id": "swarm.aider",
+  "name": "Aider",
+  "description": "AI pair programming in your terminal. Adds Aider to the agent picker; it edits files in your project folder and commits its changes with git.",
+  "homepage": "https://aider.chat",
+  "contributes": {
+    "agents": [
+      {
+        "id": "aider",
+        "name": "Aider",
+        "command": "aider",
+        "args": [
+          "--yes-always",
+          "--no-pretty",
+          "--no-stream",
+          "--message",
+          "{prompt}"
+        ],
+        "site": "https://aider.chat",
+        "install": "python -m pip install aider-install && aider-install",
+        "note": "Aider uses its own model keys (for example OPENAI_API_KEY or ANTHROPIC_API_KEY in your environment)."
+      }
+    ]
+  }
+}

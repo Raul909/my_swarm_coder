@@ -3,6 +3,8 @@
 // ─── Custom agents ───────────────────────────────────────────────────────────
 // Agents the user adds by command: a name, the program to run, and its arguments with
 // {prompt}, {cwd} and {model} placeholders, e.g. `aider --yes --message {prompt}`.
+// Agents from enabled extensions (server/extensions) are listed with them; those are
+// removed by disabling or uninstalling their extension, not here.
 
 const fs = require('fs');
 const path = require('path');
@@ -23,8 +25,12 @@ function write(list) {
 
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-function list() { return read(); }
-function get(id) { return read().find((c) => c.id === id) || null; }
+const fromExtensions = () => require('../extensions').agents();
+function list() {
+  const own = read();
+  return [...own, ...fromExtensions().filter((a) => !own.some((c) => c.id === a.id))];
+}
+function get(id) { return list().find((c) => c.id === id) || null; }
 
 function add({ name, command, args = '{prompt}', models = [] }) {
   const n = String(name || '').trim();

@@ -141,7 +141,16 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   console.log('\n=== 3. Pages ===');
   const navLabels = await page.locator('.sb-nav .nav-item').allInnerTexts();
   console.log('  sidebar pages:', navLabels.map((t) => t.trim()).join(', '));
-  if (navLabels.length !== 4) bug('FAIL', 'nav', `expected 4 labelled pages, found ${navLabels.length}`);
+  if (navLabels.length !== 5) bug('FAIL', 'nav', `expected 5 labelled pages, found ${navLabels.length}`);
+
+  await goPage('extensions');
+  await page.waitForSelector('#ext-list .ext-item', { timeout: 10000 }).catch(() => bug('FAIL', 'extensions', 'the extension list did not render'));
+  const extItems = await page.locator('#ext-list .ext-item').count();
+  console.log('  extensions listed:', extItems);
+  if (extItems < 15) bug('FAIL', 'extensions', `expected the 15 catalog extensions, found ${extItems}`);
+  const extText = await page.locator('#view-extensions').innerText();
+  if (/undefined|NaN|\[object/.test(extText)) bug('FAIL', 'extensions', 'the page shows undefined/NaN');
+  await page.screenshot({ path: `${SHOTS}/04-extensions.png` });
 
   await goPage('usage');
   await page.waitForSelector('#u-kpis .stat', { timeout: 10000 }).catch(() => bug('FAIL', 'usage', 'dashboard did not render'));
@@ -165,7 +174,18 @@ const bug = (severity, area, msg) => { findings.push({ severity, area, msg }); c
   console.log('  agent cards:', agentCards);
   if (agentCards < 3) bug('FAIL', 'agents', `expected Claude Code, OpenCode, Gemini CLI and Codex cards, found ${agentCards}`);
 
-  for (const label of ['Skills', 'Tools', 'Swarm account']) {
+  await goSettings('Appearance');
+  const themeCards = await page.locator('.theme-card').count();
+  console.log('  theme cards:', themeCards);
+  if (themeCards < 5) bug('FAIL', 'appearance', `expected the 5 built-in themes, found ${themeCards}`);
+  const before = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+  await page.locator('.theme-card', { hasText: 'High Contrast' }).click();
+  await page.waitForTimeout(300);
+  const after = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+  if (after !== '#000000' || after === before) bug('FAIL', 'appearance', `choosing High Contrast did not restyle the page (--bg ${before} → ${after})`);
+  await page.locator('.theme-card', { hasText: 'Swarm Dark' }).click();
+
+  for (const label of ['Editor & files', 'Skills', 'Tools', 'Swarm account']) {
     await goSettings(label);
     const txt = await page.locator('#view-settings').innerText();
     if (/undefined|NaN|\[object|\bnull\b/.test(txt)) bug('FAIL', 'settings', `${label} shows undefined/NaN/null`);

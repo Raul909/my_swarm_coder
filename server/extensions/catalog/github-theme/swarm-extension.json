@@ -1,0 +1,69 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.github-theme",
+  "name": "GitHub Theme",
+  "description": "Light and dark themes in the colors of GitHub's code view.",
+  "homepage": "https://primer.style/primitives",
+  "contributes": {
+    "themes": [
+      {
+        "id": "github-dark",
+        "label": "GitHub Dark",
+        "type": "dark",
+        "colors": {
+          "bg": "#0d1117",
+          "surface1": "#161b22",
+          "surface2": "#21262d",
+          "surface3": "#30363d",
+          "text": "#e6edf3",
+          "text3": "#8d96a0",
+          "accent": "#2f81f7",
+          "accentInk": "#ffffff",
+          "link": "#4493f8"
+        },
+        "syntax": {
+          "keyword": "#ff7b72",
+          "function": "#d2a8ff",
+          "string": "#a5d6ff",
+          "number": "#79c0ff",
+          "comment": "#8b949e",
+          "type": "#ffa657",
+          "property": "#79c0ff",
+          "tag": "#7ee787",
+          "attribute": "#79c0ff",
+          "operator": "#ff7b72"
+        }
+      },
+      {
+        "id": "github-light",
+        "label": "GitHub Light",
+        "type": "light",
+        "colors": {
+          "bg": "#ffffff",
+          "surface1": "#ffffff",
+          "surface2": "#f6f8fa",
+          "surface3": "#eaeef2",
+          "text": "#1f2328",
+          "text3": "#59636e",
+          "accent": "#0969da",
+          "accentInk": "#ffffff",
+          "link": "#0969da"
+        },
+        "syntax": {
+          "keyword": "#cf222e",
+          "function": "#8250df",
+          "string": "#0a3069",
+          "number": "#0550ae",
+          "comment": "#59636e",
+          "type": "#953800",
+          "property": "#0550ae",
+          "tag": "#116329",
+          "attribute": "#0550ae",
+          "operator": "#cf222e"
+        }
+      }
+    ]
+  }
+}

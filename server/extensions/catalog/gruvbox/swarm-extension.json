@@ -1,0 +1,40 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.gruvbox",
+  "name": "Gruvbox",
+  "description": "Retro groove colors: warm, earthy and easy on the eyes.",
+  "homepage": "https://github.com/morhetz/gruvbox",
+  "contributes": {
+    "themes": [
+      {
+        "id": "gruvbox-dark",
+        "label": "Gruvbox Dark",
+        "type": "dark",
+        "colors": {
+          "bg": "#282828",
+          "surface1": "#1d2021",
+          "surface2": "#3c3836",
+          "surface3": "#504945",
+          "text": "#ebdbb2",
+          "accent": "#fabd2f",
+          "link": "#83a598",
+          "selection": "#504945"
+        },
+        "syntax": {
+          "keyword": "#fb4934",
+          "function": "#b8bb26",
+          "string": "#b8bb26",
+          "number": "#d3869b",
+          "comment": "#a89984",
+          "type": "#fabd2f",
+          "property": "#83a598",
+          "tag": "#fb4934",
+          "attribute": "#8ec07c",
+          "operator": "#fe8019"
+        }
+      }
+    ]
+  }
+}

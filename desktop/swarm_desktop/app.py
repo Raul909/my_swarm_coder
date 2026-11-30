@@ -156,7 +156,9 @@ class DesktopApp:
                 MenuAction("Chat", call("window.swarmDesktop && window.swarmDesktop.page('chat')")),
                 MenuAction("Files", call("window.swarmDesktop && window.swarmDesktop.page('files')")),
                 MenuAction("Usage", call("window.swarmDesktop && window.swarmDesktop.page('usage')")),
+                MenuAction("Extensions", call("window.swarmDesktop && window.swarmDesktop.page('extensions')")),
                 MenuAction("Settings", call("window.swarmDesktop && window.swarmDesktop.page('settings')")),
+                MenuAction("Appearance and Themes", call("window.swarmDesktop && window.swarmDesktop.settings('appearance')")),
                 MenuSeparator(),
                 MenuAction("Reload", call("location.reload()")),
             ]),
@@ -194,6 +196,7 @@ class DesktopApp:
                 "chat": "!!document.querySelector('#chat-input') && !document.querySelector('#assistant').hidden",
                 "files": "!!document.querySelector('#file-tree')",
                 "usage": "document.querySelectorAll('#u-kpis .stat').length",
+                "extensions": "document.querySelectorAll('#ext-list .ext-item').length",
                 "settings": "document.querySelectorAll('.settings-nav .nav-item').length",
             }
             for page, probe in pages.items():

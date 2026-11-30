@@ -16,7 +16,7 @@ const paths = require('./paths');
 
 const FILE = () => paths.state('preferences.json');
 
-const THEME_ID = /^[a-z0-9][a-z0-9._-]{0,80}$/;
+const THEME_ID = /^[a-z0-9][a-z0-9._-]{0,160}$/;
 const oneOf = (...values) => (v) => values.includes(v);
 const num = (min, max) => (v) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 const bool = (v) => typeof v === 'boolean';

@@ -51,8 +51,14 @@ function probe(u, timeoutMs = 1500) {
   });
 }
 
+/** Your tools, then those from enabled extensions (address only: no start command). */
+function all() {
+  const own = read();
+  return [...own, ...require('../extensions').tools().filter((t) => !own.some((o) => o.id === t.id))];
+}
+
 async function list() {
-  return Promise.all(read().map(async (t) => {
+  return Promise.all(all().map(async (t) => {
     const p = procs.get(t.id);
     return {
       ...t,
@@ -100,7 +106,7 @@ function remove(id) {
 
 /** Start a tool's command and wait (up to ~20s) for its address to answer. */
 async function start(id) {
-  const t = read().find((x) => x.id === id);
+  const t = all().find((x) => x.id === id);
   if (!t) throw Object.assign(new Error('Unknown tool.'), { status: 404 });
   if (await probe(t.url)) return { up: true, already: true };
   if (!t.command) throw Object.assign(new Error(`${t.name} is not running, and no start command is set. Start it yourself, then refresh.`), { status: 400 });

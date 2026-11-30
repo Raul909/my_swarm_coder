@@ -10,6 +10,7 @@
 //   <project>/.agents/skills/*/SKILL.md  the cross-agent convention
 //   <data>/.swarm/skills/*/SKILL.md      skills created in Swarm
 //   folders you add                      e.g. a cloned skills repo
+//   enabled extensions                   e.g. the Starter Skills extension
 //
 // Enabled skills are added to the instructions a model or agent receives. Claude Code
 // already loads the first two locations itself; for it the text is still sent so a
@@ -83,6 +84,7 @@ function list(projectDir = null) {
     [path.join(os.homedir(), '.claude', 'skills'), 'Claude Code'],
     [OWN_DIR(), 'Swarm'],
     ...cfg.folders.map((f) => [f, 'Added folder']),
+    ...require('../extensions').skillDirs(),   // [folder, extension name]
   ];
   if (projectDir) {
     sources.unshift([path.join(projectDir, '.claude', 'skills'), 'This project'], [path.join(projectDir, '.agents', 'skills'), 'This project']);

@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.storybook",
+  "name": "Storybook",
+  "description": "Opens your project's Storybook next to the conversation, at its usual address.",
+  "homepage": "https://storybook.js.org",
+  "contributes": {
+    "tools": [
+      {
+        "id": "storybook",
+        "name": "Storybook",
+        "url": "http://localhost:6006",
+        "site": "https://storybook.js.org",
+        "note": "Start it in the terminal with npm run storybook, then open it from Settings \u2192 Tools."
+      }
+    ]
+  }
+}

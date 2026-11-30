@@ -1,0 +1,16 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.starter-skills",
+  "name": "Starter Skills",
+  "description": "Four everyday skills: review a change, write tests, explain a codebase, and write a commit message. Turn them on under Skills in the composer.",
+  "contributes": {
+    "skills": [
+      "skills/code-review",
+      "skills/write-tests",
+      "skills/explain-codebase",
+      "skills/commit-message"
+    ]
+  }
+}

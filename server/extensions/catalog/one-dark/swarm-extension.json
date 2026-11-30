@@ -1,0 +1,39 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.one-dark",
+  "name": "One Dark",
+  "description": "Atom's One Dark colors: soft contrast with blue functions and purple keywords.",
+  "homepage": "https://github.com/atom/atom/tree/master/packages/one-dark-syntax",
+  "contributes": {
+    "themes": [
+      {
+        "id": "one-dark",
+        "label": "One Dark",
+        "type": "dark",
+        "colors": {
+          "bg": "#282c34",
+          "surface1": "#21252b",
+          "surface2": "#2c313a",
+          "text": "#d7dae0",
+          "accent": "#61afef",
+          "link": "#61afef",
+          "selection": "#3e4451"
+        },
+        "syntax": {
+          "keyword": "#c678dd",
+          "function": "#61afef",
+          "string": "#98c379",
+          "number": "#d19a66",
+          "comment": "#7f848e",
+          "type": "#e5c07b",
+          "property": "#e06c75",
+          "tag": "#e06c75",
+          "attribute": "#d19a66",
+          "operator": "#56b6c2"
+        }
+      }
+    ]
+  }
+}

@@ -69,7 +69,7 @@ class AgentSessions {
       const models = bin ? await defs.modelsOf(id, d) : [];
       const keyMissing = d.needsKey && !registry.totalCount(d.needsKey);
       out.push({
-        id, name: d.name, custom: !!d.custom, installed: !!bin, version, resume: d.resume,
+        id, name: d.name, custom: !!d.custom && !d.extension, extension: d.extension || null, installed: !!bin, version, resume: d.resume,
         ready: !!bin && !keyMissing,
         note: !bin ? `Not installed. ${d.install || `Install "${d.bin}" and make sure it is on your PATH.`}`
           : keyMissing ? `Needs a ${d.needsKey === 'gemini' ? 'Gemini' : d.needsKey} API key (Settings → API keys).` : null,

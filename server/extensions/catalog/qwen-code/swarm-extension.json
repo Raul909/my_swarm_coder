@@ -1,0 +1,26 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "Apache-2.0",
+  "id": "swarm.qwen-code",
+  "name": "Qwen Code",
+  "description": "Qwen's command-line coding agent. Adds Qwen Code to the agent picker; it works in your project folder.",
+  "homepage": "https://github.com/QwenLM/qwen-code",
+  "contributes": {
+    "agents": [
+      {
+        "id": "qwen-code",
+        "name": "Qwen Code",
+        "command": "qwen",
+        "args": [
+          "--yolo",
+          "--prompt",
+          "{prompt}"
+        ],
+        "site": "https://github.com/QwenLM/qwen-code",
+        "install": "npm install -g @qwen-code/qwen-code",
+        "note": "Sign in or set a key the first time by running qwen in a terminal. --yolo lets it edit files without asking."
+      }
+    ]
+  }
+}

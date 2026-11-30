@@ -1,0 +1,39 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.monokai",
+  "name": "Monokai",
+  "description": "The classic Monokai colors from Sublime Text: pink keywords, green functions, yellow strings.",
+  "homepage": "https://monokai.pro",
+  "contributes": {
+    "themes": [
+      {
+        "id": "monokai",
+        "label": "Monokai",
+        "type": "dark",
+        "colors": {
+          "bg": "#272822",
+          "surface1": "#1e1f1c",
+          "surface2": "#3e3d32",
+          "text": "#f8f8f2",
+          "accent": "#a6e22e",
+          "link": "#66d9ef",
+          "selection": "#49483e"
+        },
+        "syntax": {
+          "keyword": "#f92672",
+          "function": "#a6e22e",
+          "string": "#e6db74",
+          "number": "#ae81ff",
+          "comment": "#8f8a75",
+          "type": "#66d9ef",
+          "property": "#fd971f",
+          "tag": "#f92672",
+          "attribute": "#a6e22e",
+          "operator": "#f92672"
+        }
+      }
+    ]
+  }
+}

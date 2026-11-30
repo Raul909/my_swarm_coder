@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "BSD-3-Clause",
+  "id": "swarm.jupyter",
+  "name": "JupyterLab",
+  "description": "Opens JupyterLab next to the conversation, at its usual address.",
+  "homepage": "https://jupyter.org",
+  "contributes": {
+    "tools": [
+      {
+        "id": "jupyterlab",
+        "name": "JupyterLab",
+        "url": "http://localhost:8888/lab",
+        "site": "https://jupyter.org",
+        "note": "Start it in the terminal with jupyter lab --no-browser, then open it from Settings \u2192 Tools. It may ask for the token it printed."
+      }
+    ]
+  }
+}

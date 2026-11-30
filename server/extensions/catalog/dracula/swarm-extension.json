@@ -1,0 +1,39 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.dracula",
+  "name": "Dracula",
+  "description": "The Dracula palette: purple, pink and green on a dark blue-gray.",
+  "homepage": "https://draculatheme.com",
+  "contributes": {
+    "themes": [
+      {
+        "id": "dracula",
+        "label": "Dracula",
+        "type": "dark",
+        "colors": {
+          "bg": "#282a36",
+          "surface1": "#21222c",
+          "surface2": "#343746",
+          "text": "#f8f8f2",
+          "accent": "#bd93f9",
+          "link": "#8be9fd",
+          "selection": "#44475a"
+        },
+        "syntax": {
+          "keyword": "#ff79c6",
+          "function": "#50fa7b",
+          "string": "#f1fa8c",
+          "number": "#bd93f9",
+          "comment": "#8a96c4",
+          "type": "#8be9fd",
+          "property": "#66d9ef",
+          "tag": "#ff79c6",
+          "attribute": "#50fa7b",
+          "operator": "#ff79c6"
+        }
+      }
+    ]
+  }
+}

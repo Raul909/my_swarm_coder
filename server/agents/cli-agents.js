@@ -242,6 +242,11 @@ function customDefinition(c) {
       .replace('{prompt}', () => prompt).replace('{cwd}', () => cwd).replace('{model}', () => model || '')),
     parse: parseGeneric,
     models: c.models || [],
+    // From an extension: where it came from, and how to get the program.
+    extension: c.extension || null,
+    install: c.install || undefined,
+    site: c.site || undefined,
+    note: c.note || undefined,
   };
 }
 

@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "Apache-2.0",
+  "id": "swarm.prisma-studio",
+  "name": "Prisma Studio",
+  "description": "Opens Prisma Studio, a visual editor for your database, next to the conversation.",
+  "homepage": "https://www.prisma.io/studio",
+  "contributes": {
+    "tools": [
+      {
+        "id": "prisma-studio",
+        "name": "Prisma Studio",
+        "url": "http://localhost:5555",
+        "site": "https://www.prisma.io/studio",
+        "note": "Start it in your project with npx prisma studio --browser none, then open it from Settings \u2192 Tools."
+      }
+    ]
+  }
+}

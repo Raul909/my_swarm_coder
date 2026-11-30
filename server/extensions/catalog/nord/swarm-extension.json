@@ -1,0 +1,39 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "MIT",
+  "id": "swarm.nord",
+  "name": "Nord",
+  "description": "An arctic, north-bluish palette: Polar Night backgrounds with Frost and Aurora accents.",
+  "homepage": "https://www.nordtheme.com",
+  "contributes": {
+    "themes": [
+      {
+        "id": "nord",
+        "label": "Nord",
+        "type": "dark",
+        "colors": {
+          "bg": "#2e3440",
+          "surface1": "#3b4252",
+          "surface2": "#434c5e",
+          "text": "#eceff4",
+          "accent": "#88c0d0",
+          "link": "#88c0d0",
+          "selection": "#434c5e"
+        },
+        "syntax": {
+          "keyword": "#81a1c1",
+          "function": "#88c0d0",
+          "string": "#a3be8c",
+          "number": "#b48ead",
+          "comment": "#8a95aa",
+          "type": "#8fbcbb",
+          "property": "#8fbcbb",
+          "tag": "#81a1c1",
+          "attribute": "#8fbcbb",
+          "operator": "#81a1c1"
+        }
+      }
+    ]
+  }
+}
