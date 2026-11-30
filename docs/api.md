@@ -36,6 +36,17 @@ Part of [Swarm IDE](../README.md). Every endpoint the workbench, the desktop app
 | `/api/agents/sessions` | `GET` / `POST` / `PATCH` / `DELETE` | Agent conversations; `POST …/:id/messages` streams a turn (`agent` hands over), `…/:id/stop` |
 | `/api/skills` | `GET` / `POST` / `DELETE` | `SKILL.md` skills visible to a project; create one; `…/folders` adds or removes a folder |
 | `/api/tools` | `GET` / `POST` / `DELETE` | Tools (other apps by address); `…/:id/start` and `…/:id/stop` run their start command |
+| `/api/projects/:id/dir?path=` | `GET` | One folder's entries: name, kind, size, date, item count, `hidden` and `ignored` flags |
+| `/api/projects/:id/stat?path=` | `GET` | One file or folder in detail: location, size, lines, created, modified, permissions |
+| `/api/projects/:id/summary?path=` | `GET` | Totals for a folder and everything in it: files, folders, bytes, kinds, newest, largest |
+| `/api/projects/:id/find?q=` | `GET` | Files and folders whose name (or path, with a `/`) contains the query |
+| `/api/projects/:id/reveal` | `POST` | Show a path in Finder or File Explorer (from this computer only) |
+| `/api/preferences` | `GET` / `PUT` | Theme, text sizes, editor, terminal and explorer options; `…/reset` |
+| `/api/extensions` | `GET` | Every extension (catalog and installed) and the themes enabled ones add; `…/:id` adds its README |
+| `/api/extensions/:id/install` · `/enable` | `POST` | Install from the catalog · enable or disable (`{ enabled }`) |
+| `/api/extensions/:id` | `DELETE` | Uninstall |
+| `/api/extensions/install` | `POST` | Install from `{ folder }`, `{ git }` or `{ openvsx: { namespace, name } }`; `…/install-vsix` takes a `.vsix` as the body |
+| `/api/extensions/marketplace?q=` | `GET` | Color themes on Open VSX |
 
 ## Per-request headers
 

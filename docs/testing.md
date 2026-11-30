@@ -3,8 +3,13 @@
 Part of [Swarm IDE](../README.md). What each check proves, and the numbers it measured.
 
 ```bash
-npm run check              # everything below except ui:check: 243 checks + the version check
+npm run check              # everything below except ui:check: 315 checks + the version check
 npm run settings:check     # clamping, precedence, presets, and that settings reach code (43)
+npm run prefs:check        # theme and editor preferences: schema checks, partial updates (8)
+npm run files:check        # explorer: any depth, hidden/generated flags, path checks,
+                           # folder totals and name search                              (24)
+npm run ext:check          # extensions: catalog, install/disable/uninstall, what they add,
+                           # manifest checks, VS Code theme conversion, .vsix           (40)
 npm run mac:check          # QoS reaches E-cores, containment enforced, sampler cost   (9)
 npm run routing:check      # breaker, lockout, scoring, strategies, TTFT budget       (38)
 npm run compression:check  # compression safety first, ratios second                  (23)

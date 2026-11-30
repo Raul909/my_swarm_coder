@@ -10,6 +10,47 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
 
 ## [Unreleased]
 
+### Added
+
+- **Extensions.** A new Extensions page in the sidebar (⌘4 or ⇧⌘X, and View → Extensions
+  in the desktop app) to find, install, disable and uninstall add-ons, as in VS Code,
+  Antigravity or Sublime Text. An extension adds color themes, coding agents, skills or
+  tools, and they appear where the built-in ones do. The catalog that ships with Swarm
+  has Dracula, Nord, Monokai, GitHub, One Dark, Tokyo Night, Catppuccin and Gruvbox
+  themes, the Aider, Goose and Qwen Code agents, a Starter Skills pack, and Storybook,
+  JupyterLab and Prisma Studio tools. Extensions also install from a folder, a Git
+  repository or a `.vsix` file. VS Code color themes are converted when they are
+  installed, and **VS Code themes** searches Open VSX for more. See
+  [docs/extensions.md](docs/extensions.md).
+- **Themes and appearance.** Settings → Appearance has a theme gallery (Swarm Dark and
+  Light, Solarized Dark and Light, High Contrast, and any installed theme). The theme
+  can follow the system's light or dark mode, with one theme for each. It also sets the
+  conversation's text size and can reduce motion. The theme colors the editor, code in
+  answers and the terminal too. The title-bar button opens a list of themes.
+- **Editor & files settings.** Editor font, size, tab size, spaces or tabs, line
+  wrapping, line numbers, current-line highlight and auto-save; the terminal's font size
+  and cursor; what the file explorer shows. A search box finds any setting. Preferences
+  are kept by the server, so the desktop app and a browser use the same ones.
+- **Folder details.** With no file open, the Files page shows the open folder: breadcrumbs,
+  every entry with its kind, size and date (sortable), totals for everything inside it,
+  a breakdown by kind and its largest files. Any file or folder has Properties (location,
+  size, lines, created, modified, permissions). The explorer has a box to find a file by
+  name, right-click menus, Copy relative path, Show in Finder / File Explorer, Collapse
+  all, arrow-key navigation and file icons tinted by language. The editor bar shows the
+  language, line count and cursor position.
+
+### Changed
+
+- **The file explorer shows the whole project.** It loads each folder when you open it,
+  so folders at any depth can be opened; before, anything deeper than four levels showed
+  up empty. Hidden files and folders (`.github`, `.env`, `.claude`) are shown, and
+  generated folders (`node_modules`, `dist`, `.venv`) are shown dimmed. `.git` and
+  `.DS_Store` are never listed. Settings → Editor & files changes what is shown.
+
+### Fixed
+
+- A long project name no longer pushes the explorer's buttons out of view.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

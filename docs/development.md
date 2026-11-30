@@ -57,6 +57,7 @@ without releasing anything.
 | Path | What is there |
 |---|---|
 | `server.js`, `server/` | The server: gateway, router, agents, accounts, terminals, usage |
+| `server/extensions/` | Extensions, and the catalog that ships with Swarm · [docs](extensions.md) |
 | `public/` | The workbench, and the phone page in `public/mobile/` |
 | `desktop/` | The desktop app and its packaging · [README](../desktop/README.md) |
 | `mobile/` | Swarm Dispatch, the phone app (Flutter) · [README](../mobile/README.md) |

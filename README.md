@@ -21,6 +21,14 @@ on your computer, with your own keys and logins.
   the history.
 - Skills in the `SKILL.md` format, and other apps (such as Open Design) opened next to
   the conversation.
+- Extensions, as in VS Code: color themes, coding agents, skills and tools, from Swarm's
+  catalog, from a folder, a Git repository or a `.vsix` file. VS Code color themes work
+  too, including ones found on Open VSX. See [docs/extensions.md](docs/extensions.md).
+- Themes and settings: a theme gallery that can follow your system's light or dark mode,
+  plus settings for the editor, terminal and file explorer. Settings has a search box.
+- A file explorer that shows every folder, however deep, including hidden ones such as
+  `.github`. Each folder can be seen in detail: sizes, dates, what kinds of files it
+  holds, and its largest files. Find a file by name, and see any file's properties.
 - A terminal, a file editor, and a phone app to send tasks from your phone.
 
 ![Usage page](docs/images/usage.png)
@@ -45,6 +53,8 @@ choose Open (Mac), or choose More info → Run anyway (Windows).
 2. Open the folder you work in, from the top of the sidebar.
 3. Ask. The menu under the message box chooses who answers: Auto, Multi-agent, or a
    coding agent.
+4. Optional: pick a theme in Settings → Appearance, or install more themes, agents and
+   skills from Extensions in the sidebar.
 
 Coding agents need to be installed on your computer. Gemini CLI also needs a Gemini API
 key, because Google no longer accepts personal Google sign-ins for it.
