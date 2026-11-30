@@ -16,6 +16,7 @@ import { initTerminal } from './js/terminal.js';
 import { initUsage } from './js/usage.js';
 import { initKeys } from './js/keys.js';
 import { initSettings, openSettings } from './js/settings.js';
+import { loadPrefs } from './js/prefs.js';
 
 let runtimeTimer = null;
 
@@ -56,6 +57,8 @@ async function boot() {
 
   await loadAuth();
   if (state.auth.requireLogin && !state.auth.user) return;   // the sign-in screen is showing
+  await loadPrefs();
+  emit('themes-changed');
 
   // The agent list asks each installed CLI for its version and models, which can take a
   // few seconds; the picker fills in when it arrives rather than holding up the page.

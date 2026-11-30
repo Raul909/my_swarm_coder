@@ -1,7 +1,8 @@
 // ─── Settings ────────────────────────────────────────────────────────────────
-// Everything that configures Swarm, in one page: API keys, Claude accounts, coding
-// agents, skills, tools, resources and the Swarm account. Before, these were spread
-// over a Keys tab, the Claude Code side panel, a sliders icon and the account menu.
+// Everything that configures Swarm, in one page: appearance, the editor, API keys,
+// Claude accounts, coding agents, skills, tools, resources and the Swarm account. Before,
+// these were spread over a Keys tab, the Claude Code side panel, a sliders icon and the
+// account menu. The search box above the sections finds a setting by what it is called.
 
 import { api, state, on } from './api.js';
 import { $, h, icon, toast, confirmDialog, promptDialog, storage } from './ui.js';
@@ -12,8 +13,13 @@ import { loadAgents } from './agents.js';
 import { openSettings } from './settings.js';
 import { signIn, createAccount, signOut, changePassword } from './auth.js';
 import { whenDesktop } from './desktop.js';
+import { getPrefs, setPrefs, resetPrefs, EDITOR_FONTS, fontInstalled } from './prefs.js';
+import { allThemes, currentThemeDef, tokens, systemIsLight } from './themes.js';
+import { chooseTheme } from './layout.js';
 
 const SECTIONS = [
+  ['appearance', 'Appearance', 'palette', 'The color theme and text size. Changes apply at once, on every window and the desktop app.'],
+  ['editor', 'Editor & files', 'code', 'How the file editor and the terminal behave.'],
   ['keys', 'API keys', 'key', 'Keys for hosted models. Several keys per provider take turns.'],
   ['claude', 'Claude accounts', 'bot', null],
   ['agents', 'Coding agents', 'code', 'Agents work in your project folder. Pick one in the composer; switch at any time and the next one picks up the conversation.'],
@@ -24,17 +30,46 @@ const SECTIONS = [
   ['account', 'Swarm account', 'user', 'Optional. Signed in, the API keys you save are encrypted with your password.'],
 ];
 
-let section = storage.get('settingsSection', 'keys');
+// Words each section answers to in the settings search.
+const KEYWORDS = {
+  appearance: 'theme color colour dark light mode system appearance text size font chat motion animation solarized contrast',
+  editor: 'editor font size tab spaces indent wrap line numbers active line auto save autosave terminal cursor blink explorer files folders hidden dotfiles node_modules generated sizes details',
+  keys: 'api keys provider groq nvidia nim openai gemini openrouter mistral deepseek anthropic',
+  claude: 'claude accounts login subscription usage limit',
+  agents: 'agents coding opencode codex gemini cli custom command',
+  skills: 'skills skill.md instructions prompts',
+  tools: 'tools apps open design address url',
+  phone: 'phone mobile qr android iphone dispatch network',
+  resources: 'resources memory cpu battery preset performance threads ollama local models heap',
+  account: 'account sign in sign out password encrypt',
+};
+
+let section = storage.get('settingsSection', 'appearance');
+let query = '';
 
 export function renderSettings(want) {
   if (want && SECTIONS.some((s) => s[0] === want)) section = want;
   storage.set('settingsSection', section);
   const meta = SECTIONS.find((s) => s[0] === section) || SECTIONS[0];
-  const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' }, SECTIONS.map(([id, label, ic]) => {
-    const b = h('button', { class: `nav-item ${id === section ? 'on' : ''}` }, icon(ic), h('span', { class: 't' }, label));
+  const matches = (id, label) => !query || `${label} ${KEYWORDS[id] || ''}`.toLowerCase().includes(query.toLowerCase());
+  const navButtons = SECTIONS.map(([id, label, ic]) => {
+    const b = h('button', { class: `nav-item ${id === section ? 'on' : ''}`, hidden: !matches(id, label) }, icon(ic), h('span', { class: 't' }, label));
+    b.dataset.section = id;
     b.addEventListener('click', () => renderSettings(id));
     return b;
-  }));
+  });
+  const search = h('input', { class: 'field settings-search', type: 'search', placeholder: 'Search settings', value: query, 'aria-label': 'Search settings', spellcheck: 'false' });
+  const none = h('p', { class: 'sp-empty', hidden: navButtons.some((b) => !b.hidden) }, 'No setting by that name.');
+  search.addEventListener('input', () => {
+    query = search.value.trim();
+    for (const b of navButtons) b.hidden = !matches(b.dataset.section, b.textContent);
+    none.hidden = navButtons.some((b) => !b.hidden);
+  });
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { const first = navButtons.find((b) => !b.hidden); if (first) renderSettings(first.dataset.section); }
+    if (e.key === 'Escape' && search.value) { e.stopPropagation(); search.value = ''; search.dispatchEvent(new Event('input')); }
+  });
+  const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' }, search, navButtons, none);
   const host = h('div', { class: 'settings-body' });
   const actions = h('div', { class: 'head-actions' });
   $('#view-settings').replaceChildren(h('div', { class: 'settings-page' }, nav,
@@ -42,8 +77,146 @@ export function renderSettings(want) {
       h('div', { class: 'page-head' }, h('h2', {}, meta[1]), h('span', { class: 'grow' }), actions),
       meta[3] ? h('p', { class: 'section-desc' }, meta[3]) : null,
       host))));
-  const render = { keys: renderKeys, claude: renderClaude, agents: renderAgents, skills: renderSkills, tools: renderTools, phone: renderPhone, resources: renderResources, account: renderAccount }[section];
+  const render = { appearance: renderAppearance, editor: renderEditor, keys: renderKeys, claude: renderClaude, agents: renderAgents, skills: renderSkills, tools: renderTools, phone: renderPhone, resources: renderResources, account: renderAccount }[section];
   render(host, actions);
+}
+
+// ── Controls ─────────────────────────────────────────────────────────────────
+/** One setting: its name and help on the left, the control on the right. */
+function row(name, help, control) {
+  return h('div', { class: 'setting-row' },
+    h('div', {}, h('div', { class: 'setting-name' }, name), help ? h('div', { class: 'setting-help' }, help) : null),
+    h('div', { class: 'setting-control' }, control));
+}
+
+function toggle(group, key, label = '') {
+  const input = h('input', { type: 'checkbox', checked: getPrefs()[group][key] || undefined, 'aria-label': label || key });
+  input.addEventListener('change', () => setPrefs({ [group]: { [key]: input.checked } }));
+  return h('label', { class: 'switch' }, input, h('span', { class: 'track' }));
+}
+
+function select(group, key, options, label) {
+  const cur = getPrefs()[group][key];
+  const el = h('select', { class: 'field', 'aria-label': label },
+    options.map(([v, text]) => h('option', { value: String(v), selected: v === cur || undefined }, text)));
+  el.addEventListener('change', () => {
+    const opt = options.find(([v]) => String(v) === el.value);
+    setPrefs({ [group]: { [key]: opt ? opt[0] : el.value } });
+  });
+  return el;
+}
+
+function segmented(group, key, options, label) {
+  const cur = getPrefs()[group][key];
+  const wrap = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label });
+  for (const [v, text] of options) {
+    const b = h('button', { type: 'button', class: v === cur ? 'on' : '', role: 'radio', 'aria-checked': String(v === cur) }, text);
+    b.addEventListener('click', () => {
+      setPrefs({ [group]: { [key]: v } });
+      for (const x of wrap.children) { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', String(x === b)); }
+    });
+    wrap.append(b);
+  }
+  return wrap;
+}
+
+function resetButton(actions, groups, label) {
+  actions.append(h('button', { class: 'btn sm ghost', title: `Put ${label} back to how Swarm comes`, onclick: async () => {
+    for (const g of groups) await resetPrefs(g);
+    renderSettings();
+    toast(`${label[0].toUpperCase()}${label.slice(1)} reset.`, 'good');
+  } }, icon('refresh', 'sm'), 'Reset'));
+}
+
+// ── Appearance ───────────────────────────────────────────────────────────────
+/** A small picture of the workbench in a theme's colors. */
+function themePreview(t) {
+  const v = tokens(t);
+  const line = (w, color) => h('i', { style: { width: `${w}%`, background: color } });
+  return h('div', { class: 'theme-preview', style: { background: v['--bg'], borderColor: v['--border-2'] }, 'aria-hidden': 'true' },
+    h('div', { class: 'tp-side', style: { background: v['--surface-1'], borderColor: v['--border'] } },
+      h('i', { style: { background: v['--accent'] } }), line(70, v['--text-3']), line(55, v['--text-3']), line(62, v['--text-3'])),
+    h('div', { class: 'tp-code' },
+      h('div', {}, line(18, v['--syn-keyword']), line(30, v['--syn-function']), line(14, v['--syn-operator'])),
+      h('div', {}, line(10, 'transparent'), line(22, v['--syn-property']), line(34, v['--syn-string'])),
+      h('div', {}, line(10, 'transparent'), line(16, v['--syn-number']), line(28, v['--syn-type'])),
+      h('div', {}, line(46, v['--syn-comment'])),
+      h('div', { class: 'tp-btn', style: { background: v['--accent'] } })));
+}
+
+function renderAppearance(host, actions) {
+  resetButton(actions, ['appearance'], 'appearance');
+  const a = getPrefs().appearance;
+  const shown = currentThemeDef();
+  const themes = allThemes();
+
+  const slotSelect = (key, type, label) => {
+    const el = h('select', { class: 'field', 'aria-label': label },
+      themes.filter((t) => (t.type === 'light') === (type === 'light')).map((t) => h('option', { value: t.id, selected: t.id === a[key] || undefined }, t.label)));
+    el.addEventListener('change', () => { setPrefs({ appearance: { [key]: el.value } }); renderSettings('appearance'); });
+    return el;
+  };
+  const follow = h('input', { type: 'checkbox', checked: a.followSystem || undefined, 'aria-label': 'Match the system' });
+  follow.addEventListener('change', () => { setPrefs({ appearance: { followSystem: follow.checked, theme: shown.id } }); renderSettings('appearance'); });
+
+  const card = (t) => {
+    const on = t.id === shown.id;
+    const slot = a.followSystem && (t.id === a.lightTheme || t.id === a.darkTheme) ? (t.type === 'light' ? 'When light' : 'When dark') : null;
+    const b = h('button', { class: `theme-card ${on ? 'on' : ''}`, type: 'button', 'aria-pressed': String(on), title: `Use ${t.label}` },
+      themePreview(t),
+      h('span', { class: 'tc-name' }, t.label, on ? icon('check', 'sm') : null),
+      h('span', { class: 'tc-sub' }, `${t.type === 'light' ? 'Light' : 'Dark'} · ${t.source || 'Built in'}${slot && !on ? ` · ${slot}` : ''}`));
+    b.addEventListener('click', () => { chooseTheme(t.id); renderSettings('appearance'); });
+    return b;
+  };
+  const group = (type) => {
+    const list = themes.filter((t) => (t.type === 'light') === (type === 'light'));
+    return list.length ? [h('h4', { class: 'theme-group' }, type === 'light' ? 'Light themes' : 'Dark themes'), h('div', { class: 'theme-grid' }, list.map(card))] : [];
+  };
+
+  host.append(
+    h('div', { class: 'card form-card' },
+      h('h3', {}, 'Color theme'),
+      h('p', { class: 'sub' }, `Showing ${shown.label}. Click a theme to use it.`),
+      row('Match the system', `Use one theme while ${navigator.platform.includes('Mac') ? 'macOS' : 'the system'} is in light mode and another in dark mode. It is in ${systemIsLight() ? 'light' : 'dark'} mode now.`,
+        h('label', { class: 'switch' }, follow, h('span', { class: 'track' }))),
+      a.followSystem ? row('Light mode theme', null, slotSelect('lightTheme', 'light', 'Theme in light mode')) : null,
+      a.followSystem ? row('Dark mode theme', null, slotSelect('darkTheme', 'dark', 'Theme in dark mode')) : null,
+      ...group('dark'), ...group('light'),
+      h('p', { class: 'hint', id: 'more-themes-hint' }, 'Themes you install from Extensions appear here too.')),
+    h('div', { class: 'card form-card' },
+      h('h3', {}, 'Text and motion'),
+      row('Conversation text size', 'Messages and answers in the conversation. The editor and terminal have their own size under Editor & files.',
+        segmented('appearance', 'chatFontSize', [[13, 'Small'], [14, 'Default'], [16, 'Large'], [18, 'Larger']], 'Conversation text size')),
+      row('Reduce motion', 'Turn off animations such as spinners sliding and panels easing in.', toggle('appearance', 'reduceMotion', 'Reduce motion'))));
+}
+
+// ── Editor & files ───────────────────────────────────────────────────────────
+const SIZES = [11, 12, 12.5, 13, 14, 15, 16, 18, 20, 22];
+
+function renderEditor(host, actions) {
+  resetButton(actions, ['editor', 'terminal'], 'the editor and terminal settings');
+  const fonts = Object.entries(EDITOR_FONTS).map(([id, f]) => [id, fontInstalled(f.family) ? f.label : `${f.label} (not installed)`]);
+  const sample = h('pre', { class: 'editor-sample', 'aria-label': 'Preview' },
+    h('span', { class: 'syn-keyword' }, 'export function '), h('span', { class: 'syn-function' }, 'greet'), '(name) {\n',
+    '  ', h('span', { class: 'syn-comment' }, '// Settings apply to every open file'), '\n',
+    '  ', h('span', { class: 'syn-keyword' }, 'return '), h('span', { class: 'syn-string' }, '`Hello, ${name}`'), ';\n}');
+  host.append(
+    h('div', { class: 'card form-card' },
+      h('h3', {}, 'Editor'),
+      sample,
+      row('Font', 'Fonts marked "not installed" fall back to the system\'s monospaced font. The terminal uses the same font.', select('editor', 'fontFamily', fonts, 'Editor font')),
+      row('Font size', null, select('editor', 'fontSize', SIZES.map((n) => [n, `${n} px`]), 'Editor font size')),
+      row('Tab size', 'Spaces per indentation level.', segmented('editor', 'tabSize', [[2, '2'], [4, '4'], [8, '8']], 'Tab size')),
+      row('Indent with', 'What the Tab key inserts.', segmented('editor', 'insertSpaces', [[true, 'Spaces'], [false, 'Tabs']], 'Indent with')),
+      row('Wrap long lines', 'Fit long lines to the width of the editor instead of scrolling sideways.', toggle('editor', 'wordWrap', 'Wrap long lines')),
+      row('Line numbers', null, toggle('editor', 'lineNumbers', 'Line numbers')),
+      row('Highlight the current line', null, toggle('editor', 'highlightActiveLine', 'Highlight the current line')),
+      row('Auto-save', 'Save files without pressing ⌘S.', select('editor', 'autoSave', [['off', 'Off'], ['afterDelay', 'A second after you stop typing'], ['onFocusChange', 'When you leave the editor']], 'Auto-save'))),
+    h('div', { class: 'card form-card' },
+      h('h3', {}, 'Terminal'),
+      row('Font size', null, select('terminal', 'fontSize', SIZES.map((n) => [n, `${n} px`]), 'Terminal font size')),
+      row('Blinking cursor', null, toggle('terminal', 'cursorBlink', 'Blinking cursor'))));
 }
 
 // ── Sections ─────────────────────────────────────────────────────────────────

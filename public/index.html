@@ -95,6 +95,11 @@
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M19.4 13a2.5 2.5 0 0 0 0-5H18V5a1 1 0 0 0-1-1h-3.5v1.4a2.5 2.5 0 0 1-5 0V4H5a1 1 0 0 0-1 1v3.5h1.4a2.5 2.5 0 0 1 0 5H4V19a1 1 0 0 0 1 1h3.5v-1.4a2.5 2.5 0 0 1 5 0V20H17a1 1 0 0 0 1-1v-6z"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4.5 4H15a2 2 0 0 0-1.5 3.3A1.6 1.6 0 0 1 12 22z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15.5" cy="8" r="1"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+    <symbol id="i-chevrons-up" viewBox="0 0 24 24"><path d="m17 11-5-5-5 5M17 18l-5-5-5 5"/></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></symbol>
     <symbol id="i-brain" viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M12 5v13"/></symbol>
   </svg>
 
@@ -109,7 +114,7 @@
       <button class="chip" id="chip-claude" title="Claude subscription usage (5-hour window)" hidden>
         <svg class="ico sm"><use href="#i-bot"/></svg><strong id="chip-claude-pct">0%</strong><span>Claude 5h</span>
       </button>
-      <button class="icon-btn" id="btn-theme" title="Light or dark"><svg class="ico"><use href="#i-moon"/></svg></button>
+      <button class="icon-btn" id="btn-theme" title="Theme" aria-haspopup="menu"><svg class="ico"><use href="#i-moon"/></svg></button>
     </header>
 
     <div class="workbench" id="workbench">
@@ -151,7 +156,7 @@
             <div class="tabs" id="center-tabs" role="tablist"></div>
             <div class="center-body" id="center-body">
               <div class="center-view" id="view-editor" hidden>
-                <div class="editor-bar"><span class="path" id="editor-path"></span><span id="editor-state" class="muted"></span>
+                <div class="editor-bar"><span class="path" id="editor-path"></span><span id="editor-state" class="muted"></span><span id="editor-info" class="editor-info"></span>
                   <button class="btn sm" id="btn-save-file" title="Save (⌘S)"><svg class="ico sm"><use href="#i-check"/></svg>Save</button>
                   <button class="btn sm" id="btn-run-file" title="Run this file"><svg class="ico sm"><use href="#i-play"/></svg>Run</button>
                 </div>

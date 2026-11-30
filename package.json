@@ -13,7 +13,7 @@
     "mac:check": "node scripts/mac-selftest.js",
     "routing:check": "node scripts/routing-test.js",
     "compression:check": "node scripts/compression-test.js",
-    "check": "npm run settings:check && npm run mac:check && npm run governor:check && npm run routing:check && npm run task:check && npm run moa:check && npm run hub:check && npm run compression:check && npm run ollama:check && npm run vector:check && npm run sse:check && npm run pool:check && npm run workbench:check && npm run version:check",
+    "check": "npm run settings:check && npm run prefs:check && npm run mac:check && npm run governor:check && npm run routing:check && npm run task:check && npm run moa:check && npm run hub:check && npm run compression:check && npm run ollama:check && npm run vector:check && npm run sse:check && npm run pool:check && npm run workbench:check && npm run version:check",
     "version:check": "node scripts/version.js check",
     "preversion": "node scripts/version.js ready && npm run check",
     "version": "node scripts/version.js sync && git add desktop/swarm_desktop/__init__.py mobile/pubspec.yaml CHANGELOG.md",
@@ -30,7 +30,8 @@
     "task:check": "node scripts/task-routing-test.js",
     "moa:check": "node scripts/moa-test.js",
     "hub:check": "node scripts/hub-test.js",
-    "governor:check": "node scripts/governor-test.js"
+    "governor:check": "node scripts/governor-test.js",
+    "prefs:check": "node scripts/preferences-test.js"
   },
   "dependencies": {
     "@highlightjs/cdn-assets": "^11.12.0",

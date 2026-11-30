@@ -12,8 +12,10 @@
 // part of the screen (side panel, center tabs or the assistant's own tabs), so the
 // same click did different things depending on what was already open.
 
-import { $, $$, h, icon, storage } from './ui.js';
+import { $, $$, h, icon, storage, menu } from './ui.js';
 import { emit, on } from './api.js';
+import { getPrefs, setPrefs, applyPrefsCss } from './prefs.js';
+import { allThemes, getTheme, currentThemeDef, applyTheme, applyCachedTheme, systemIsLight } from './themes.js';
 
 const root = document.documentElement;
 const tabs = [];          // file tabs: { id, title, icon, onActivate, onClose, dirty, kind }
@@ -24,16 +26,20 @@ const mobile = window.matchMedia('(max-width: 760px)');
 const FULL_PAGES = { usage: '#view-usage', settings: '#view-settings' };
 
 // ── Theme ────────────────────────────────────────────────────────────────────
+// The theme comes from preferences (Settings → Appearance); the title-bar button opens a
+// quick list of installed themes. Until preferences and extension themes have loaded,
+// the theme shown last time stays up (themes.applyCachedTheme), so nothing flashes.
+let themesReady = false;
+let shownTheme = null;
+
 export function initTheme() {
-  const saved = storage.get('theme', null);
-  if (saved) root.dataset.theme = saved;
+  applyCachedTheme();
+  applyPrefsCss();
+  $('#btn-theme').addEventListener('click', (e) => themeMenu(e.currentTarget));
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (getPrefs().appearance.followSystem) paintTheme(); });
+  on('prefs-changed', ({ groups } = {}) => { applyPrefsCss(); if (!groups || groups.includes('appearance')) paintTheme(); });
+  on('themes-changed', () => { themesReady = true; paintTheme(); });
   paintTheme();
-  $('#btn-theme').addEventListener('click', () => {
-    root.dataset.theme = currentTheme() === 'light' ? 'dark' : 'light';
-    storage.set('theme', root.dataset.theme);
-    paintTheme();
-    emit('theme-changed', root.dataset.theme);
-  });
 }
 
 export function currentTheme() {
@@ -41,11 +47,45 @@ export function currentTheme() {
 }
 
 function paintTheme() {
-  const light = currentTheme() === 'light';
-  $('#btn-theme').replaceChildren(icon(light ? 'moon' : 'sun'));
-  const link = $('#hljs-theme');
-  if (link) link.href = `/vendor/hljs/styles/${light ? 'github' : 'github-dark'}.min.css`;
-  document.querySelector('meta[name="theme-color"]').content = light ? '#f6f6f3' : '#111110';
+  const t = currentThemeDef();
+  const a = getPrefs().appearance;
+  const wanted = a.followSystem ? (systemIsLight() ? a.lightTheme : a.darkTheme) : a.theme;
+  // An extension theme that has not loaded yet: keep what is on screen for now.
+  if (t.id !== wanted && !themesReady) return;
+  if (shownTheme !== t.id || root.dataset.themeId !== t.id) {
+    applyTheme(t);
+    shownTheme = t.id;
+    emit('theme-changed', t.type);
+  }
+  $('#btn-theme').replaceChildren(icon(t.type === 'light' ? 'sun' : 'moon'));
+  $('#btn-theme').title = `Theme: ${t.label}`;
+}
+
+/**
+ * Choose a theme. It is shown at once: when the theme follows the system and the new
+ * one matches the system's light or dark appearance, it becomes that appearance's theme;
+ * otherwise the workbench stops following the system and keeps this one.
+ */
+export function chooseTheme(id) {
+  const t = getTheme(id);
+  if (!t) return;
+  const a = getPrefs().appearance;
+  if (a.followSystem && (t.type === 'light') === systemIsLight()) setPrefs({ appearance: { [t.type === 'light' ? 'lightTheme' : 'darkTheme']: id } });
+  else setPrefs({ appearance: { followSystem: false, theme: id } });
+}
+
+function themeMenu(anchor) {
+  const now = currentThemeDef().id;
+  const item = (t) => ({ label: `${t.id === now ? '✓ ' : ''}${t.label}`, icon: t.type === 'light' ? 'sun' : 'moon', onclick: () => chooseTheme(t.id) });
+  const themes = allThemes();
+  const a = getPrefs().appearance;
+  menu(anchor, [
+    { header: 'Dark themes' }, ...themes.filter((t) => t.type !== 'light').map(item),
+    { header: 'Light themes' }, ...themes.filter((t) => t.type === 'light').map(item),
+    'sep',
+    { label: `${a.followSystem ? '✓ ' : ''}Match the system's light or dark mode`, icon: 'repeat', onclick: () => setPrefs({ appearance: { followSystem: !a.followSystem, theme: now } }) },
+    { label: 'Appearance settings…', icon: 'palette', onclick: () => setPage('settings', { section: 'appearance' }) },
+  ]);
 }
 
 // ── Pages ────────────────────────────────────────────────────────────────────

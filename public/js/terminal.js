@@ -6,22 +6,17 @@
 
 import { api, state, on } from './api.js';
 import { $, h, icon, toast, menu } from './ui.js';
-import { setPanel, panelVisible, currentTheme } from './layout.js';
+import { setPanel, panelVisible } from './layout.js';
+import { currentThemeDef, terminalTheme } from './themes.js';
+import { getPrefs, EDITOR_FONTS } from './prefs.js';
 
 const terms = new Map();   // id → { id, title, term, fit, ws, el, tab, exited }
 let active = null;
 
-function themeFor(light) {
-  return light ? {
-    background: '#f6f6f3', foreground: '#1d1d1b', cursor: '#3f7d00', cursorAccent: '#f6f6f3', selectionBackground: 'rgba(42,120,214,0.25)',
-    black: '#1d1d1b', red: '#c62828', green: '#2e7d32', yellow: '#8a6100', blue: '#1c5cab', magenta: '#8e3fa5', cyan: '#00796b', white: '#c3c2b7',
-    brightBlack: '#6f6e69', brightRed: '#d84343', brightGreen: '#3f8f2f', brightYellow: '#a77400', brightBlue: '#2a78d6', brightMagenta: '#a352c2', brightCyan: '#0f8f80', brightWhite: '#0b0b0b',
-  } : {
-    background: '#111110', foreground: '#e9e8e3', cursor: '#8ccf2e', cursorAccent: '#111110', selectionBackground: 'rgba(57,135,229,0.35)',
-    black: '#1a1a19', red: '#f07178', green: '#a5d6a7', yellow: '#ffcb6b', blue: '#82aaff', magenta: '#c792ea', cyan: '#80cbc4', white: '#c3c2b7',
-    brightBlack: '#6f6e69', brightRed: '#ff8a8f', brightGreen: '#c3e88d', brightYellow: '#ffe082', brightBlue: '#a5c3ff', brightMagenta: '#ddb4f6', brightCyan: '#a7e4dc', brightWhite: '#ffffff',
-  };
-}
+// The terminal follows the color theme (Settings → Appearance) and the terminal
+// preferences (Settings → Editor & files); its font is the editor's.
+const themeFor = () => terminalTheme(currentThemeDef());
+const termFont = () => (EDITOR_FONTS[getPrefs().editor.fontFamily] || EDITOR_FONTS.system).stack;
 
 function wsUrl(id) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -92,9 +87,9 @@ function mount(info, { attachNow = true } = {}) {
   $('#term-host').append(el);
   $('#term-empty').hidden = true;
   const term = new window.Terminal({
-    fontFamily: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, "JetBrains Mono", monospace',
-    fontSize: 12.5, lineHeight: 1.2, cursorBlink: true, allowProposedApi: true, scrollback: 5000,
-    macOptionIsMeta: true, theme: themeFor(currentTheme() === 'light'),
+    fontFamily: termFont(),
+    fontSize: getPrefs().terminal.fontSize, lineHeight: 1.2, cursorBlink: getPrefs().terminal.cursorBlink,
+    allowProposedApi: true, scrollback: 5000, macOptionIsMeta: true, theme: themeFor(),
   });
   const fit = new window.FitAddon.FitAddon();
   let webgl = null;
@@ -229,6 +224,16 @@ export function initTerminal() {
     else if (show) activate(active || [...terms.keys()].pop());
   });
   on('terminal-open', (opts) => openTerminal(opts));
-  on('theme-changed', (theme) => { for (const t of terms.values()) t.term.options.theme = themeFor(theme === 'light'); });
+  on('theme-changed', () => { for (const t of terms.values()) t.term.options.theme = themeFor(); });
+  on('prefs-changed', ({ groups } = {}) => {
+    if (groups && !groups.includes('terminal') && !groups.includes('editor')) return;
+    const { fontSize, cursorBlink } = getPrefs().terminal;
+    for (const t of terms.values()) {
+      if (t.term.options.fontSize !== fontSize) t.term.options.fontSize = fontSize;
+      if (t.term.options.fontFamily !== termFont()) t.term.options.fontFamily = termFont();
+      t.term.options.cursorBlink = cursorBlink;
+    }
+    refit();
+  });
   restore();
 }

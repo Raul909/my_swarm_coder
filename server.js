@@ -1008,6 +1008,19 @@ app.post('/api/settings/reset', (req, res) => {
   res.json({ success: true, effective: settings.reset(key), preset: settings.preset });
 });
 
+// ─── Preferences ─────────────────────────────────────────────────────────────
+// Theme, text sizes, editor, terminal and explorer options (server/preferences.js).
+const preferences = require('./server/preferences');
+app.get('/api/preferences', (req, res) => {
+  res.json({ success: true, preferences: preferences.read(), defaults: preferences.defaults() });
+});
+app.put('/api/preferences', (req, res) => {
+  res.json({ success: true, preferences: preferences.update(req.body || {}) });
+});
+app.post('/api/preferences/reset', (req, res) => {
+  res.json({ success: true, preferences: preferences.reset() });
+});
+
 // ─── Routing Observability & Control ─────────────────────────────────────────
 // Everything the router decided and why: live scores, circuit states, model lockouts
 // and the last decisions taken. This is the debugging surface for "why did my request

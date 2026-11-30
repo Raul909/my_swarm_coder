@@ -3,6 +3,7 @@
 import { api, state, emit, on, activeProject } from './api.js';
 import { $, $$, h, icon, toast, menu, dialog, confirmDialog, promptDialog, fmtAgo, storage, escapeHtml } from './ui.js';
 import { openTab, closeTab, setTabDirty, tabExists, renameTab, allTabs } from './layout.js';
+import { getPrefs } from './prefs.js';
 
 // ── Projects ─────────────────────────────────────────────────────────────────
 export async function loadProjects() {
@@ -333,14 +334,51 @@ function modeFor(p) {
   return MODE_BY_EXT[(base.includes('.') ? base.split('.').pop() : '').toLowerCase()] || null;
 }
 
+// Settings → Editor & files: font and size are CSS variables (prefs.applyPrefsCss);
+// the rest are CodeMirror options.
+function editorOptions() {
+  const e = getPrefs().editor;
+  return {
+    lineNumbers: e.lineNumbers, styleActiveLine: e.highlightActiveLine, lineWrapping: e.wordWrap,
+    tabSize: e.tabSize, indentUnit: e.tabSize, indentWithTabs: !e.insertSpaces,
+  };
+}
+
 function ensureEditor() {
   if (cm || !window.CodeMirror) return cm;
   cm = window.CodeMirror($('#editor-host'), {
-    lineNumbers: true, styleActiveLine: true, matchBrackets: true, indentUnit: 2, tabSize: 2,
-    viewportMargin: 50, lineWrapping: false,
-    extraKeys: { 'Cmd-S': saveCurrent, 'Ctrl-S': saveCurrent, Tab: (c) => (c.somethingSelected() ? c.indentSelection('add') : c.replaceSelection('  ')) },
+    ...editorOptions(), matchBrackets: true, viewportMargin: 50,
+    extraKeys: {
+      'Cmd-S': saveCurrent, 'Ctrl-S': saveCurrent,
+      Tab: (c) => {
+        if (c.somethingSelected()) return c.indentSelection('add');
+        const { tabSize, insertSpaces } = getPrefs().editor;
+        return c.replaceSelection(insertSpaces ? ' '.repeat(tabSize - (c.getCursor().ch % tabSize)) : '\t');
+      },
+    },
   });
+  cm.on('cursorActivity', paintEditorInfo);
+  cm.on('blur', () => { if (getPrefs().editor.autoSave === 'onFocusChange' && currentPath) saveDoc(currentPath, { quiet: true }); });
   return cm;
+}
+
+/** The editor bar's right side: language, lines, and where the cursor is. */
+function paintEditorInfo() {
+  const el = $('#editor-info');
+  if (!el || !cm || !currentPath) return;
+  const c = cm.getCursor();
+  const sel = cm.getSelection().length;
+  el.textContent = `${languageOf(currentPath)} · ${cm.lineCount().toLocaleString()} lines · Ln ${c.line + 1}, Col ${c.ch + 1}${sel ? ` (${sel} selected)` : ''}`;
+}
+
+function languageOf(rel) {
+  const m = modeFor(rel);
+  const name = typeof m === 'object' && m ? m.name : m;
+  return { javascript: 'JavaScript', 'text/typescript': 'TypeScript', 'text/typescript-jsx': 'TypeScript', 'application/json': 'JSON',
+    python: 'Python', ruby: 'Ruby', rust: 'Rust', go: 'Go', swift: 'Swift', css: 'CSS', 'text/x-scss': 'SCSS', htmlmixed: 'HTML',
+    xml: 'XML', 'text/x-csrc': 'C', 'text/x-c++src': 'C++', 'text/x-java': 'Java', 'text/x-kotlin': 'Kotlin', 'text/x-csharp': 'C#',
+    'text/x-objectivec': 'Objective-C', shell: 'Shell', sql: 'SQL', markdown: 'Markdown', yaml: 'YAML', toml: 'TOML', dockerfile: 'Dockerfile',
+  }[name] || 'Plain text';
 }
 
 export async function openFile(rel) {
@@ -351,8 +389,14 @@ export async function openFile(rel) {
     try { content = (await api(`/api/projects/${state.projectId}/file?path=${encodeURIComponent(rel)}`)).content; } catch (e) { return toast(e.message, 'crit'); }
     if (!ensureEditor()) return toast('Editor failed to load', 'crit');
     const doc = window.CodeMirror.Doc(content || '', modeFor(rel));
-    const entry = { doc, gen: doc.changeGeneration() };
-    doc.on('change', () => setTabDirty(id, !doc.isClean(entry.gen)));
+    const entry = { doc, gen: doc.changeGeneration(), timer: null };
+    doc.on('change', () => {
+      setTabDirty(id, !doc.isClean(entry.gen));
+      if (getPrefs().editor.autoSave === 'afterDelay') {
+        clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => saveDoc(rel, { quiet: true }), 1000);
+      }
+    });
     docs.set(rel, entry);
   }
   openTab({
@@ -379,19 +423,27 @@ function showDoc(rel) {
   $('#editor-path').textContent = rel;
   const ext = (rel.split('.').pop() || '').toLowerCase();
   $('#btn-run-file').hidden = !['py', 'js', 'mjs', 'cjs'].includes(ext);
+  paintEditorInfo();
   setTimeout(() => { cm.refresh(); cm.focus(); }, 0);
 }
 
-async function saveCurrent() {
-  if (!currentPath || !state.projectId) return;
-  const e = docs.get(currentPath);
+const saveCurrent = () => (currentPath ? saveDoc(currentPath) : undefined);
+
+async function saveDoc(rel, { quiet = false } = {}) {
+  const e = docs.get(rel);
+  if (!e || !state.projectId || e.doc.isClean(e.gen)) { if (!quiet && e) flashState('Saved'); return; }
+  clearTimeout(e.timer);
   try {
-    await api(`/api/projects/${state.projectId}/file`, { method: 'PUT', body: { path: currentPath, content: e.doc.getValue() } });
+    await api(`/api/projects/${state.projectId}/file`, { method: 'PUT', body: { path: rel, content: e.doc.getValue() } });
     e.gen = e.doc.changeGeneration();
-    setTabDirty(`file:${currentPath}`, false);
-    $('#editor-state').textContent = 'Saved';
-    setTimeout(() => { $('#editor-state').textContent = ''; }, 1500);
+    setTabDirty(`file:${rel}`, false);
+    if (rel === currentPath) flashState(quiet ? 'Auto-saved' : 'Saved');
   } catch (err) { toast(`Save failed: ${err.message}`, 'crit'); }
+}
+
+function flashState(text) {
+  $('#editor-state').textContent = text;
+  setTimeout(() => { if ($('#editor-state').textContent === text) $('#editor-state').textContent = ''; }, 1500);
 }
 
 async function runCurrent() {
@@ -455,6 +507,11 @@ export function initWorkspace() {
   for (const b of $$('#preview-tabs button')) b.addEventListener('click', () => setPreviewTab(b.dataset.pv));
   on('layout-resized', () => cm && cm.refresh());
   on('theme-changed', () => cm && cm.refresh());
+  on('prefs-changed', ({ groups } = {}) => {
+    if (!cm || (groups && !groups.includes('editor'))) return;
+    for (const [k, v] of Object.entries(editorOptions())) if (cm.getOption(k) !== v) cm.setOption(k, v);
+    cm.refresh();
+  });
   window.addEventListener('beforeunload', (e) => {
     if (allTabs().some((t) => t.kind === 'file' && t.dirty)) { e.preventDefault(); e.returnValue = ''; }
   });
