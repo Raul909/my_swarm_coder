@@ -573,7 +573,60 @@ table.data tr:hover td { background: var(--surface-2); }
 .tree-row.open .chev { transform: rotate(90deg); }
 .tree-row .t { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .tree-row .acts { display: none; }
-.tree-row:hover .acts { display: flex; }
+.tree-row:hover .acts, .tree-row:focus-visible .acts { display: flex; }
+.tree-row .chev-gap { width: 12px; flex: none; }
+.tree-row.dim { opacity: 0.6; }
+.tree-row.hid .t { color: var(--text-3); }
+.tree-row.muted { cursor: default; font-size: 12px; color: var(--text-3); }
+.tree-row.muted:hover { background: none; }
+.tree-row .tmeta { flex: none; font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.tree-row:hover .tmeta { display: none; }
+.tree-row.result { height: auto; min-height: 24px; padding: 3px 6px; }
+.tree-row .tdir { display: block; font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.sp-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; }
+.sp-title:hover { color: var(--text); }
+.sp-head .actions { flex: none; }
+.sp-filter { position: relative; flex: none; padding: 0 10px 6px; }
+.sp-filter .ico { position: absolute; left: 19px; top: 8px; color: var(--text-3); pointer-events: none; }
+.sp-filter .field { width: 100%; height: 28px; padding-left: 27px; font-size: 12.5px; }
+/* File icons tinted by language family (js/explorer.js). */
+.ico.ft-dir { color: var(--link); }
+.ico.ft-yellow { color: #d9b62c; } .ico.ft-blue { color: #4f8fe6; } .ico.ft-orange { color: #e07b39; }
+.ico.ft-purple { color: #a879e6; } .ico.ft-green { color: #4caf6a; } .ico.ft-red { color: #e05a5a; } .ico.ft-pink { color: #d66bb0; }
+:root[data-theme="light"] .ico.ft-yellow { color: #a07d00; }
+
+/* ── Folder details ────────────────────────────────────────────────────── */
+.folder-bar { gap: 6px; }
+.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.crumb { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.crumb:hover { background: var(--surface-2); color: var(--text); }
+.crumb.on { color: var(--text); font-weight: 600; }
+.folder-inner { max-width: 1080px; }
+.folder-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.folder-head h2 { font-size: 17px; margin: 0; }
+.folder-sub { margin: 0 0 14px; color: var(--text-2); font-size: 12.5px; }
+.table-card { padding: 4px 0; margin-bottom: 14px; }
+table.data.entries td, table.data.entries th { padding: 5px 12px; }
+table.data.entries tr.entry { cursor: pointer; }
+table.data.entries tr.entry.dim td { opacity: 0.6; }
+table.data.entries td.name { max-width: 460px; }
+table.data.entries .name-in { display: flex; align-items: center; gap: 8px; min-width: 0; }
+table.data.entries .name-in .nm { overflow: hidden; text-overflow: ellipsis; }
+table.data.entries .acts-cell { width: 36px; }
+table.data.entries .acts-cell .icon-btn { opacity: 0; }
+table.data.entries tr:hover .acts-cell .icon-btn, table.data.entries tr:focus-within .acts-cell .icon-btn { opacity: 1; }
+th.sortable { padding: 0 !important; }
+.th-btn { display: inline-flex; align-items: center; gap: 4px; width: 100%; height: 30px; padding: 0 12px; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; justify-content: flex-start; }
+th.sortable.r .th-btn { justify-content: flex-end; }
+.th-btn:hover { color: var(--text); }
+.sort-arrow { color: var(--accent); }
+.folder-extra { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.folder-extra .card h3 { margin-bottom: 8px; }
+.link-btn { border: 0; padding: 0; background: none; color: var(--link); font: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.link-btn:hover { text-decoration: underline; }
+dl.props { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 4px; font-size: 12.5px; }
+dl.props dt { color: var(--text-3); }
+dl.props dd { margin: 0; word-break: break-all; }
 
 /* ── Modals, menus, toasts ─────────────────────────────────────────────── */
 .modal-overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, 0.5); }

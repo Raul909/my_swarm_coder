@@ -38,8 +38,8 @@ export async function selectProject(id) {
   storage.set('projectId', state.projectId);
   paintProject();
   state.agentSessionId = null;
-  emit('project-changed', activeProject());
-  await Promise.all([loadChats({ select: true }), loadTree()]);
+  emit('project-changed', activeProject());   // the explorer reloads on this
+  await loadChats({ select: true });
 }
 
 export async function addProject(folderPath) {
@@ -217,76 +217,21 @@ export async function ensureChat(firstMessage) {
   loadChats();
 }
 
-// ── Explorer ─────────────────────────────────────────────────────────────────
-const openDirs = new Set(storage.get('openDirs', []));
-export async function loadTree() {
-  const host = $('#file-tree');
-  if (!state.projectId) {
-    host.replaceChildren(h('p', { class: 'sp-empty' }, 'No folder open.'), h('button', { class: 'btn sm', onclick: openFolder }, icon('folder-open', 'sm'), 'Open folder…'));
-    return;
-  }
-  try {
-    const d = await api(`/api/projects/${state.projectId}/tree`);
-    host.replaceChildren(...(d.tree || []).map((n) => treeNode(n, 0)));
-    if (!(d.tree || []).length) host.append(h('p', { class: 'sp-empty' }, 'This folder is empty.'));
-  } catch (e) { host.replaceChildren(h('p', { class: 'sp-empty' }, `Could not read the folder: ${e.message}`)); }
-}
-
-function treeNode(n, depth) {
-  const isDir = n.type === 'directory';
-  const acts = h('span', { class: 'acts' }, h('button', { class: 'icon-btn sm', title: 'More', 'aria-label': 'File actions', onclick: (e) => { e.stopPropagation(); fileMenu(e.currentTarget, n); } }, icon('more', 'sm')));
-  const row = h('div', { class: `tree-row ${isDir && openDirs.has(n.path) ? 'open' : ''}`, style: { paddingLeft: `${6 + depth * 12}px` }, title: n.path, role: 'treeitem', tabindex: 0 },
-    isDir ? icon('chev-right', 'chev') : h('span', { style: { width: '12px', flex: 'none' } }),
-    icon(isDir ? 'files' : 'file'),
-    h('span', { class: 't' }, n.name), acts);
-  if (!isDir) {
-    row.addEventListener('click', () => openFile(n.path));
-    row.addEventListener('keydown', (e) => { if (e.key === 'Enter') openFile(n.path); });
-    row.dataset.path = n.path;
-    return row;
-  }
-  const kids = h('div', { hidden: !openDirs.has(n.path) });
-  let built = false;
-  const build = () => { if (!built) { built = true; kids.append(...(n.children || []).map((c) => treeNode(c, depth + 1))); } };
-  if (openDirs.has(n.path)) build();
-  const toggle = () => {
-    const open = kids.hidden;
-    kids.hidden = !open;
-    row.classList.toggle('open', open);
-    if (open) { build(); openDirs.add(n.path); } else openDirs.delete(n.path);
-    storage.set('openDirs', [...openDirs].slice(-200));
-  };
-  row.addEventListener('click', toggle);
-  row.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggle(); });
-  return h('div', {}, row, kids);
-}
-
-function fileMenu(anchor, n) {
-  menu(anchor, [
-    ...(n.type === 'directory' ? [
-      { label: 'New file here', icon: 'file-plus', onclick: () => createEntry(false, `${n.path}/`) },
-      { label: 'New folder here', icon: 'folder-plus', onclick: () => createEntry(true, `${n.path}/`) },
-      'sep',
-    ] : []),
-    { label: 'Rename / move', icon: 'pencil', onclick: () => renameEntry(n.path) },
-    { label: 'Copy path', icon: 'copy', onclick: () => navigator.clipboard.writeText(`${activeProject().folderPath}/${n.path}`).then(() => toast('Path copied')) },
-    'sep',
-    { label: 'Delete', icon: 'trash', danger: true, onclick: () => deleteEntry(n.path) },
-  ]);
-}
-
-async function createEntry(isDir, prefix = '') {
+// ── File operations ──────────────────────────────────────────────────────────
+// Used by the explorer and the folder details (js/explorer.js). Open editor tabs follow a
+// rename and close when their file goes; the explorer reloads on 'files-changed'.
+export async function createEntry(isDir, prefix = '') {
   if (!state.projectId) return toast('Open a project first', 'warn');
   const rel = await promptDialog(isDir ? 'New folder' : 'New file', { value: prefix, placeholder: isDir ? 'src/components' : 'src/utils/helper.js', confirm: 'Create' });
   if (!rel) return;
   try {
     await api(`/api/projects/${state.projectId}/file`, { method: 'POST', body: { path: rel, isDir } });
-    await loadTree();
+    emit('files-changed');
     if (!isDir) openFile(rel);
   } catch (e) { toast(e.message, 'crit'); }
 }
 
-async function renameEntry(rel) {
+export async function renameEntry(rel) {
   const next = await promptDialog('Rename / move', { value: rel, confirm: 'Rename' });
   if (!next || next === rel) return;
   try {
@@ -298,18 +243,18 @@ async function renameEntry(rel) {
         renameTab(`file:${p}`, `file:${np}`, np.split('/').pop());
       }
     }
-    await loadTree();
+    emit('files-changed');
   } catch (e) { toast(e.message, 'crit'); }
 }
 
-async function deleteEntry(rel) {
+export async function deleteEntry(rel) {
   if (!(await confirmDialog('Delete?', `"${rel}" will be permanently deleted from disk.`, { confirm: 'Delete', danger: true }))) return;
   try {
     await api(`/api/projects/${state.projectId}/file?path=${encodeURIComponent(rel)}`, { method: 'DELETE' });
     for (const p of [...docs.keys()]) {
       if (p === rel || p.startsWith(`${rel}/`)) { const t = allTabs().find((x) => x.id === `file:${p}`); if (t) t.dirty = false; await closeTab(`file:${p}`); docs.delete(p); }
     }
-    await loadTree();
+    emit('files-changed');
   } catch (e) { toast(e.message, 'crit'); }
 }
 
@@ -411,7 +356,7 @@ export async function openFile(rel) {
       return e ? true : true;
     },
   });
-  for (const r of $$('#file-tree .tree-row')) r.classList.toggle('on', r.dataset.path === rel);
+  for (const r of $$('#file-tree .tree-row, #file-results .tree-row')) r.classList.toggle('on', r.dataset.path === rel);
 }
 
 function showDoc(rel) {
@@ -498,9 +443,6 @@ export function initWorkspace() {
   $('#btn-project').addEventListener('click', (e) => projectMenu(e.currentTarget));
   on('open-folder', () => openFolder());
   on('conversations-changed', () => loadChats());
-  $('#btn-new-file').addEventListener('click', () => createEntry(false));
-  $('#btn-new-folder').addEventListener('click', () => createEntry(true));
-  $('#btn-refresh-tree').addEventListener('click', loadTree);
   $('#btn-save-file').addEventListener('click', saveCurrent);
   $('#btn-run-file').addEventListener('click', runCurrent);
   $('#preview-close').addEventListener('click', () => { $('#preview-panel').hidden = true; });

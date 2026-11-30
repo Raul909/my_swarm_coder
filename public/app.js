@@ -7,7 +7,8 @@ import { api, state, on, emit } from './js/api.js';
 import { $, storage } from './js/ui.js';
 import { initLayout, setPage } from './js/layout.js';
 import { loadAuth } from './js/auth.js';
-import { initWorkspace, loadProjects, loadChats, loadTree, ensureGlobalSession } from './js/workspace.js';
+import { initWorkspace, loadProjects, loadChats, ensureGlobalSession } from './js/workspace.js';
+import { initExplorer, loadTree } from './js/explorer.js';
 import { initChat, loadModels } from './js/chat.js';
 import { initClaude, loadClaude } from './js/claude.js';
 import { initAgents, loadAgents } from './js/agents.js';
@@ -44,6 +45,7 @@ async function pollRuntime() {
 
 async function boot() {
   initWorkspace();
+  initExplorer();
   initAgents();
   initChat();
   initClaude();

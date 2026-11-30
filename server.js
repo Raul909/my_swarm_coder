@@ -820,6 +820,34 @@ app.get('/api/projects/:id/tree', (req, res) => {
   res.json({ success: true, tree });
 });
 
+// The explorer: one folder at a time, with details (server/files.js).
+const projectFiles = require('./server/files');
+function withProject(handler) {
+  return async (req, res) => {
+    const project = projectManager.get(req.params.id);
+    if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+    try { res.json({ success: true, ...(await handler(project.folderPath, req)) }); } catch (e) {
+      res.status(e.status || 500).json({ success: false, error: e.message });
+    }
+  };
+}
+app.get('/api/projects/:id/dir', withProject((root, req) => projectFiles.listDir(root, req.query.path || '')));
+app.get('/api/projects/:id/stat', withProject(async (root, req) => ({ entry: await projectFiles.stat(root, req.query.path || '') })));
+app.get('/api/projects/:id/summary', withProject((root, req) => projectFiles.summary(root, req.query.path || '')));
+app.get('/api/projects/:id/find', withProject((root, req) => projectFiles.find(root, req.query.q || '')));
+// Show a file or folder in Finder / File Explorer. Only from this computer: it opens a
+// window on the machine running Swarm.
+app.post('/api/projects/:id/reveal', withProject(async (root, req) => {
+  if (!req.loopback) throw Object.assign(new Error('Only available on the computer running Swarm.'), { status: 403 });
+  const full = projectFiles.resolveInside(root, (req.body || {}).path || '');
+  if (!full || !fs.existsSync(full)) throw Object.assign(new Error('Not found.'), { status: 404 });
+  const { execFile } = require('child_process');
+  if (process.platform === 'darwin') execFile('open', ['-R', full]);
+  else if (process.platform === 'win32') execFile('explorer.exe', [`/select,${full}`]);
+  else execFile('xdg-open', [fs.statSync(full).isDirectory() ? full : path.dirname(full)]);
+  return {};
+}));
+
 // path.join alone doesn't stop an escape: a sibling dir like "<folder>-evil" still passes
 // a raw fullPath.startsWith(project.folderPath) check, since there's no separator between
 // them. Resolve both sides and require an exact match or a match followed by path.sep.

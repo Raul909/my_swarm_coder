@@ -19,7 +19,7 @@ import { chooseTheme } from './layout.js';
 
 const SECTIONS = [
   ['appearance', 'Appearance', 'palette', 'The color theme and text size. Changes apply at once, on every window and the desktop app.'],
-  ['editor', 'Editor & files', 'code', 'How the file editor and the terminal behave.'],
+  ['editor', 'Editor & files', 'code', 'How the file editor, the terminal and the file explorer behave.'],
   ['keys', 'API keys', 'key', 'Keys for hosted models. Several keys per provider take turns.'],
   ['claude', 'Claude accounts', 'bot', null],
   ['agents', 'Coding agents', 'code', 'Agents work in your project folder. Pick one in the composer; switch at any time and the next one picks up the conversation.'],
@@ -195,7 +195,7 @@ function renderAppearance(host, actions) {
 const SIZES = [11, 12, 12.5, 13, 14, 15, 16, 18, 20, 22];
 
 function renderEditor(host, actions) {
-  resetButton(actions, ['editor', 'terminal'], 'the editor and terminal settings');
+  resetButton(actions, ['editor', 'terminal', 'explorer'], 'the editor, terminal and explorer settings');
   const fonts = Object.entries(EDITOR_FONTS).map(([id, f]) => [id, fontInstalled(f.family) ? f.label : `${f.label} (not installed)`]);
   const sample = h('pre', { class: 'editor-sample', 'aria-label': 'Preview' },
     h('span', { class: 'syn-keyword' }, 'export function '), h('span', { class: 'syn-function' }, 'greet'), '(name) {\n',
@@ -216,7 +216,13 @@ function renderEditor(host, actions) {
     h('div', { class: 'card form-card' },
       h('h3', {}, 'Terminal'),
       row('Font size', null, select('terminal', 'fontSize', SIZES.map((n) => [n, `${n} px`]), 'Terminal font size')),
-      row('Blinking cursor', null, toggle('terminal', 'cursorBlink', 'Blinking cursor'))));
+      row('Blinking cursor', null, toggle('terminal', 'cursorBlink', 'Blinking cursor'))),
+    h('div', { class: 'card form-card' },
+      h('h3', {}, 'File explorer'),
+      row('Show hidden files', 'Files and folders whose name starts with a dot, such as .github, .env and .claude.', toggle('explorer', 'showHidden', 'Show hidden files')),
+      row('Show generated folders', 'node_modules, dist, build, .venv and similar, dimmed. They are left out of folder totals and file search either way.', toggle('explorer', 'showIgnored', 'Show generated folders')),
+      row('Sizes in the tree', 'Show each file\'s size and each folder\'s number of items next to its name.', toggle('explorer', 'showDetails', 'Sizes in the tree')),
+      h('p', { class: 'hint' }, '.git and system files such as .DS_Store are never listed.')));
 }
 
 // ── Sections ─────────────────────────────────────────────────────────────────

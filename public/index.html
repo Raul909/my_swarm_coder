@@ -136,12 +136,15 @@
           <div class="sp-section scroll-y" style="flex:1"><div class="list" id="chat-list"></div></div>
         </section>
         <section class="sp-view" data-sp="files" hidden>
-          <div class="sp-head"><span id="explorer-title">Explorer</span><div class="actions">
+          <div class="sp-head"><button class="sp-title" id="explorer-title">Explorer</button><div class="actions">
             <button class="icon-btn sm" id="btn-new-file" title="New file"><svg class="ico sm"><use href="#i-file-plus"/></svg></button>
             <button class="icon-btn sm" id="btn-new-folder" title="New folder"><svg class="ico sm"><use href="#i-folder-plus"/></svg></button>
-            <button class="icon-btn sm" id="btn-refresh-tree" title="Refresh"><svg class="ico sm"><use href="#i-refresh"/></svg></button>
+            <button class="icon-btn sm" id="btn-refresh-tree" title="Read the folder again"><svg class="ico sm"><use href="#i-refresh"/></svg></button>
+            <button class="icon-btn sm" id="btn-collapse-tree" title="Collapse all folders"><svg class="ico sm"><use href="#i-chevrons-up"/></svg></button>
+            <button class="icon-btn sm" id="btn-explorer-view" title="What the explorer shows" aria-haspopup="menu"><svg class="ico sm"><use href="#i-more"/></svg></button>
           </div></div>
-          <div class="scroll-y" style="flex:1"><div class="tree" id="file-tree"></div></div>
+          <div class="sp-filter"><svg class="ico sm"><use href="#i-search"/></svg><input class="field" id="file-filter" type="search" placeholder="Find a file by name" aria-label="Find a file by name" autocomplete="off" spellcheck="false"></div>
+          <div class="scroll-y" style="flex:1"><div class="tree" id="file-tree" role="tree" aria-label="Files"></div><div class="tree" id="file-results" role="listbox" aria-label="Matching files" hidden></div></div>
         </section>
         <div class="sb-foot">
           <button class="nav-item" id="act-terminal" title="Terminal (⌃`)"><svg class="ico"><use href="#i-terminal"/></svg><span class="t">Terminal</span></button>
@@ -162,6 +165,7 @@
                 </div>
                 <div class="editor-host" id="editor-host"></div>
               </div>
+              <div class="center-view" id="view-folder" hidden></div>
               <div class="center-view" id="view-usage" hidden></div>
               <div class="center-view" id="view-settings" hidden></div>
               <div class="center-view" id="view-tool" hidden></div>
