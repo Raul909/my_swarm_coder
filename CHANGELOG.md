@@ -10,6 +10,8 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-30
+
 ### Added
 
 - **Every coding agent in one conversation.** Besides Claude Code, Swarm can run
@@ -179,6 +181,7 @@ The first release, and the first with desktop apps to download.
 - There is no build for Intel Macs.
 - Accounts live on one computer; they do not sync.
 
-[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Raul909/my_swarm_coder/releases/tag/v1.0.0
