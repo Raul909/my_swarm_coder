@@ -14,7 +14,7 @@ on your computer, with your own keys and logins.
 - Several Claude accounts. Switch account mid-conversation without losing context, or let
   Swarm move to the next one when an account reaches its usage limit.
 - Auto picks a model for each request: a fast one for small questions, the strongest you
-  have for hard ones. Works with 16 providers (Groq, NVIDIA NIM, Gemini, OpenRouter,
+  have for hard ones. Works with 14 hosted providers (Groq, NVIDIA NIM, Gemini, OpenRouter,
   OpenAI, DeepSeek, Mistral and others) and local models through Ollama. If a key or a
   model fails, the request moves on.
 - Every answer shows its tokens, time to first token, speed and cost. The usage page keeps
@@ -61,9 +61,18 @@ key, because Google no longer accepts personal Google sign-ins for it.
 
 ## Privacy
 
-Swarm runs on your computer and only talks to the model providers you choose. Other
-devices can reach it only if you turn on phone access, and then they have to sign in. API
-keys saved to a Swarm account are encrypted with your password.
+Swarm runs on your computer and only talks to the model providers you choose (and to Open
+VSX when you browse extensions). Other devices can reach it only if you turn on phone
+access, and then they have to sign in. API keys saved to a Swarm account are encrypted
+with your password. Keys saved for the computer itself are plain text in a key file. How
+requests are trusted: [SECURITY.md](SECURITY.md).
+
+## Documentation
+
+- [Developing and testing](docs/development.md) and [testing](docs/testing.md)
+- [HTTP API](docs/api.md): every route and who may call it
+- [Configuration](docs/configuration.md)
+- [Security](SECURITY.md) and [third-party notices](THIRD-PARTY-NOTICES)
 
 ## License
 
