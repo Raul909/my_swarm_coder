@@ -21,14 +21,15 @@ test('harness: scrubbedEnv keeps only PATH, HOME, LANG, TMPDIR, SWARM_DATA_DIR a
 test('harness: boots server.js on 127.0.0.1 with a temp home and data dir, then stops it and removes them', async () => {
   const srv = await startServer();
   const { root, dataDir, home } = srv;
-  assert.ok(root.startsWith(fs.realpathSync(require('node:os').tmpdir())), 'sandbox is under the temp dir');
-  assert.ok(!dataDir.startsWith(path.resolve(__dirname, '..')), 'data dir is not inside the checkout');
-  const ping = await srv.request('GET', '/api/ping');
-  assert.equal(ping.status, 200);
-  assert.equal(ping.json.ok, true);
-  assert.ok(fs.existsSync(path.join(dataDir, '.swarm')), 'state was written under the temp data dir');
-  assert.notEqual(home, process.env.HOME);
-  await srv.stop();
+  try {
+    assert.ok(root.startsWith(fs.realpathSync(require('node:os').tmpdir())), 'sandbox is under the temp dir');
+    assert.ok(!dataDir.startsWith(path.resolve(__dirname, '..')), 'data dir is not inside the checkout');
+    const ping = await srv.request('GET', '/api/ping');
+    assert.equal(ping.status, 200);
+    assert.equal(ping.json.ok, true);
+    assert.ok(fs.existsSync(path.join(dataDir, '.swarm')), 'state was written under the temp data dir');
+    assert.notEqual(home, process.env.HOME);
+  } finally { await srv.stop(); }
   assert.ok(!srv.alive());
   assert.ok(!fs.existsSync(root), 'the temp folder is removed');
 });

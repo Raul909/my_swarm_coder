@@ -66,7 +66,7 @@ function readJson(file, fallback) {
 function keepBadCopy(resolved) {
   let target = `${resolved}.bad`;
   if (fs.existsSync(target)) target = `${resolved}.bad.${Date.now()}`;
-  try { fs.copyFileSync(resolved, target); } catch { /* the refusal to overwrite still protects the original */ }
+  try { fs.copyFileSync(resolved, target, fs.constants.COPYFILE_EXCL); } catch { /* the refusal to overwrite still protects the original */ }
 }
 
 /**
@@ -90,7 +90,7 @@ function writeJsonAtomic(file, data, opts = {}) {
   let fd;
   try {
     fd = fs.openSync(tmp, 'w', mode);
-    fs.writeSync(fd, json);
+    fs.writeFileSync(fd, json);
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;

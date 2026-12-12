@@ -91,6 +91,8 @@ function isInsideReal(root, target) {
       const real = fs.realpathSync(probe);
       return isInside(realRoot, path.join(real, ...tail));
     } catch {
+      // A dangling link cannot be resolved, but its target may be outside the root.
+      try { if (fs.lstatSync(probe).isSymbolicLink()) return false; } catch { /* not a link, or missing */ }
       const parent = path.dirname(probe);
       if (parent === probe) return false;
       tail.unshift(path.basename(probe));

@@ -49,5 +49,7 @@ test('safe-id: isInsideReal follows symlinks and handles files that do not exist
     assert.ok(!isInsideReal(root, path.join(root, 'link', 'secret.txt')), 'through a link that leaves the root');
     assert.ok(!isInsideReal(root, path.join(root, 'link', 'not', 'there.txt')));
     assert.ok(!isInsideReal(root, path.join(root, '..', 'outside')));
+    fs.symlinkSync(path.join(outside, 'new.txt'), path.join(root, 'dangling'));
+    assert.ok(!isInsideReal(root, path.join(root, 'dangling')), 'a dangling link whose target is outside the root');
   } finally { box.cleanup(); }
 });
