@@ -2,6 +2,8 @@
 // that looks like a bug: console errors, failed requests, invisible/overflowing elements,
 // dead controls.
 const { chromium } = require('playwright');
+// No browser installed (CI, a fresh clone): skip instead of failing. `npx playwright install chromium` enables it.
+if (!require('./browser-available')()) { console.log('SKIP ui-smoke: no browser installed'); process.exit(0); }
 const fs = require('fs');
 
 const BASE = process.env.BASE || 'http://localhost:3999';

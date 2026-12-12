@@ -23,6 +23,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { chromium, devices } = require('playwright');
+// No browser installed (CI, a fresh clone): skip instead of failing. `npx playwright install chromium` enables it.
+if (!require('./browser-available')()) { console.log('SKIP mobile-smoke: no browser installed'); process.exit(0); }
 
 const ROOT = path.join(__dirname, '..');
 const SHOTS = process.env.SHOTS || fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-mobile-shots-'));
