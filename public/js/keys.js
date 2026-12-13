@@ -9,6 +9,7 @@ import { signIn, createAccount, signOut } from './auth.js';
 
 let doc = null;
 let health = {};    // provider:id → { status, message, latencyMs }
+let skipped = {};   // provider → why the last check did not look at it (no key, Ollama not set up)
 
 let actionsHost = null;
 
@@ -43,6 +44,8 @@ function statusBadge(r) {
   if (hc && hc.status === 'error') return h('span', { class: 'badge crit', title: hc.message }, icon('x', 'sm'), 'rejected');
   if (r.status === 'disabled') return h('span', { class: 'badge crit', title: 'The provider rejected this key (401/403)' }, icon('x', 'sm'), 'disabled');
   if (r.status === 'cooldown') return h('span', { class: 'badge warn', title: 'Rate limited — rotating to other keys' }, icon('clock', 'sm'), `cooling ${r.cooldownSec}s`);
+  // A key the check could not test is neither good nor bad: say so.
+  if (hc && hc.status === 'unchecked') return h('span', { class: 'badge', title: hc.message }, 'not checked');
   if (hc && hc.status === 'healthy') return h('span', { class: 'badge good', title: `${hc.message} · ${hc.latencyMs} ms` }, icon('check', 'sm'), `ok · ${hc.latencyMs} ms`);
   return h('span', { class: 'badge good' }, icon('check', 'sm'), 'ready');
 }
@@ -129,7 +132,7 @@ function providerCard(p, rows) {
     h('div', { class: 'head' },
       h('span', { class: `dot ${rows.length ? (ready ? 'good' : 'crit') : ''}` }),
       h('span', { class: 'name' }, p.name),
-      h('span', { class: 'grow muted' }, rows.length ? `${ready}/${rows.length} ready${rows.length > 1 ? ' · rotating' : ''}` : 'no keys'),
+      h('span', { class: 'grow muted', title: skipped[p.id] || null }, rows.length ? `${ready}/${rows.length} ready${rows.length > 1 ? ' · rotating' : ''}` : `no keys${skipped[p.id] ? ' · not checked' : ''}`),
       p.keyUrl ? h('a', { class: 'btn sm ghost', href: p.keyUrl, target: '_blank', rel: 'noopener' }, 'Get a key', icon('external', 'sm')) : null),
     body,
     addForm(p));
@@ -148,8 +151,13 @@ function paint() {
       const d = await api('/api/keys/health');
       health = {};
       for (const k of d.keys) health[`${k.provider}:${k.id}`] = k;
+      skipped = {};
+      for (const s of d.skipped || []) skipped[s.provider] = s.reason;
       const bad = d.keys.filter((k) => k.status === 'error' && k.provider !== 'ollama');
-      toast(bad.length ? `${bad.length} key${bad.length === 1 ? '' : 's'} rejected by the provider` : `All ${d.keys.length} keys answered`, bad.length ? 'warn' : 'good');
+      const unchecked = d.keys.filter((k) => k.status === 'unchecked').length;
+      const answered = d.keys.length - unchecked;
+      const notChecked = unchecked ? ` · ${unchecked} key${unchecked === 1 ? '' : 's'} not checked` : '';
+      toast(bad.length ? `${bad.length} key${bad.length === 1 ? '' : 's'} rejected by the provider${notChecked}` : `${answered} key${answered === 1 ? '' : 's'} answered${notChecked}`, bad.length ? 'warn' : unchecked ? 'info' : 'good');
       refresh();
     } catch (e) { toast(e.message, 'crit'); } finally { check.disabled = false; check.replaceChildren(icon('shield', 'sm'), 'Check all keys'); }
   } }, icon('shield', 'sm'), 'Check all keys');

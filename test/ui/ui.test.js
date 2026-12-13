@@ -10,6 +10,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { test } = require('node:test');
 const { fixed } = require('../helpers/bug');
 const { withApp, skipReason, until, gate } = require('./browser');
 
@@ -106,6 +107,45 @@ fixed('V-43', 'a remote image in a model reply is not loaded until the user asks
     await page.waitForTimeout(200);
     assert.deepEqual(blocked.filter((u) => u.includes('example.invalid')), [], 'the app page asked for a remote image');
     assert.equal(await page.locator('#md-test img[src*="example.invalid"]').count(), 0, 'a remote <img> was put in the app page');
+  });
+});
+
+test('keys page: a key the health check could not test, and a skipped provider, read "not checked"', async (t) => {
+  if (!browserTest(t)) return;
+  await withApp(async ({ page }) => {
+    const json = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('**/api/keys', (route) => json(route, {
+      success: true,
+      providers: [{ id: 'groq', name: 'Groq', pasteable: true }, { id: 'cohere', name: 'Cohere', pasteable: true }],
+      accounts: { groq: [{ id: 'k1', masked: 'gsk_…0001', status: 'ready', source: 'environment' }] },
+    }));
+    await page.route('**/api/keys/health', (route) => json(route, {
+      success: true, count: 1,
+      keys: [{ provider: 'groq', id: 'k1', status: 'unchecked', message: 'Not checked: this provider has no free key check', latencyMs: 0 }],
+      skipped: [{ provider: 'cohere', reason: 'no key configured' }],
+    }));
+    await page.evaluate(async () => {
+      let view = document.querySelector('#view-keys');
+      if (!view) { view = document.createElement('div'); view.id = 'view-keys'; document.body.append(view); }
+      const actions = document.createElement('div');
+      actions.id = 'keys-test-actions';
+      for (const el of [view, actions]) Object.assign(/** @type {HTMLElement} */ (el).style, { position: 'fixed', zIndex: '99999', background: '#fff' });
+      Object.assign(actions.style, { top: '0', right: '0' });
+      document.body.append(actions);
+      (await import('/js/keys.js')).paintKeys(actions);
+    });
+    await page.waitForSelector('#view-keys .key-row');
+    await page.click('#keys-test-actions button');
+    await page.waitForSelector('#view-keys .key-row .badge:has-text("not checked")');
+    const seen = await page.evaluate(() => ({
+      badges: [...document.querySelectorAll('#view-keys .key-row .badge')].map((b) => (b.textContent || '').trim()),
+      cards: [...document.querySelectorAll('#view-keys .prov-card .head')].map((c) => (c.textContent || '').trim()),
+      toasts: [...document.querySelectorAll('.toast')].map((x) => (x.textContent || '').trim()),
+    }));
+    assert.ok(!seen.badges.some((b) => /^(ready|ok|rejected)/.test(b)), `an unchecked key was shown as ${seen.badges.join(', ')}`);
+    assert.ok(seen.cards.some((c) => c.startsWith('Cohere') && c.includes('not checked')), `the skipped provider is not marked: ${seen.cards.join(' | ')}`);
+    assert.ok(seen.toasts.some((x) => x.includes('1 key not checked')), `the toast does not say what was not checked: ${seen.toasts.join(' | ')}`);
+    assert.ok(!seen.toasts.some((x) => /All 1 keys answered/.test(x)), 'the toast counts an unchecked key as answered');
   });
 });
 
