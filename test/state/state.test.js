@@ -110,6 +110,36 @@ test('V-26 a record with no owner stays visible when nobody is signed in, and is
   assert.equal((await srv.request('GET', '/api/projects')).json.projects.length, 1, 'the local user lost the unowned project');
 }));
 
+test('V-26 the agent, skills, terminal and Claude Code routes refuse a project or session of another account', () => withServer(async (srv) => {
+  const folder = path.join(srv.root, 'p');
+  fs.mkdirSync(folder);
+  const a = await signUp(srv, 'alice');
+  const b = await signUp(srv, 'bob');
+  const pid = (await srv.request('POST', '/api/projects', { headers: a, body: { folderPath: folder } })).json.project.id;
+  const agentSess = await srv.request('POST', '/api/agents/sessions', { headers: a, body: { projectId: pid, agent: 'opencode' } });
+  assert.equal(agentSess.status, 200, agentSess.text);
+  const claudeSess = await srv.request('POST', '/api/claude/sessions', { headers: a, body: { projectId: pid } });
+  assert.equal(claudeSess.status, 200, claudeSess.text);
+
+  // The owner is served.
+  assert.equal((await srv.request('GET', `/api/skills?projectId=${pid}`, { headers: a })).status, 200);
+  assert.equal((await srv.request('GET', `/api/claude/history?projectId=${pid}`, { headers: a })).status, 200);
+  // Another account gets "not found" on every route that takes the project id or the session id.
+  const asB = [
+    ['GET', `/api/skills?projectId=${pid}`, undefined],
+    ['POST', '/api/agents/sessions', { projectId: pid, agent: 'opencode' }],
+    ['POST', `/api/agents/sessions/${agentSess.json.session.id}/stop`, {}],
+    ['POST', '/api/terminals', { projectId: pid }],
+    ['GET', `/api/claude/history?projectId=${pid}`, undefined],
+    ['POST', '/api/claude/sessions', { projectId: pid }],
+    ['POST', `/api/claude/sessions/${claudeSess.json.session.id}/stop`, {}],
+  ];
+  for (const [method, url, body] of asB) {
+    const r = await srv.request(/** @type {string} */ (method), /** @type {string} */ (url), { headers: b, ...(body ? { body } : {}) });
+    assert.equal(r.status, 404, `${method} ${url} as another account answered ${r.status}: ${r.text}`);
+  }
+}));
+
 fixed('V-29', 'pages carry a Content-Security-Policy, nosniff and frame-ancestors', () => withServer(async (srv) => {
   for (const url of ['/', '/api/ping', '/mobile/']) {
     const r = await srv.request('GET', url);

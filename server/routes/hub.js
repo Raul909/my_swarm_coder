@@ -12,7 +12,7 @@ const sessions = require('../agents/sessions');
 const custom = require('../agents/custom-store');
 const skills = require('../agents/skills');
 const tools = require('../agents/tools');
-const projectManager = require('../projects');
+const { visibleProject } = require('../auth/visibility');
 const SSEWriter = require('../sse-writer');
 
 const router = express.Router();
@@ -24,10 +24,8 @@ function allowed(req, res) {
   return false;
 }
 
-const projectDir = (projectId) => {
-  const p = projectId ? projectManager.get(projectId) : null;
-  return p ? p.folderPath : null;
-};
+// A project id the caller may not see (bug V-26) answers 404, like a missing one.
+const noProject = (res) => res.status(404).json({ success: false, error: 'Project not found' });
 
 // ── Agents ───────────────────────────────────────────────────────────────────
 
@@ -56,8 +54,9 @@ router.get('/agents/sessions', (req, res) => {
 router.post('/agents/sessions', (req, res) => {
   if (!allowed(req, res)) return;
   const b = req.body || {};
+  const project = b.projectId ? visibleProject(req, b.projectId) : null;
+  if (b.projectId && !project) return noProject(res);
   try {
-    const project = b.projectId ? projectManager.get(b.projectId) : null;
     const s = sessions.create({
       cwd: project ? project.folderPath : b.cwd, projectId: project ? project.id : null, owner: req.owner,
       agent: b.agent, model: b.model, permission: b.permission, title: b.title, skills: b.skills, seed: b.seed,
@@ -90,6 +89,7 @@ router.delete('/agents/sessions/:id', (req, res) => {
 
 router.post('/agents/sessions/:id/stop', (req, res) => {
   if (!allowed(req, res)) return;
+  if (!sessions.get(req.params.id, req.owner || undefined)) return res.status(404).json({ success: false, error: 'Conversation not found' });
   res.json({ success: sessions.stop(req.params.id) });
 });
 
@@ -133,7 +133,9 @@ router.post('/agents/sessions/:id/messages', async (req, res) => {
 
 router.get('/skills', (req, res) => {
   if (!allowed(req, res)) return;
-  res.json({ success: true, skills: skills.list(projectDir(req.query.projectId)), folders: skills.folders() });
+  const project = req.query.projectId ? visibleProject(req, req.query.projectId) : null;
+  if (req.query.projectId && !project) return noProject(res);
+  res.json({ success: true, skills: skills.list(project ? project.folderPath : null), folders: skills.folders() });
 });
 
 router.post('/skills', (req, res) => {

@@ -69,7 +69,6 @@ const { STRATEGIES } = require('./server/routing/engine');
 const gateway = require('./server/llm/gateway');
 const ledger = require('./server/usage/ledger');
 const guard = require('./server/auth/guard');
-const accounts = require('./server/auth/accounts');
 const { securityHeaders } = require('./server/security-headers');
 const account = require('./server/routes/account');
 const workbench = require('./server/routes/workbench');
@@ -176,16 +175,8 @@ const temperatureFor = (mode) => (mode === 'build' ? 0.1 : 0.2);
 //   * a signed-in user who is not the admin sees only what they own.
 // With no accounts at all, every record has no owner and every request is the local user, so
 // nothing is hidden. A record someone may not see answers "not found", like a missing one.
-const ownerOf = (req) => req.owner || null;
-function isAdmin(req) {
-  const first = accounts.users && accounts.users[0];
-  return !!(req.owner && first && first.id === req.owner);
-}
-function canSee(record, req) {
-  if (!record) return false;
-  if (record.owner) return record.owner === ownerOf(req);
-  return !req.owner || isAdmin(req);
-}
+// The rule lives in server/auth/visibility.js so the hub and workbench routers use the same one.
+const { ownerOf, isAdmin, canSee } = require('./server/auth/visibility');
 // The memory bucket of a request: the local user and the admin share the top-level one, every
 // other account has its own (memory.js).
 const memoryOwner = (req) => (!req.owner || isAdmin(req) ? null : req.owner);

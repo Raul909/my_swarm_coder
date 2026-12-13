@@ -12,7 +12,7 @@ const registry = require('../providers/provider-registry');
 const endpoints = require('../providers/endpoints');
 const modelCatalog = require('../providers/model-catalog');
 const lockout = require('../routing/model-lockout');
-const projectManager = require('../projects');
+const { visibleProject } = require('../auth/visibility');
 const SSEWriter = require('../sse-writer');
 const context = require('../context');
 
@@ -52,13 +52,8 @@ function terminalAllowed(req, res) {
   return false;
 }
 
-function cwdFor(body) {
-  if (body.projectId) {
-    const p = projectManager.get(body.projectId);
-    if (p) return p.folderPath;
-  }
-  return body.cwd || null;
-}
+// A project id the caller may not see (bug V-26) answers 404, like a missing one.
+const noProject = (res) => res.status(404).json({ success: false, error: 'Project not found' });
 
 router.get('/terminals', (req, res) => {
   if (!terminalAllowed(req, res)) return;
@@ -68,9 +63,11 @@ router.get('/terminals', (req, res) => {
 router.post('/terminals', (req, res) => {
   if (!terminalAllowed(req, res)) return;
   const b = req.body || {};
+  const project = b.projectId ? visibleProject(req, b.projectId) : null;
+  if (b.projectId && !project) return noProject(res);
   try {
     const t = terminals.create({
-      cwd: cwdFor(b), profile: ['claude', 'claude-login'].includes(b.profile) ? b.profile : 'shell',
+      cwd: project ? project.folderPath : (b.cwd || null), profile: ['claude', 'claude-login'].includes(b.profile) ? b.profile : 'shell',
       cols: b.cols, rows: b.rows, owner: req.owner, resume: b.resume || null, title: b.title,
       accountDir: b.accountDir && claudeAccounts.knows(b.accountDir) ? b.accountDir : (b.profile && b.profile !== 'shell' ? claudeAccounts.defaultDir() : null),
     });
@@ -147,7 +144,8 @@ router.delete('/claude/accounts', (req, res) => {
 /** Claude Code sessions for a folder from every account — including terminal ones. */
 router.get('/claude/history', (req, res) => {
   if (!claudeAllowed(req, res)) return;
-  const project = req.query.projectId ? projectManager.get(req.query.projectId) : null;
+  const project = req.query.projectId ? visibleProject(req, req.query.projectId) : null;
+  if (req.query.projectId && !project) return noProject(res);
   res.json({ success: true, sessions: claudeAccounts.history({ cwd: project ? project.folderPath : req.query.cwd, limit: 40 }) });
 });
 
@@ -159,8 +157,9 @@ router.get('/claude/sessions', (req, res) => {
 router.post('/claude/sessions', (req, res) => {
   if (!claudeAllowed(req, res)) return;
   const b = req.body || {};
+  const project = b.projectId ? visibleProject(req, b.projectId) : null;
+  if (b.projectId && !project) return noProject(res);
   try {
-    const project = b.projectId ? projectManager.get(b.projectId) : null;
     const s = agents.create({
       cwd: project ? project.folderPath : b.cwd, projectId: project ? project.id : null,
       title: b.title, owner: req.owner, model: b.model, permissionMode: b.permissionMode, effort: b.effort,
@@ -194,6 +193,7 @@ router.delete('/claude/sessions/:id', (req, res) => {
 
 router.post('/claude/sessions/:id/stop', (req, res) => {
   if (!claudeAllowed(req, res)) return;
+  if (!agents.get(req.params.id, req.owner || undefined)) return res.status(404).json({ success: false, error: 'Session not found' });
   res.json({ success: agents.stop(req.params.id) });
 });
 
