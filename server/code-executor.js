@@ -1,8 +1,9 @@
-const { execFile } = require('child_process');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const logger = require('./logger');
+const cli = require('./claude/cli');
 const { compressToolOutput } = require('./utils/token-saver');
 
 // Prefer a dedicated venv (with matplotlib/numpy) for Python; fall back to python3.
@@ -15,6 +16,7 @@ function pythonBin() {
 const MAX_OUTPUT = 20000;    // cap stdout/stderr chars
 const TIMEOUT_MS = 25000;
 const MAX_IMAGES = 6;
+const MAX_BUFFER = 4 * 1024 * 1024;
 
 const PY_PREAMBLE = `import os, sys
 _OUTDIR = os.environ.get('SWARM_OUTDIR', '.')
@@ -42,7 +44,7 @@ function clip(s, label) { return compressToolOutput(s || '', { maxTokens: MAX_OU
  * Execute a code snippet and capture stdout/stderr plus any matplotlib figures.
  * Intended for local, user-initiated preview of generated code. language: python | javascript
  */
-function execute(language, code) {
+function execute(language, code, { timeoutMs = TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
     const lang = (language || '').toLowerCase();
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-exec-'));
@@ -75,12 +77,44 @@ function execute(language, code) {
     const wrapped = macRuntime.wrapCommand(macRuntime.qosFor('foreground'), bin, args, { contain: 'exec' });
     const { command: execCmd, args: execArgs } = wrapped;
 
-    const child = execFile(execCmd, execArgs, {
+    // Own process group, so a timeout takes the whole tree with it (V-23), and an allowlisted
+    // environment: model-generated code does not get the keys the server was started with (V-22).
+    const child = spawn(execCmd, execArgs, {
       cwd: runDir,
-      timeout: TIMEOUT_MS,
-      maxBuffer: 4 * 1024 * 1024,
-      env: { ...process.env, SWARM_OUTDIR: runDir, MPLBACKEND: 'Agg', PYTHONUNBUFFERED: '1' },
-    }, (err, stdout, stderr) => {
+      env: { ...cli.cleanEnv(), SWARM_OUTDIR: runDir, MPLBACKEND: 'Agg', PYTHONUNBUFFERED: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    const killGroup = (sig) => {
+      try {
+        if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+        else process.kill(-child.pid, sig);
+      } catch (e) { /* already gone */ }
+    };
+    let stdout = '';
+    let stderr = '';
+    let size = 0;
+    let timedOut = false;
+    let tooMuch = false;
+    const collect = (which) => (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BUFFER) {
+        if (!tooMuch) { tooMuch = true; killGroup('SIGKILL'); }
+        return;
+      }
+      if (which === 'out') stdout += chunk; else stderr += chunk;
+    };
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', collect('out'));
+    child.stderr.on('data', collect('err'));
+    const timer = setTimeout(() => { timedOut = true; killGroup('SIGKILL'); }, timeoutMs);
+
+    child.on('close', (exitCode, signal) => {
+      clearTimeout(timer);
+      // Anything the code left running in the group stops with it.
+      if (process.platform !== 'win32') killGroup('SIGKILL');
       const images = [];
       try {
         const files = fs.readdirSync(runDir).filter(f => /\.png$/i.test(f)).sort();
@@ -90,27 +124,32 @@ function execute(language, code) {
       } catch (e) {}
 
       let error = null;
-      if (err) {
+      if (timedOut) {
+        error = `Timed out after ${timeoutMs / 1000}s`;
+      } else if (tooMuch) {
+        error = 'Output too large: stopped after 4 MB.';
+      } else if (signal === 'SIGKILL' && wrapped.contained) {
         // SIGKILL with a containment ceiling in force is the kernel enforcing it, not a
-        // crash — say so, because "Exited with code null" sends people debugging their
+        // crash: say so, because "Exited with code null" sends people debugging their
         // code when the real answer is that it asked for too much memory.
-        if (err.signal === 'SIGKILL' && wrapped.contained) {
-          error = `Killed by the kernel memory limit (${wrapped.memoryLimitMb}MB). Reduce allocation or process the data in chunks.`;
-        } else if (err.killed || err.signal === 'SIGTERM') {
-          error = `Timed out after ${TIMEOUT_MS / 1000}s`;
-        } else {
-          error = (err.code != null ? `Exited with code ${err.code}` : err.message);
-        }
+        error = `Killed by the kernel memory limit (${wrapped.memoryLimitMb}MB). Reduce allocation or process the data in chunks.`;
+      } else if (exitCode !== 0) {
+        error = exitCode != null ? `Exited with code ${exitCode}` : `Stopped by ${signal}`;
       }
       cleanup();
       resolve({
-        ok: !err, language: lang, stdout: clip(stdout, 'stdout'), stderr: clip(stderr, 'stderr'), images, error,
-        limits: wrapped.contained ? { memoryLimitMb: wrapped.memoryLimitMb, timeoutMs: TIMEOUT_MS } : { timeoutMs: TIMEOUT_MS },
+        ok: !error, language: lang, stdout: clip(stdout, 'stdout'), stderr: clip(stderr, 'stderr'), images, error,
+        limits: wrapped.contained ? { memoryLimitMb: wrapped.memoryLimitMb, timeoutMs } : { timeoutMs },
         pythonBin: lang.startsWith('py') ? bin : undefined,
       });
     });
 
-    child.on('error', (e) => { logger.warn('exec spawn failed', { error: e.message }); });
+    child.on('error', (e) => {
+      logger.warn('exec spawn failed', { error: e.message });
+      clearTimeout(timer);
+      cleanup();
+      resolve({ ok: false, language: lang, stdout: '', stderr: '', images: [], error: e.message, limits: { timeoutMs } });
+    });
   });
 }
 

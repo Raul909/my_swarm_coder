@@ -54,7 +54,7 @@ function version() {
   const bin = claudeBin();
   if (!bin) return (_version = null);
   try {
-    const out = execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 8000, env: cleanEnv() });
+    const out = execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 8000, env: cleanEnv(undefined, CLAUDE_ENV) });
     _version = (out.match(/\d+\.\d+\.\d+/) || [out.trim()])[0];
   } catch (e) {
     _version = null;
@@ -64,7 +64,44 @@ function version() {
 
 function isAvailable() { return !!version(); }
 
-function cleanEnv(configDir) {
+// What every child process may inherit (V-22). Anything else in the server's environment,
+// such as an API key exported in the shell that started it, stays with the server. An
+// entry ending in * is a prefix. Agents add their own variables through `allow`.
+const BASE_ENV = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'LC_*', 'TERM', 'COLORTERM', 'TMPDIR', 'TZ',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'USERNAME', 'HOMEDRIVE', 'HOMEPATH',
+  'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'COMMONPROGRAMFILES',
+  'TEMP', 'TMP', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
+];
+// Claude Code's own variables: its config dir, login switches, and the API settings it reads.
+const CLAUDE_ENV = ['CLAUDE_*', 'ANTHROPIC_*'];
+
+/** Copy of `env` with only the allowlisted names (BASE_ENV plus `allow`). Never modifies `env`. */
+function pickEnv(env, allow = []) {
+  const fold = process.platform === 'win32' ? (s) => s.toUpperCase() : (s) => s;
+  const exact = new Set();
+  const prefixes = [];
+  for (const a of [...BASE_ENV, ...allow]) {
+    if (a.endsWith('*')) prefixes.push(fold(a.slice(0, -1)));
+    else exact.add(fold(a));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(env)) {
+    const name = fold(k);
+    if (v !== undefined && (exact.has(name) || prefixes.some((p) => name.startsWith(p)))) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * The server's environment, minus the variables that tie a child to a parent Claude Code
+ * session, with a usable PATH. Complete: it is only for the user's own interactive terminal.
+ * Programs the server starts on its own use cleanEnv.
+ */
+function userEnv(configDir) {
   const env = { ...process.env };
   for (const k of SESSION_LINKAGE) delete env[k];
   // Each Claude account is a config dir. The default (~/.claude) is selected by leaving
@@ -82,6 +119,11 @@ function cleanEnv(configDir) {
     env.PATH = [...(env.PATH ? env.PATH.split(':') : []), ...extra.filter((d) => !have.has(d))].join(':');
   }
   return env;
+}
+
+/** Environment for a program the server starts: userEnv narrowed to the allowlist plus `allow`. */
+function cleanEnv(configDir, allow = []) {
+  return pickEnv(userEnv(configDir), allow);
 }
 
 /** Text out of a tool_result content field (string, or a list of blocks). */
@@ -190,7 +232,7 @@ function run(args, { cwd, configDir, onEvent = () => {}, onRaw } = {}) {
   }
   const proc = spawn(bin, args, {
     cwd: cwd || process.cwd(),
-    env: cleanEnv(configDir),
+    env: cleanEnv(configDir, CLAUDE_ENV),
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: process.platform !== 'win32',
     windowsHide: true,
@@ -241,4 +283,4 @@ function stop(proc) {
   proc.once('close', () => { clearTimeout(t1); clearTimeout(t2); });
 }
 
-module.exports = { claudeBin, version, isAvailable, cleanEnv, normalize, ledgerUsage, run, stop, toolResultText, SESSION_LINKAGE };
+module.exports = { claudeBin, version, isAvailable, cleanEnv, userEnv, pickEnv, CLAUDE_ENV, normalize, ledgerUsage, run, stop, toolResultText, SESSION_LINKAGE };
