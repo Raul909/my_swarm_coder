@@ -69,9 +69,17 @@ class ClaudeAgents extends EventEmitter {
 
   _transcriptFile(id) { return path.join(this.dir, `${id}.jsonl`); }
 
-  _append(id, ev) {
+  /** Append to the transcript. A line that cannot be saved is kept in <id>.jsonl.bad and reported to onFail (V-12). */
+  _append(id, ev, onFail = () => {}) {
     paths.ensureDir(this.dir, 0o700);
-    fs.appendFile(this._transcriptFile(id), JSON.stringify(ev) + '\n', { mode: 0o600 }, () => {});
+    const line = JSON.stringify(ev) + '\n';
+    const file = this._transcriptFile(id);
+    fs.appendFile(file, line, { mode: 0o600 }, (err) => {
+      if (!err) return;
+      logger.warn('Could not save a Claude Code event', { id, error: err.message });
+      fs.appendFile(`${file}.bad`, line, { mode: 0o600 }, () => {});
+      onFail(err);
+    });
   }
 
   status() {
@@ -217,8 +225,15 @@ class ClaudeAgents extends EventEmitter {
 
     const turn = s.turns + 1;
     const started = Date.now();
+    // One warning per turn if the transcript cannot be written (full disk, bad permissions).
+    let writeWarned = false;
+    const save = (ev) => this._append(id, ev, (err) => {
+      if (writeWarned) return;
+      writeWarned = true;
+      onEvent({ type: 'error', turn, message: `Could not save this conversation to disk (${err.code || err.message}). Check free disk space and permissions. Unsaved lines are kept in ${path.basename(this._transcriptFile(id))}.bad.` });
+    });
     const userEvent = { type: 'user_prompt', turn, text: String(prompt), at: started };
-    this._append(id, userEvent);
+    save(userEvent);
     onEvent(userEvent);
 
     // Fold streaming deltas into whole blocks for the stored transcript, so a reload
@@ -226,7 +241,7 @@ class ClaudeAgents extends EventEmitter {
     let textBuf = '';
     const flushText = () => {
       if (!textBuf) return;
-      this._append(id, { type: 'assistant_text', turn, text: textBuf });
+      save({ type: 'assistant_text', turn, text: textBuf });
       textBuf = '';
     };
     let sawStreamedText = false;
@@ -258,7 +273,7 @@ class ClaudeAgents extends EventEmitter {
           const stored = ev.type === 'tool_result' && ev.text.length > TOOL_TEXT_LIMIT
             ? { ...ev, text: `${ev.text.slice(0, TOOL_TEXT_LIMIT)}\n… [${ev.text.length - TOOL_TEXT_LIMIT} more characters]` }
             : ev;
-          this._append(id, stored);
+          save(stored);
         }
         if (ev.type === 'message_start') sawStreamedText = false;
         onEvent(ev);
@@ -306,19 +321,19 @@ class ClaudeAgents extends EventEmitter {
     if (!result && !stopped) {
       const msg = stderr || `Claude Code exited with code ${code}`;
       const ev = { type: 'error', turn, message: msg.slice(0, 2000) };
-      this._append(id, ev);
+      save(ev);
       onEvent(ev);
     }
     if (stopped) {
       const ev = { type: 'stopped', turn };
-      this._append(id, ev);
+      save(ev);
       onEvent(ev);
     }
 
     if (limited && !stopped) {
       const alternatives = await claudeAccounts.alternatives(accountDir);
       const ev = { type: 'limit', turn, account: accountDir, alternatives: alternatives.map((a) => ({ dir: a.dir, label: a.label, email: a.status && a.status.email })) };
-      this._append(id, ev);
+      save(ev);
       onEvent(ev);
       // Optional hands-free failover: move to the next logged-in account and pick up
       // where this one stopped, with the conversation intact.
