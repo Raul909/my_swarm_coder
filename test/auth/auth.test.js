@@ -39,7 +39,9 @@ fixed('V-02', 'a broken cookie on a WebSocket handshake does not crash the serve
   assert.equal(r.status, 200);
 }));
 
-const STRICT = { env: { SWARM_REQUIRE_LOCAL_AUTH: '1' } };
+// Strict mode as the desktop app starts it (desktop/swarm_desktop/server.py): the launch
+// line is silenced, so the secret must not appear anywhere in the server output.
+const STRICT = { env: { SWARM_REQUIRE_LOCAL_AUTH: '1', SWARM_LAUNCH_QUIET: '1' } };
 
 fixed('V-21', 'a request without a session cannot open a terminal, even from loopback', () => withServer(async (srv) => {
   const r = await srv.request('POST', '/api/terminals', { body: {} });
