@@ -181,9 +181,15 @@ fixed('V-31', 'the scraper follows at most 5 redirects and never to a private or
   } finally { site.close(); inside.close(); }
 });
 
-bug('V-37-aider', 'the aider catalog entry does not pass --yes-always in read-only mode', () => {
-  assert.ok(!/--yes-always/.test(src('server/extensions/catalog/aider/swarm-extension.json')),
-    'the aider catalog entry always passes --yes-always');
+fixed('V-37-aider', 'the aider catalog entry does not pass --yes-always in read-only mode', () => {
+  const ext = require('../../server/extensions');
+  const aider = ext.validate(JSON.parse(src('server/extensions/catalog/aider/swarm-extension.json')), DATA).contributes.agents[0];
+  assert.equal(aider.command, 'aider');
+  assert.ok(aider.args.includes('{prompt}'), 'still takes the prompt');
+  assert.ok(!aider.args.some((a) => /^--yes(-always)?$/.test(a)), `aider still auto-answers: ${aider.args.join(' ')}`);
+  for (const f of ['swarm-extension.json', 'README.md']) {
+    assert.ok(!/aider --yes-always|"--yes-always"/.test(src(`server/extensions/catalog/aider/${f}`)), `${f} still shows --yes-always as the default`);
+  }
 });
 
 // ── V-38: installing is confirmed, and its request is checked ─────────────────
