@@ -12,11 +12,10 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 's7-routing-'));
 process.env.SWARM_DATA_DIR = DATA;
 
 const assert = require('node:assert/strict');
-const { bug, fixed } = require('../helpers/bug');
+const { fixed } = require('../helpers/bug');
 const { startFake, register, ok, fail, frame, content, reasoning, DONE, after } = require('./fake-provider');
 
 const registry = require('../../server/providers/provider-registry');
-const endpoints = require('../../server/providers/endpoints');
 const breaker = require('../../server/routing/circuit-breaker');
 const lockout = require('../../server/routing/model-lockout');
 const engine = require('../../server/routing/engine');
@@ -24,10 +23,6 @@ const router = require('../../server/provider-router');
 const { streamChat } = require('../../server/llm/stream');
 const gateway = require('../../server/llm/gateway');
 const { callLLM } = require('../../server/moa/llm-call');
-
-// Bugs whose fix has landed run as normal tests; the rest stay todo until their turn.
-const DONE_IDS = new Set(["C-01", "C-03", "C-04", "C-02", "C-06", "C-07", "C-08", "C-05", "C-15", "C-11", "V-09-vector", "V-09-vector-atomic", "V-27-registry"]);
-const t = (id, title, fn) => (DONE_IDS.has(id) ? fixed : bug)(id, title, fn);
 
 const MESSAGES = [{ role: 'user', content: 'hello' }];
 const KEY = 'test-key-1';
@@ -60,7 +55,7 @@ async function withFakes(handlers, fn) {
   }
 }
 
-t('C-01', 'a provider that drops the socket mid-stream ends the call with an error', async () => {
+fixed('C-01', 'a provider that drops the socket mid-stream ends the call with an error', async () => {
   await withFakes({
     fake: (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(content('hel')); setTimeout(() => res.socket.destroy(), 30); },
   }, async () => {
@@ -73,7 +68,7 @@ t('C-01', 'a provider that drops the socket mid-stream ends the call with an err
   });
 });
 
-t('C-02', 'ten 400 answers do not mark a key dead', () => {
+fixed('C-02', 'ten 400 answers do not mark a key dead', () => {
   const undo = register('fake', 1);
   registry.accounts.fake = [];
   const { account } = registry.addKey('fake', KEY, { persist: false });
@@ -85,7 +80,7 @@ t('C-02', 'ten 400 answers do not mark a key dead', () => {
   assert.equal(usable, 1, 'a key that only saw model or request errors is still usable');
 });
 
-t('C-03', 'a stream cut before [DONE] or finish_reason fails over instead of returning a full answer', async () => {
+fixed('C-03', 'a stream cut before [DONE] or finish_reason fails over instead of returning a full answer', async () => {
   const cut = (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(content('hel')); };
   const cutEarly = (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(frame({ choices: [{ delta: { role: 'assistant' } }] })); };
   await withFakes({ fakeA: cut, fakeB: (req, res) => ok(res) }, async () => {
@@ -115,7 +110,7 @@ t('C-03', 'a stream cut before [DONE] or finish_reason fails over instead of ret
   });
 });
 
-t('C-04', 'reasoning-only output does not count as streamed content', async () => {
+fixed('C-04', 'reasoning-only output does not count as streamed content', async () => {
   const thinkThenDie = (req, res) => { res.writeHead(200); res.write(reasoning('thinking')); setTimeout(() => res.socket.destroy(), 30); };
   await withFakes({ fakeA: thinkThenDie, fakeB: (req, res) => ok(res) }, async () => {
     const res = await gateway.complete({ messages: MESSAGES, message: 'hello' });
@@ -125,7 +120,7 @@ t('C-04', 'reasoning-only output does not count as streamed content', async () =
   });
 });
 
-t('C-05', 'the circuit breaker is consulted before an attempt', async () => {
+fixed('C-05', 'the circuit breaker is consulted before an attempt', async () => {
   await withFakes({ fakeA: (req, res) => ok(res), fakeB: (req, res) => ok(res) }, async () => {
     router.selectProvider = Object.getPrototypeOf(router).selectProvider.bind(router);
     const control = router.routeByModel('fakeA::m1', { label: 'test' }, {});
@@ -142,7 +137,7 @@ t('C-05', 'the circuit breaker is consulted before an attempt', async () => {
   });
 });
 
-t('C-06', 'tokens are not spent before the per-key refusal', () => {
+fixed('C-06', 'tokens are not spent before the per-key refusal', () => {
   const limiter = new (require('../../server/rate-limiter').constructor)();
   limiter.perKeyTokens.set('groq:test-key-1', { tokens: 0, lastRefill: Date.now() });
   const before = { global: limiter.buckets.global.tokens, groq: limiter.buckets.groq.tokens };
@@ -152,7 +147,7 @@ t('C-06', 'tokens are not spent before the per-key refusal', () => {
   assert.equal((limiter.dailyUsage.groq || { count: 0 }).count, 0, 'a refusal is not a request against the daily cap');
 });
 
-t('C-07', 'a 401 is not retried and a 429 cooldown is not cleared seconds later', async () => {
+fixed('C-07', 'a 401 is not retried and a 429 cooldown is not cleared seconds later', async () => {
   // A 401 on a one-key provider: one request, not one per model and attempt.
   const f401 = await startFake((req, res) => fail(res, 401));
   const undo = register('fake', f401.port);
@@ -175,7 +170,7 @@ t('C-07', 'a 401 is not retried and a 429 cooldown is not cleared seconds later'
   assert.ok(left > 60000, `cooldown is kept (left ${left} ms)`);
 });
 
-t('C-08', 'a 408 consumes a per-model budget and does not lock the whole provider', () => {
+fixed('C-08', 'a 408 consumes a per-model budget and does not lock the whole provider', () => {
   breaker.reset(); lockout.reset();
   const undo = register('fake', 1);
   registry.accounts.fake = [];
@@ -193,13 +188,13 @@ t('C-08', 'a 408 consumes a per-model budget and does not lock the whole provide
   assert.equal(state.m1, true, 'the slow model itself runs out of budget');
 });
 
-t('C-09', 'there is one LLM transport, not two', () => {
+fixed('C-09', 'there is one LLM transport, not two', () => {
   const src = fs.readFileSync(path.join(__dirname, '../../server/moa/llm-call.js'), 'utf8');
   assert.doesNotMatch(src, /require\(['"]https?['"]\)/, 'moa/llm-call.js must not open its own HTTP connections');
   assert.match(src, /llm\/gateway|llm\/stream/, 'moa/llm-call.js must go through the shared transport');
 });
 
-t('C-11', 'the mock embedder returns no vector hits', async () => {
+fixed('C-11', 'the mock embedder returns no vector hits', async () => {
   const embedder = require('../../server/vector/embedder');
   const VectorStore = require('../../server/vector/store');
   const saved = { mode: embedder.mode, ready: embedder._ready };
@@ -213,7 +208,7 @@ t('C-11', 'the mock embedder returns no vector hits', async () => {
   } finally { embedder.mode = saved.mode; embedder._ready = saved.ready; }
 });
 
-t('C-15', 'a fake OpenRouter key is not reported healthy', async () => {
+fixed('C-15', 'a fake OpenRouter key is not reported healthy', async () => {
   const keyHealth = require('../../server/providers/key-health');
   // Like OpenRouter: the model listing is public, only the key endpoint checks the key.
   const fake = await startFake((req, res) => {
@@ -249,7 +244,7 @@ t('C-15', 'a fake OpenRouter key is not reported healthy', async () => {
   } finally { delete registry.accounts.fakeblind; undo2(); }
 });
 
-t('V-09-vector', 'a corrupt vector store file is kept as .bad and not overwritten', async () => {
+fixed('V-09-vector', 'a corrupt vector store file is kept as .bad and not overwritten', async () => {
   const embedder = require('../../server/vector/embedder');
   const VectorStore = require('../../server/vector/store');
   const saved = { mode: embedder.mode, ready: embedder._ready };
@@ -265,7 +260,7 @@ t('V-09-vector', 'a corrupt vector store file is kept as .bad and not overwritte
   } finally { embedder.mode = saved.mode; embedder._ready = saved.ready; }
 });
 
-t('V-09-vector-atomic', 'a healthy vector store is written through a temp file and rename', async () => {
+fixed('V-09-vector-atomic', 'a healthy vector store is written through a temp file and rename', async () => {
   const embedder = require('../../server/vector/embedder');
   const VectorStore = require('../../server/vector/store');
   const saved = { mode: embedder.mode, ready: embedder._ready };
@@ -281,7 +276,7 @@ t('V-09-vector-atomic', 'a healthy vector store is written through a temp file a
   } finally { embedder.mode = saved.mode; embedder._ready = saved.ready; }
 });
 
-t('V-27-registry', 'machine key files stay mode 600 after they are rewritten', () => {
+fixed('V-27-registry', 'machine key files stay mode 600 after they are rewritten', () => {
   const file = path.join(DATA, '.env');
   fs.rmSync(file, { force: true });
   registry.accounts.groq = [];

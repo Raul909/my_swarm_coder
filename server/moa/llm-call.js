@@ -1,20 +1,14 @@
-const http = require('http');
-const https = require('https');
 const logger = require('../logger');
 
-// Keep-alive pool shared across ALL MoA agent calls AND the streaming chat path. The
-// pipeline fires 4+ sequential HTTPS requests (planner→coder→critic→aggregator); reusing
-// warm TCP/TLS connections drops a full handshake off each. This used to be a second,
-// private pair of agents, which meant the pipeline could not reuse a socket the chat
-// endpoint had already warmed — and vice versa.
-const { httpsAgent, httpAgent } = require('../net/pool');
+// One transport for everything: llm/stream.js (also used by the chat gateway). This file keeps
+// only what is specific to the multi-agent pipeline: its model ladder, retries and budgets.
 const endpoints = require('../providers/endpoints');
 const modelCatalog = require('../providers/model-catalog');
 const registry = require('../providers/provider-registry');
-const { ThinkSplitter, normalizeUsage, estimateTokens, _usageOptOut: usageOptOut } = require('../llm/stream');
+const { streamChat } = require('../llm/stream');
 
-// Errors worth a second attempt (transient network / upstream capacity), not auth/4xx.
-const RETRYABLE = /timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|HTTP 5\d\d/i;
+// Worth a second attempt: timeouts and server / network trouble. Never auth, 429 or other 4xx.
+const isRetryable = (status) => status === 408 || status >= 500;
 
 // Per-request budgets for free-tier providers, so a big MoA prompt never trips a 413
 // (payload too large) or blows the token-per-minute allowance. chars ≈ tokens * 4.
@@ -173,14 +167,14 @@ async function callLLM({
           return out;
         } catch (err) {
           const msg = (err && err.message) || String(err);
-          if (msg === 'Aborted') throw err;
+          if (msg === 'Aborted' || (err && err.name === 'AbortError')) throw new Error('Aborted');
           if (err && err.code === 'LOCAL_RATE_LIMIT') {
             // Our own limiter refused; the provider never saw the request, so the key pays nothing.
             errors.push(`${p}: local rate limit`);
             keyRejected = true;
             break;
           }
-          const status = statusOf(msg) || (/timeout/i.test(msg) ? 408 : 502);
+          const status = (err && err.statusCode) || statusOf(msg) || (/timeout/i.test(msg) ? 408 : 502);
           errors.push(`${p}/${useModel}#${attempt}: ${msg.substring(0, 60)}`);
           try { rateLimiter.recordFailure(p, keyObj.id); } catch (e) { /* stats only */ }
           account(p, keyObj, useModel, { ok: false, status, latencyMs: Date.now() - t0, error: msg });
@@ -190,8 +184,7 @@ async function callLLM({
           if (status === 401 || status === 403) { keyRejected = true; break; }
           // A 429 means THIS provider's window is spent; a 4xx means this model or request
           // will not work. Neither improves by retrying the same call.
-          const clientError = status >= 400 && status < 500 && status !== 408;
-          if (attempt < retries && RETRYABLE.test(msg) && status !== 429 && !clientError) {
+          if (attempt < retries && isRetryable(status)) {
             await sleep(350 * (attempt + 1));
             continue;
           }
@@ -204,142 +197,25 @@ async function callLLM({
   throw new Error(`All failed: ${errors.join('; ')}`);
 }
 
-function _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, timeoutMs, signal, onReasoning, metrics = {}, responseFormat = null, noUsageOpt = false) {
-  const wireModel = endpoints.wireModel(provider, model);
-  if (ep.maxTemperature != null) temperature = Math.max(0, Math.min(ep.maxTemperature, temperature));
+/** One attempt on one account and model, through the shared transport. Resolves the full text. */
+async function _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, timeoutMs, signal, onReasoning, metrics = {}, responseFormat = null) {
   const lim = PROVIDER_LIMITS[provider];
   if (lim) {
     messages = clampMessages(messages, lim.inputChars);
     maxTokens = Math.min(maxTokens, lim.maxTokens);
   }
-  const startAt = Date.now();
-  const isHttp = ep.protocol === 'http';
-  const httpMod = isHttp ? http : https;
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let onAbort = null;
-    let totalTimer = null;
-    const markTtft = () => { if (metrics.ttft == null) metrics.ttft = Date.now() - startAt; };
-    const done = (fn, arg) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(totalTimer);
-      if (signal && onAbort) { try { signal.removeEventListener('abort', onAbort); } catch (e) { /* ignore */ } }
-      fn(arg);
-    };
-    if (signal?.aborted) return reject(new Error('Aborted'));
-
-    const streaming = !!onChunk;
-    const bodyObj = { model: wireModel, messages, temperature, max_tokens: maxTokens, stream: streaming };
-    if (streaming && ep.usage && !usageOptOut.has(provider) && !noUsageOpt) bodyObj.stream_options = { include_usage: true };
-    // Native JSON mode (planner/critic) where the provider honours it reliably.
-    if (responseFormat && ['groq', 'gemini', 'openrouter', 'moonshot', 'cohere', 'openai', 'deepseek', 'mistral'].includes(provider)) {
-      bodyObj.response_format = typeof responseFormat === 'string' ? { type: responseFormat } : responseFormat;
-    }
-    const reqBody = JSON.stringify(bodyObj);
-    const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(reqBody), ...(ep.headers || {}) };
-    if (ep.auth !== 'none') headers.Authorization = `Bearer ${keyObj.key}`;
-
-    const req = httpMod.request({
-      hostname: ep.host, port: ep.port || (isHttp ? 80 : 443), path: ep.path,
-      method: 'POST', headers, timeout: timeoutMs || (ep.local ? 90000 : 45000),
-      agent: isHttp ? httpAgent : httpsAgent,
-    }, (res) => {
-      if (settled) return;
-      // The socket can die after the headers: without these, `end` never fires and the call
-      // hangs for good. Whatever ends the body early is a failed attempt.
-      res.on('aborted', () => done(reject, new Error('Stream aborted by the provider')));
-      res.on('error', (e) => done(reject, new Error(`Stream error: ${e.message}`)));
-      res.on('close', () => { if (!res.complete) done(reject, new Error('Stream closed before the end')); });
-      if (res.statusCode !== 200) {
-        let errBody = '';
-        res.on('data', (c) => { if (errBody.length < 2048) errBody += c; });
-        res.on('end', () => {
-          if (bodyObj.stream_options && res.statusCode === 400 && /stream_options|include_usage/i.test(errBody)) {
-            usageOptOut.add(provider);
-            settled = true;
-            clearTimeout(totalTimer);
-            _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, timeoutMs, signal, onReasoning, metrics, responseFormat, true).then(resolve, reject);
-            return;
-          }
-          done(reject, new Error(`HTTP ${res.statusCode} ${errBody.slice(0, 160)}`));
-        });
-        return;
-      }
-
-      if (streaming) {
-        let buf = ''; let full = '';
-        const splitter = new ThinkSplitter(
-          (t) => { full += t; onChunk(t); },
-          (t) => { if (onReasoning) onReasoning(t); },
-        );
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          if (settled) return;
-          markTtft();
-          buf += chunk;
-          const lines = buf.split('\n');
-          buf = lines.pop();
-          for (const line of lines) {
-            const t = line.trim();
-            if (!t.startsWith('data:')) continue;
-            const d = t.slice(5).trim();
-            if (!d || d === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(d);
-              const choice = parsed.choices?.[0];
-              const delta = choice?.delta || {};
-              const r = delta.reasoning_content || delta.reasoning || '';
-              if (r && onReasoning) onReasoning(r);
-              if (delta.content) splitter.push(delta.content);
-              const u = parsed.usage || parsed.x_groq?.usage || choice?.usage;
-              if (u) metrics.usage = normalizeUsage(u);
-            } catch (e) { /* partial frame */ }
-          }
-        });
-        res.on('end', () => {
-          splitter.flush();
-          if (!metrics.usage) {
-            metrics.usage = { promptTokens: estimateTokens(JSON.stringify(messages)), completionTokens: estimateTokens(full), reasoningTokens: 0, cachedTokens: 0, exact: false };
-          }
-          if (onDone) onDone(full);
-          done(resolve, full);
-        });
-      } else {
-        let body = '';
-        res.on('data', (c) => { markTtft(); body += c; });
-        res.on('end', () => {
-          try {
-            const parsed = JSON.parse(body);
-            const text = parsed.choices?.[0]?.message?.content || '';
-            metrics.usage = normalizeUsage(parsed.usage) || {
-              promptTokens: estimateTokens(JSON.stringify(messages)), completionTokens: estimateTokens(text), reasoningTokens: 0, cachedTokens: 0, exact: false,
-            };
-            if (onDone) onDone(text);
-            done(resolve, text);
-          } catch (e) {
-            done(reject, new Error(`Parse: ${e.message}`));
-          }
-        });
-      }
-    });
-
-    if (signal) {
-      onAbort = () => { try { req.destroy(); } catch (e) { /* ignore */ } done(reject, new Error('Aborted')); };
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    req.on('error', (e) => done(reject, e));
-    req.on('timeout', () => { try { req.destroy(); } catch (e) { /* ignore */ } done(reject, new Error('Timeout')); });
-    // `timeout` above is a socket-idle limit; a provider that trickles a byte now and then
-    // never trips it. This bounds the whole call.
-    totalTimer = setTimeout(() => {
-      try { req.destroy(); } catch (e) { /* ignore */ }
-      done(reject, new Error('Timeout: no complete answer within the total time limit'));
-    }, (timeoutMs || (ep.local ? 90000 : 45000)) * 4);
-    req.write(reqBody);
-    req.end();
+  const limitMs = timeoutMs || (ep.local ? 90000 : 45000);
+  const res = await streamChat({
+    provider, account: keyObj, model, messages, temperature, maxTokens, signal, responseFormat,
+    // Agents wait longer for a first token than the chat path does; `timeoutMs` bounds each
+    // wait, and the whole call is bounded at a multiple of it.
+    ttftBudgetMs: limitMs, idleTimeoutMs: limitMs, totalTimeoutMs: limitMs * 4,
+    onToken: onChunk, onReasoning,
   });
+  metrics.ttft = res.ttftMs;
+  metrics.usage = res.usage;
+  if (onDone) onDone(res.text);
+  return res.text;
 }
 
 module.exports = { callLLM, clampMessages };

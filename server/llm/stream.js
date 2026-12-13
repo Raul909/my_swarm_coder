@@ -17,6 +17,8 @@ const endpoints = require('../providers/endpoints');
 const { httpsAgent, httpAgent } = require('../net/pool');
 
 const usageOptOut = new Set();
+// Providers whose native JSON mode (`response_format`) is reliable enough to ask for.
+const JSON_MODE = ['groq', 'gemini', 'openrouter', 'moonshot', 'cohere', 'openai', 'deepseek', 'mistral'];
 const MAX_ERROR_BODY = 4096;
 
 const estimateTokens = (text) => Math.ceil(String(text || '').length / 4);
@@ -108,7 +110,7 @@ function streamChat(opts) {
 function attempt(opts, ep, withUsage) {
   const {
     provider, account, model, messages, temperature = 0.2, maxTokens = 4096,
-    signal, ttftBudgetMs = 9000, idleTimeoutMs, totalTimeoutMs, onToken, onReasoning,
+    signal, ttftBudgetMs = 9000, idleTimeoutMs, totalTimeoutMs, onToken, onReasoning, responseFormat,
   } = opts;
   const totalMs = totalTimeoutMs || (ep.local ? 600000 : 300000);
 
@@ -120,6 +122,7 @@ function attempt(opts, ep, withUsage) {
     stream: true,
   };
   if (withUsage) body.stream_options = { include_usage: true };
+  if (responseFormat && JSON_MODE.includes(provider)) body.response_format = typeof responseFormat === 'string' ? { type: responseFormat } : responseFormat;
   const payload = JSON.stringify(body);
 
   const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), Accept: 'text/event-stream' };
