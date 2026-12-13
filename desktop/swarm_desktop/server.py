@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -201,6 +202,10 @@ class ServerManager:
             "PORT": str(self.port),
             "BIND_HOST": "0.0.0.0" if self.lan else "127.0.0.1",
             "SWARM_LAUNCH_QUIET": "1",
+            # Strict mode: a loopback request without the local-trust cookie is refused, so no
+            # other program on this computer can use the server. launch_url() hands the window
+            # the one-time link that earns the cookie.
+            "SWARM_REQUIRE_LOCAL_AUTH": "1",
             "SWARM_PARENT_PID": str(os.getpid()),
         })
         # Make `claude`, git and Homebrew tools reachable from a GUI launch.
@@ -243,6 +248,17 @@ class ServerManager:
                 raise ServerError("The server could not use its port: another program has it. Try again.")
             raise ServerError(f"The server did not start{f' (exit code {code})' if code is not None else ''}.\n\n{tail}")
         return self.base_url
+
+    def launch_url(self) -> str:
+        """The address the window opens: base_url plus the per-launch secret the server wrote to
+        <data>/.swarm/launch-secret (mode 600). The server swaps it for a cookie and redirects to
+        the clean address. If the file cannot be read, the plain address; the page then asks the
+        user to sign in. The secret is never logged or shown."""
+        try:
+            secret = (data_dir() / ".swarm" / "launch-secret").read_text(encoding="utf-8").strip()
+        except OSError:
+            return self.base_url
+        return f"{self.base_url}/?launch={urllib.parse.quote(secret, safe='')}" if secret else self.base_url
 
     def _wait_ready(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
