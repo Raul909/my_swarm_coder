@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const WebSocket = require('ws');
+const { test } = require('node:test');
 const { bug, fixed, pending } = require('../helpers/bug');
 const { withServer } = require('../helpers/server');
 const { src, modeOf, walk, sleep } = require('../helpers/files');
@@ -38,9 +39,63 @@ fixed('V-02', 'a broken cookie on a WebSocket handshake does not crash the serve
   assert.equal(r.status, 200);
 }));
 
-bug('V-21', 'a request without a session cannot open a terminal, even from loopback', () => withServer(async (srv) => {
+const STRICT = { env: { SWARM_REQUIRE_LOCAL_AUTH: '1' } };
+
+fixed('V-21', 'a request without a session cannot open a terminal, even from loopback', () => withServer(async (srv) => {
   const r = await srv.request('POST', '/api/terminals', { body: {} });
   assert.equal(r.status, 401, 'status ' + r.status);
+  const k = await srv.request('GET', '/api/keys');
+  assert.equal(k.status, 401, 'keys status ' + k.status);
+  const reg = await srv.request('POST', '/api/auth/register', { body: { username: 'mallory', password: PASSWORD } });
+  assert.equal(reg.status, 401, 'a cookie-less local program must not be able to create an account: ' + reg.status);
+}, STRICT));
+
+test('strict mode: the launch link is swapped once for a cookie and a clean URL', () => withServer(async (srv) => {
+  const file = path.join(srv.dataDir, '.swarm', 'launch-secret');
+  assert.equal(modeOf(file), '600');
+  const secret = fs.readFileSync(file, 'utf8');
+  assert.ok(secret.length >= 32);
+
+  const wrong = await srv.raw('GET', '/?launch=not-the-secret');
+  assert.equal(wrong.status, 200, 'a wrong secret must not redirect or set a cookie');
+  assert.equal(wrong.headers.get('set-cookie'), null);
+
+  const ok = await srv.raw('GET', '/?launch=' + encodeURIComponent(secret) + '&x=1');
+  assert.equal(ok.status, 302);
+  assert.equal(ok.headers.get('location'), '/?x=1');
+  const cookie = String(ok.headers.get('set-cookie')).split(';')[0];
+  assert.match(cookie, /^swarm_local=[0-9a-f]{64}$/);
+  assert.ok(!ok.text.includes(secret) && !String(ok.headers.get('location')).includes(secret));
+
+  const without = await srv.request('GET', '/api/keys');
+  assert.equal(without.status, 401);
+  const withCookie = await srv.request('GET', '/api/keys', { headers: { Cookie: cookie } });
+  assert.equal(withCookie.status, 200, withCookie.text);
+  const forged = await srv.request('GET', '/api/keys', { headers: { Cookie: 'swarm_local=' + 'a'.repeat(64) } });
+  assert.equal(forged.status, 401);
+  assert.ok(!srv.output().includes(secret), 'the secret must not be logged');
+}, STRICT));
+
+test('strict mode: a terminal WebSocket needs the local cookie too', () => withServer(async (srv) => {
+  const secret = fs.readFileSync(path.join(srv.dataDir, '.swarm', 'launch-secret'), 'utf8');
+  const ok = await srv.raw('GET', '/?launch=' + encodeURIComponent(secret));
+  const cookie = String(ok.headers.get('set-cookie')).split(';')[0];
+  const id = 'b'.repeat(36);
+  /** @param {Record<string, string>} headers @returns {Promise<string>} */
+  const handshake = (headers) => new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/terminal/${id}`, { headers });
+    ws.on('unexpected-response', (_req, res) => { resolve('http ' + res.statusCode); ws.terminate(); });
+    ws.on('open', () => { resolve('open'); ws.terminate(); });
+    ws.on('error', () => resolve('error'));
+    setTimeout(() => { resolve('timeout'); ws.terminate(); }, 3000);
+  });
+  assert.equal(await handshake({}), 'http 401');
+  assert.notEqual(await handshake({ Cookie: cookie }), 'http 401');
+}, STRICT));
+
+test('default mode: a plain local request still works until strict becomes the default', () => withServer(async (srv) => {
+  const r = await srv.request('GET', '/api/keys');
+  assert.equal(r.status, 200, r.text);
 }));
 
 bug('V-24', 'the session cookie carries Secure when the connection is TLS', () => {
