@@ -13,6 +13,7 @@ const https = require('https');
 const { spawn } = require('child_process');
 const paths = require('../paths');
 const logger = require('../logger');
+const { readJson, writeJsonAtomic } = require('../utils/atomic-json');
 const cli = require('../claude/cli');
 const defs = require('./cli-agents');
 
@@ -21,13 +22,16 @@ const LOG_DIR = () => paths.state('tools');
 const procs = new Map();   // id → ChildProcess
 
 function read() {
-  try { return JSON.parse(fs.readFileSync(FILE(), 'utf8')); } catch (e) { return []; }
+  const list = readJson(FILE(), []);
+  return Array.isArray(list) ? list : [];
 }
 
+// A file that did not parse is kept as tools.json.bad and is not written over (V-09).
 function write(list) {
   paths.ensureDir(path.dirname(FILE()), 0o700);
-  fs.writeFileSync(`${FILE()}.tmp`, JSON.stringify(list, null, 2), { mode: 0o600 });
-  fs.renameSync(`${FILE()}.tmp`, FILE());
+  try { writeJsonAtomic(FILE(), list, { mode: 0o600 }); } catch (e) {
+    throw e.code === 'EJSON_CORRUPT' ? Object.assign(e, { status: 409 }) : e;
+  }
 }
 
 function isLocal(u) {

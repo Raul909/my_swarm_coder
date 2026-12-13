@@ -6,21 +6,25 @@
 // Agents from enabled extensions (server/extensions) are listed with them; those are
 // removed by disabling or uninstalling their extension, not here.
 
-const fs = require('fs');
 const path = require('path');
 const paths = require('../paths');
+const { readJson, writeJsonAtomic } = require('../utils/atomic-json');
+const { isShellInterpreter } = require('../extensions/safe-command');
 
 const FILE = () => paths.state('agents', 'custom.json');
 const RESERVED = new Set(['claude', 'opencode', 'gemini', 'codex', 'auto', 'swarm']);
 
 function read() {
-  try { return JSON.parse(fs.readFileSync(FILE(), 'utf8')); } catch (e) { return []; }
+  const list = readJson(FILE(), []);
+  return Array.isArray(list) ? list : [];
 }
 
+// A file that did not parse is kept as custom.json.bad and is not written over (V-09).
 function write(list) {
   paths.ensureDir(path.dirname(FILE()), 0o700);
-  fs.writeFileSync(`${FILE()}.tmp`, JSON.stringify(list, null, 2), { mode: 0o600 });
-  fs.renameSync(`${FILE()}.tmp`, FILE());
+  try { writeJsonAtomic(FILE(), list, { mode: 0o600 }); } catch (e) {
+    throw e.code === 'EJSON_CORRUPT' ? Object.assign(e, { status: 409 }) : e;
+  }
 }
 
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
@@ -38,6 +42,9 @@ function add({ name, command, args = '{prompt}', models = [] }) {
   if (!n || !cmd) throw Object.assign(new Error('Give the agent a name and the command that runs it.'), { status: 400 });
   if (/[\s;&|`$<>]/.test(cmd)) {
     throw Object.assign(new Error('The command is one program name or path, with no spaces or shell symbols. Put its arguments in "Arguments".'), { status: 400 });
+  }
+  if (isShellInterpreter(cmd)) {
+    throw Object.assign(new Error(`"${cmd}" is a shell, and a shell is refused as an agent command: it would run whatever the prompt says. Use the agent program itself.`), { status: 400 });
   }
   const argList = Array.isArray(args) ? args.map(String) : String(args).split(/\s+/).filter(Boolean);
   if (!argList.some((a) => a.includes('{prompt}'))) {

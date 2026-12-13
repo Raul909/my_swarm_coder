@@ -7,7 +7,7 @@
 // repository or a .vsix file.
 
 import { api, emit, on } from './api.js';
-import { $, h, icon, toast, menu, promptDialog, confirmDialog, renderMarkdown, storage, debounce } from './ui.js';
+import { $, h, icon, toast, menu, dialog, promptDialog, confirmDialog, renderMarkdown, storage, debounce } from './ui.js';
 import { setPage, chooseTheme } from './layout.js';
 import { setExtensionThemes, currentThemeDef, getTheme } from './themes.js';
 import { themePreview } from './settings-page.js';
@@ -73,12 +73,32 @@ async function afterChange(id, message) {
   render();
 }
 
+/**
+ * Ask before anything is installed. `preview` is what the server says the add-on will run
+ * ({ commands, tools }), or null when it cannot be known until the add-on is unpacked.
+ */
+async function confirmInstall(name, source, preview) {
+  const commands = (preview && preview.commands) || [];
+  const tools = (preview && preview.tools) || [];
+  const list = (items) => h('ul', { class: 'ext-plain' }, items.map((x) => h('li', {}, h('code', {}, x))));
+  const body = h('div', {},
+    h('p', { class: 'modal-desc' }, `${name} comes from ${source}.`),
+    commands.length ? h('div', {}, h('p', { class: 'hint' }, 'It adds coding agents. Each one runs this program on this computer when you pick it and send a message:'), list(commands)) : null,
+    tools.length ? h('div', {}, h('p', { class: 'hint' }, 'It adds tools that open these addresses:'), list(tools)) : null,
+    !preview ? h('p', { class: 'hint' }, 'What it adds is only known once it is unpacked. It may add coding agents that run programs; they are listed on its page, and you can disable or uninstall it there.')
+      : !commands.length && !tools.length ? h('p', { class: 'hint' }, 'It adds no programs to run.') : null);
+  return !!(await dialog({ title: `Install ${name}?`, body, actions: [{ label: 'Cancel', value: false }, { label: 'Install', value: true, primary: true }] }));
+}
+
 async function install(e, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+  const reset = () => { if (btn) { btn.disabled = false; btn.textContent = 'Install'; } };
   try {
-    await api(`/api/extensions/${encodeURIComponent(e.id)}/install`, { method: 'POST', body: {} });
+    const { preview } = await api(`/api/extensions/${encodeURIComponent(e.id)}/preview`);
+    if (!(await confirmInstall(e.name, 'Swarm\'s catalog', preview))) return reset();
+    await api(`/api/extensions/${encodeURIComponent(e.id)}/install`, { method: 'POST', body: { confirm: true } });
     await afterChange(e.id, `${e.name} installed.${e.contributes.themes.length ? ' Pick one of its themes to use it.' : ''}`);
-  } catch (err) { toast(err.message, 'crit'); if (btn) { btn.disabled = false; btn.textContent = 'Install'; } }
+  } catch (err) { toast(err.message, 'crit'); reset(); }
 }
 
 async function setEnabled(e, enabled) {
@@ -118,17 +138,27 @@ async function chooseFolder() {
 
 async function installFrom(kind) {
   let body = null;
-  if (kind === 'folder') { const f = await chooseFolder(); if (f) body = { folder: f }; }
+  let preview = null;
+  let name = '';
+  if (kind === 'folder') {
+    const f = await chooseFolder();
+    if (f) {
+      try { ({ preview } = await api('/api/extensions/preview', { method: 'POST', body: { folder: f } })); } catch (e) { toast(e.message, 'crit', 7000); return; }
+      body = { folder: f };
+      name = preview.name;
+    }
+  }
   if (kind === 'git') {
-    const g = await promptDialog('Install from Git', { label: 'Repository address', placeholder: 'https://github.com/you/swarm-theme', confirm: 'Install',
+    const g = await promptDialog('Install from Git', { label: 'Repository address', placeholder: 'https://github.com/you/swarm-theme', confirm: 'Next',
       hint: 'Swarm clones it (git must be installed) and installs it like a folder: a Swarm extension or a VS Code color theme.' });
-    if (g) body = { git: g };
+    if (g) { body = { git: g }; name = 'This repository'; }
   }
   if (kind === 'vsix') return pickVsix();
   if (!body) return;
+  if (!(await confirmInstall(name, body.folder || body.git, preview))) return;
   toast('Installing…');
   try {
-    const d = await api('/api/extensions/install', { method: 'POST', body });
+    const d = await api('/api/extensions/install', { method: 'POST', body: { ...body, confirm: true } });
     await afterChange(d.extension.id, `${d.extension.name} installed.`);
   } catch (e) { toast(e.message, 'crit', 7000); }
 }
@@ -139,9 +169,10 @@ function pickVsix() {
     const f = input.files && input.files[0];
     input.remove();
     if (!f) return;
+    if (!(await confirmInstall(f.name, 'a .vsix file on this computer', null))) return;
     toast(`Installing ${f.name}…`);
     try {
-      const res = await fetch(`/api/extensions/install-vsix?name=${encodeURIComponent(f.name)}`, {
+      const res = await fetch(`/api/extensions/install-vsix?confirm=1&name=${encodeURIComponent(f.name)}`, {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: await f.arrayBuffer(),
       });
       const d = await res.json().catch(() => ({}));
@@ -167,10 +198,12 @@ const searchMarket = debounce(async () => {
 }, 350);
 
 async function installMarket(r, btn) {
+  // Open VSX results are color themes, converted by Swarm: they add colors, never programs.
+  if (!(await confirmInstall(r.displayName, 'Open VSX (open-vsx.org)', { commands: [], tools: [] }))) return;
   btn.disabled = true;
   btn.textContent = 'Installing…';
   try {
-    const d = await api('/api/extensions/install', { method: 'POST', body: { openvsx: { namespace: r.namespace, name: r.name } } });
+    const d = await api('/api/extensions/install', { method: 'POST', body: { openvsx: { namespace: r.namespace, name: r.name }, confirm: true } });
     r.installed = true;
     filter = 'installed';
     storage.set('extFilter', filter);
