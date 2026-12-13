@@ -261,7 +261,7 @@ async function gatherRetrievedContext(projectId, message, { code = 6, kb = 3 } =
 app.get('/api/keys/health', async (req, res) => {
   try {
     const results = await keyHealth.checkAll(req.owner);
-    res.json({ success: true, count: results.length, keys: results });
+    res.json({ success: true, count: results.length, keys: results, skipped: keyHealth.skippedProviders(req.owner) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1373,6 +1373,7 @@ server.listen(PORT, BIND_HOST, () => {
   // The address it really listens on: `localhost` can resolve to IPv6 first and reach a
   // different app that has the same port there.
   console.log(`  Open:     http://127.0.0.1:${PORT}`);
+  require('./server/auth/launch').announce({ port: PORT });
   if (lan) console.log(`  Mobile:   http://${lan}:${PORT}/mobile/  (sign in required)`);
   console.log(`  Data:     ${paths.DATA_DIR}`);
   console.log('==================================================\n');
