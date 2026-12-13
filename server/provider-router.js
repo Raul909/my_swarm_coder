@@ -91,7 +91,7 @@ class ProviderRouter {
     const start = Date.now();
     return new Promise((resolve) => {
       const req = https.request({
-        hostname: ep.host, port: 443, path: ep.modelsPath || ep.healthPath || '/', method: 'GET',
+        hostname: ep.host, port: 443, path: ep.keyPath || ep.modelsPath || ep.healthPath || '/', method: 'GET',
         headers: { Authorization: `Bearer ${acct.key}` }, timeout: 6000, agent: pool.httpsAgent,
       }, (res) => {
         res.resume();

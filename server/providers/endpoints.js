@@ -55,6 +55,8 @@ const ENDPOINTS = {
   openrouter: {
     name: 'OpenRouter',
     host: 'openrouter.ai', path: '/api/v1/chat/completions', modelsPath: '/api/v1/models',
+    // The model listing is public (a made-up key gets 200), so key checks use the key-info endpoint.
+    keyPath: '/api/v1/auth/key',
     usage: true, keyUrl: 'https://openrouter.ai/keys',
     headers: { 'HTTP-Referer': 'http://localhost:3000', 'X-Title': 'Swarm IDE' },
     models: [

@@ -26,7 +26,7 @@ const gateway = require('../../server/llm/gateway');
 const { callLLM } = require('../../server/moa/llm-call');
 
 // Bugs whose fix has landed run as normal tests; the rest stay todo until their turn.
-const DONE_IDS = new Set(["C-01", "C-03", "C-04", "C-02", "C-06", "C-07", "C-08", "C-05"]);
+const DONE_IDS = new Set(["C-01", "C-03", "C-04", "C-02", "C-06", "C-07", "C-08", "C-05", "C-15"]);
 const t = (id, title, fn) => (DONE_IDS.has(id) ? fixed : bug)(id, title, fn);
 
 const MESSAGES = [{ role: 'user', content: 'hello' }];
@@ -233,8 +233,11 @@ t('C-15', 'a fake OpenRouter key is not reported healthy', async () => {
     assert.equal(row.status, 'error');
     assert.match(row.message, /rejected|invalid/i);
     // Providers that were not probed say why, instead of silently reading "healthy".
-    const skipped = rows.filter((x) => x.status === 'skipped');
-    for (const s of skipped) assert.ok(s.message && s.message.length > 3, `${s.provider} says why it was skipped`);
+    const skipped = keyHealth.skippedProviders(undefined);
+    assert.ok(skipped.length > 0);
+    for (const x of skipped) assert.ok(x.reason && x.reason.length > 3, `${x.provider} says why it was skipped`);
+    assert.ok(skipped.some((x) => x.provider === 'groq' && /no key/.test(x.reason)));
+    assert.ok(!skipped.some((x) => x.provider === 'fakeor'), 'a provider with a key is probed, not skipped');
   } finally { await fake.close(); delete registry.accounts.fakeor; undo(); }
   // A provider with no key-checking endpoint is "unchecked", not "healthy".
   const undo2 = register('fakeblind', 1, { modelsPath: undefined, keyPath: undefined });
