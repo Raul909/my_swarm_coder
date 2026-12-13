@@ -4,8 +4,8 @@
   // NIM Swarm — Provider Configuration
   // ──────────────────────────────────────────────────────────────────────────
   // The NVIDIA provider connects to build.nvidia.com's OpenAI-compatible API.
-  // Keys are supplied via the orchestrator (which exports NVIDIA_API_KEY).
-  // Run `swarm-orchestrator.sh spawn` to launch opencode with a round-robin key.
+  // The key comes from the environment: export NVIDIA_API_KEY before you start opencode.
+  // (The old swarm-orchestrator.sh launcher was removed; see SECURITY.md.)
   "provider": {
     "nvidia": {
       "options": {
