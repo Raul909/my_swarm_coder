@@ -155,6 +155,21 @@ fixed('V-29', 'pages carry a Content-Security-Policy, nosniff and frame-ancestor
   assert.doesNotMatch(page, /<script(?![^>]*\bsrc=)[^>]*>/i, 'index.html has an inline script block');
 }));
 
+// The policy allows no remote stylesheet, font or script, so a page that links one loses it
+// (the phone page lost its icons and its send button this way).
+test('pages and their styles link no remote stylesheet, font or script', () => withServer(async (srv) => {
+  for (const url of ['/', '/mobile/']) {
+    const page = (await srv.request('GET', url)).text;
+    const remote = page.match(/<(?:link|script)\b[^>]*\b(?:href|src)\s*=\s*["']?(?:https?:)?\/\/[^"'\s>]+/gi);
+    assert.equal(remote, null, `${url} links a remote resource: ${remote}`);
+  }
+  const css = (await srv.request('GET', '/mobile/mobile.css')).text;
+  assert.doesNotMatch(css, /@import|url\(\s*["']?(?:https?:)?\/\//i, 'mobile.css loads a remote resource');
+  // The phone page's service worker caches its shell; one remote entry fails the whole install.
+  const sw = (await srv.request('GET', '/mobile/sw.js')).text;
+  assert.doesNotMatch(sw, /['"](?:https?:)?\/\//i, 'sw.js caches a remote resource');
+}));
+
 // A fake provider answers; after the first reply the memory holds a recent task, and the repeat of
 // the same request must still be answered from the cache.
 fixed('C-10', 'the reply-cache key does not change after every reply', async () => {

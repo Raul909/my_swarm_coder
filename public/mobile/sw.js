@@ -1,11 +1,11 @@
 // Swarm IDE — Service Worker (App Shell Cache)
-const CACHE_NAME = 'swarm-dispatch-v1';
+// v2: the shell no longer names CDN files (the Content-Security-Policy blocks them, and one
+// failed entry fails the install); the new name drops a phone's old cached shell.
+const CACHE_NAME = 'swarm-dispatch-v2';
 const SHELL = [
   '/mobile/',
   '/mobile/mobile.css',
   '/mobile/mobile.js',
-  'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap',
-  'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css',
 ];
 
 self.addEventListener('install', (e) => {
