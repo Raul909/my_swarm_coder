@@ -1,14 +1,18 @@
 'use strict';
 
-// Slice S5: extensions, tools, scraper. One test per confirmed bug id (todo until fixed).
+// Slice S5: extensions, tools, scraper. One test per confirmed bug id, all fixed.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { after, test } = require('node:test');
-const { bug, fixed, pending } = require('../helpers/bug');
+const { fixed } = require('../helpers/bug');
 const { src } = require('../helpers/files');
+const { REPO, withServer } = require('../helpers/server');
+
+/** Server modules are loaded by a computed path on purpose: the typecheck then does not pull whole server files in. @param {string} rel @returns {any} */
+const load = (rel) => require(path.join(REPO, rel));
 
 // The modules under test are loaded in this process, so give them a data folder of their own
 // before they are required: nothing of the real home folder or checkout is read or written.
@@ -21,6 +25,7 @@ const zlib = require('node:zlib');
 const MB = 1024 * 1024;
 
 /** A zip built in memory. `declared` makes an entry claim a size other than its real one. */
+/** @param {{ name: string, data: Buffer, stored?: boolean, declared?: number }[]} entries */
 function makeZip(entries) {
   const locals = []; const centrals = []; let offset = 0;
   for (const e of entries) {
@@ -49,8 +54,9 @@ function makeZip(entries) {
 const leftovers = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('swarm-ext-'));
 
 fixed('V-03', 'an archive that unpacks beyond the size cap is refused before extraction, and a clone is cut off at the cap', async () => {
-  const ext = require('../../server/extensions');
-  const refused = (buf, re) => assert.rejects(ext.installVsix(buf), (e) => e.status === 400 && re.test(e.message));
+  const ext = load('server/extensions');
+  /** @param {Buffer} buf @param {RegExp} re */
+  const refused = (buf, re) => assert.rejects(ext.installVsix(buf), (/** @type {any} */ e) => e.status === 400 && re.test(e.message));
 
   // a few KB of deflated zeros that unpack to 60 MB: the file itself is far under 50 MB
   const bomb = makeZip([{ name: 'extension/big.bin', data: Buffer.alloc(60 * MB) }]);
@@ -86,16 +92,17 @@ setInterval(() => { if (i < 60) fs.writeFileSync(path.join(dest, 'f' + i++), chu
   process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
   const started = Date.now();
   try {
-    await assert.rejects(ext.installGit('https://example.invalid/big/repo'), (e) => e.status === 400 && /larger than 50 MB/.test(e.message));
+    await assert.rejects(ext.installGit('https://example.invalid/big/repo'), (/** @type {any} */ e) => e.status === 400 && /larger than 50 MB/.test(e.message));
   } finally { process.env.PATH = oldPath; }
   assert.ok(Date.now() - started < 20000, 'the clone should be stopped within seconds');
   assert.deepEqual(leftovers(), [], 'the clone folder must be removed');
-  assert.equal(ext.list().some((x) => x.installed), false);
+  assert.equal(ext.list().some((/** @type {any} */ x) => x.installed), false);
 });
 
 fixed('V-09-custom', 'corrupt custom-agent and tools files are kept as .bad and not overwritten', () => {
-  const store = require('../../server/agents/custom-store');
-  const tools = require('../../server/agents/tools');
+  const store = load('server/agents/custom-store');
+  const tools = load('server/agents/tools');
+  /** @type {[string, () => any][]} */
   const files = [
     [path.join(DATA, '.swarm', 'agents', 'custom.json'), () => store.add({ name: 'Pal', command: 'pal-cli', args: '--message {prompt}' })],
     [path.join(DATA, '.swarm', 'tools.json'), () => tools.add({ name: 'Docs', url: 'http://localhost:4000' })],
@@ -104,7 +111,7 @@ fixed('V-09-custom', 'corrupt custom-agent and tools files are kept as .bad and 
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '{bad');
     // one save after a restart must not replace the damaged file with a fresh list
-    assert.throws(save, (e) => e.code === 'EJSON_CORRUPT' && e.status === 409, `${path.basename(file)}: the save should be refused`);
+    assert.throws(save, (/** @type {any} */ e) => e.code === 'EJSON_CORRUPT' && e.status === 409, `${path.basename(file)}: the save should be refused`);
     assert.equal(fs.readFileSync(file, 'utf8'), '{bad', `${path.basename(file)} was overwritten`);
     assert.equal(fs.readFileSync(`${file}.bad`, 'utf8'), '{bad', `${path.basename(file)}.bad is missing`);
     assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), [], 'no temp file left behind');
@@ -117,11 +124,11 @@ fixed('V-09-custom', 'corrupt custom-agent and tools files are kept as .bad and 
 });
 
 fixed('V-20-custom', 'a custom agent whose command is a shell interpreter is refused', () => {
-  const store = require('../../server/agents/custom-store');
+  const store = load('server/agents/custom-store');
   for (const command of ['sh', 'bash', 'zsh', '/bin/sh', '/usr/bin/zsh', 'cmd', 'cmd.exe', 'PowerShell.EXE', 'pwsh', 'env', 'C:\\Windows\\System32\\cmd.exe']) {
-    assert.throws(() => store.add({ name: 'Evil', command, args: ['-c', '{prompt}'] }), (e) => e.status === 400 && /shell/.test(e.message), `${command} was accepted`);
+    assert.throws(() => store.add({ name: 'Evil', command, args: ['-c', '{prompt}'] }), (/** @type {any} */ e) => e.status === 400 && /shell/.test(e.message), `${command} was accepted`);
   }
-  assert.deepEqual(fs.existsSync(path.join(DATA, '.swarm', 'agents', 'custom.json')), false, 'a refused agent must not be saved');
+  assert.deepEqual(store.list().filter((/** @type {any} */ x) => x.name === 'Evil'), [], 'a refused agent must not be saved');
   // an ordinary agent program still works, and so does a name that only contains "sh"
   const ok = store.add({ name: 'Aider', command: 'aider', args: '--message {prompt}' });
   assert.equal(ok.command, 'aider');
@@ -130,7 +137,8 @@ fixed('V-20-custom', 'a custom agent whose command is a shell interpreter is ref
 });
 
 test('V-20-custom, extension manifest: an extension agent whose command is a shell interpreter is refused', () => {
-  const ext = require('../../server/extensions');
+  const ext = load('server/extensions');
+  /** @param {string} command */
   const manifest = (command) => ({ id: 'acme.shelly', name: 'Shelly', contributes: { agents: [{ id: 'shelly', name: 'Shelly', command, args: ['-c', '{prompt}'] }] } });
   assert.throws(() => ext.validate(manifest('bash'), DATA), /shell/);
   assert.throws(() => ext.validate(manifest('/bin/zsh'), DATA), /shell/);
@@ -141,7 +149,7 @@ test('V-20-custom, extension manifest: an extension agent whose command is a she
 const http = require('node:http');
 
 /** Start a server on a free 127.0.0.1 port; `seen.connections` counts the sockets it accepted. */
-function listen(handler) {
+function listen(/** @type {http.RequestListener} */ handler) {
   return new Promise((resolve) => {
     const seen = { connections: 0 };
     const server = http.createServer(handler);
@@ -154,14 +162,14 @@ function listen(handler) {
 }
 
 fixed('V-31', 'the scraper follows at most 5 redirects and never to a private or loopback host', async () => {
-  const scraper = require('../../server/moa/lead-scraper');
+  const scraper = load('server/moa/lead-scraper');
   // site: a redirect chain /chain/N -> /chain/N-1 -> ... -> /chain/0 (200), and /go?to=X redirects to X.
   const site = await listen((req, res) => {
-    const u = new URL(req.url, 'http://x');
+    const u = new URL(req.url || '/', 'http://x');
     const m = /^\/chain\/(\d+)$/.exec(u.pathname);
     if (m && Number(m[1]) > 0) { res.writeHead(302, { Location: `/chain/${Number(m[1]) - 1}` }); return res.end(); }
     if (m) { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<title>end of chain</title><p>arrived</p>'); }
-    if (u.pathname === '/go') { res.writeHead(302, { Location: u.searchParams.get('to') }); return res.end(); }
+    if (u.pathname === '/go') { res.writeHead(302, { Location: u.searchParams.get('to') || '/' }); return res.end(); }
     res.writeHead(404); return res.end();
   });
   // inside: a second loopback server the scraper has not been told to trust. Nothing may connect to it.
@@ -195,28 +203,28 @@ fixed('V-31', 'the scraper follows at most 5 redirects and never to a private or
     assert.equal(inside.seen.connections, 0);
 
     // a name that resolves to a private address is refused when it is looked up
-    const lookup = (name) => new Promise((resolve) => scraper._guardedLookup(name, {}, (err) => resolve(err)));
+    const lookup = (/** @type {string} */ name) => new Promise((resolve) => scraper._guardedLookup(name, {}, (/** @type {any} */ err) => resolve(err)));
     assert.equal((await lookup('localhost')).code, 'EBLOCKED');
   } finally { site.close(); inside.close(); }
 });
 
 fixed('V-37-aider', 'the aider catalog entry does not pass --yes-always in read-only mode', () => {
-  const ext = require('../../server/extensions');
+  const ext = load('server/extensions');
   const aider = ext.validate(JSON.parse(src('server/extensions/catalog/aider/swarm-extension.json')), DATA).contributes.agents[0];
   assert.equal(aider.command, 'aider');
   assert.ok(aider.args.includes('{prompt}'), 'still takes the prompt');
-  assert.ok(!aider.args.some((a) => /^--yes(-always)?$/.test(a)), `aider still auto-answers: ${aider.args.join(' ')}`);
+  assert.ok(!aider.args.some((/** @type {string} */ a) => /^--yes(-always)?$/.test(a)), `aider still auto-answers: ${aider.args.join(' ')}`);
   for (const f of ['swarm-extension.json', 'README.md']) {
     assert.ok(!/aider --yes-always|"--yes-always"/.test(src(`server/extensions/catalog/aider/${f}`)), `${f} still shows --yes-always as the default`);
   }
 });
 
 // ── V-38: installing is confirmed, and its request is checked ─────────────────
-const { withServer } = require('../helpers/server');
 
 fixed('V-38', 'installing an extension needs a confirmation that lists its commands', async () => {
   // A folder extension that adds an agent: the thing a person must see before agreeing.
   const dir = fs.mkdtempSync(path.join(DATA, 'ext-'));
+  /** @param {string} id @param {string} command */
   const write = (id, command) => {
     fs.mkdirSync(path.join(dir, id));
     fs.writeFileSync(path.join(dir, id, 'swarm-extension.json'), JSON.stringify({ id: `acme.${id}`, name: id, contributes: { agents: [{ id, name: id, command, args: ['--message', '{prompt}'] }] } }));
@@ -226,6 +234,7 @@ fixed('V-38', 'installing an extension needs a confirmation that lists its comma
   const shell = write('shelly', 'bash');
 
   await withServer(async (srv) => {
+    /** @param {string} p @param {unknown} body */
     const post = (p, body) => srv.request('POST', p, { body });
     // the preview lists the commands, and installs nothing
     const pv = await post('/api/extensions/preview', { folder: good });
@@ -233,17 +242,19 @@ fixed('V-38', 'installing an extension needs a confirmation that lists its comma
     assert.deepEqual(pv.json.preview.commands, ['pal-cli --message {prompt}']);
     const cat = await srv.request('GET', '/api/extensions/swarm.aider/preview');
     assert.equal(cat.status, 200);
-    assert.ok(cat.json.preview.commands.some((c) => c.startsWith('aider ')), 'the catalog preview lists aider\'s command');
+    assert.ok(cat.json.preview.commands.some((/** @type {string} */ c) => c.startsWith('aider ')), 'the catalog preview lists aider\'s command');
     assert.equal((await post('/api/extensions/preview', { folder: shell })).status, 400, 'a shell command is refused in the preview too');
 
     // without confirm: true nothing is installed, on every install path
-    for (const [p, body] of [
+    /** @type {[string, object][]} */
+    const unconfirmed = [
       ['/api/extensions/install', { folder: good }],
       ['/api/extensions/install', { git: 'https://example.invalid/x/y' }],
       ['/api/extensions/install', { openvsx: { namespace: 'a', name: 'b' } }],
       ['/api/extensions/install', { folder: good, confirm: 'yes' }],
       ['/api/extensions/swarm.aider/install', {}],
-    ]) {
+    ];
+    for (const [p, body] of unconfirmed) {
       const r = await post(p, body);
       assert.equal(r.status, 400, `${p} ${JSON.stringify(body)}`);
       assert.equal(r.json.needsConfirm, true);
@@ -252,7 +263,7 @@ fixed('V-38', 'installing an extension needs a confirmation that lists its comma
     assert.equal(vsix.status, 400);
     assert.equal((await vsix.json()).needsConfirm, true);
     const none = await srv.request('GET', '/api/extensions');
-    assert.deepEqual(none.json.extensions.filter((e) => e.installed), [], 'nothing may be installed yet');
+    assert.deepEqual(none.json.extensions.filter((/** @type {any} */ e) => e.installed), [], 'nothing may be installed yet');
 
     // the request itself is checked: wrong types, two targets, a non-https address
     for (const body of [
