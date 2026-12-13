@@ -303,8 +303,8 @@ Errors: `404 { success: false, error: "Session not found" }`.
 ### DELETE /api/session/:id
 
 Who: session or loopback. Request: path `id`.
-Success: `200 { success: true }`, also when the id does not exist.
-Errors: none of its own.
+Success: `200 { success: true }`.
+Errors: `400 { success: false, error: "Invalid session id", code: "BAD_ID" }` for an id that is not a safe name (for example one with `/` or `..`); `404 { success: false, error: "Session not found" }` when the session does not exist or belongs to another account.
 
 ### GET /api/memory
 
@@ -360,10 +360,10 @@ Errors: none of its own.
 
 ### POST /api/execute
 
-Who: session or loopback. Runs code on this computer.
-Body: `code` string, required (an empty or blank string is refused; other types are not validated). `language` string, passed to the executor, not validated here.
+Who: loopback, or session with `SWARM_REMOTE_TERMINAL=1` (the terminal rule). Runs code on this computer.
+Body: a JSON object. `code` string, required and not blank. `language` string, optional: `python`/`py` or `javascript`/`js`/`node`; anything else gives `result.unsupported`.
 Success: `200 { success: true, result }`.
-Errors: `400 { error: "code is required" }` (no `success` field). A failure while running is `200 { success: false, error }`.
+Errors: `403 { success: false, code: "FORBIDDEN", error: "Running code is only available on the computer running Swarm IDE." }` from another computer without the rule above; `400 { error: "code must be a non-empty string" }` and `400 { error: "language must be a string" }` (no `success` field); `400 BAD_BODY` when the body is not an object. A failure while running is `200 { success: false, error }`.
 
 ### POST /api/system/pick-folder
 
@@ -465,9 +465,9 @@ Errors: `400 "File path required"`; `403 "Access denied"` outside the project; `
 ### PUT /api/projects/:id/file
 
 Who: session or loopback.
-Body: `path` string, required. `content` string, optional; if missing or empty, the file is written empty. Not validated otherwise. The parent folder must already exist.
-Success: `200 { success: true }`. An existing file is overwritten.
-Errors: `400 "File path required"`; `403 "Access denied"`; `404` unknown project; `500` write failure.
+Body: `path` string, required. `content` string, required (an empty string writes an empty file). `baseMtime` number, optional: the `mtime` the editor loaded. The parent folder must already exist. The file is written through a temp file and a rename.
+Success: `200 { success: true, mtime }`, the file's new modification time in whole milliseconds. An existing file is overwritten.
+Errors: `400 BAD_FIELD` when `path` is missing or not a string, `"content must be a string"`, or `"baseMtime must be a number"`; `403 "Access denied"`; `404 "Project not found"`, or `"Folder not found"` when the parent folder does not exist; `409 { success: false, error: "The file changed on disk since you opened it", code: "CONFLICT", mtime }` when `baseMtime` is given and the file's current mtime differs; `500 "Could not save the file"`.
 
 ### POST /api/projects/:id/file
 
