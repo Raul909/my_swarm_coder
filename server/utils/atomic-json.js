@@ -9,15 +9,17 @@
 // (`<file>.bad`) and remembers the path, and writeJsonAtomic then REFUSES to overwrite that
 // path. Without this, "corrupt file, restart, save once" silently replaces the user's data
 // with an empty default (bug V-09). A caller that has dealt with the damage calls
-// acknowledgeCorrupt(file) to allow writing again.
-//
-// Nothing in server/ uses this yet; later slices wire it in file by file.
+// acknowledgeCorrupt(file) to allow writing again (server/projects.js does, once it has logged
+// the .bad copy). The same damaged bytes are copied aside once, not on every read: some
+// callers read on every request.
 
 const fs = require('fs');
 const path = require('path');
 
 /** @type {Set<string>} resolved paths whose last read failed to parse */
 const corrupt = new Set();
+/** @type {Map<string, string>} resolved path → the unparseable text already copied aside */
+const copied = new Map();
 let counter = 0;
 
 /**
@@ -53,19 +55,26 @@ function readJson(file, fallback) {
     corrupt.delete(resolved);
     return value;
   } catch {
-    keepBadCopy(resolved);
+    if (copied.get(resolved) !== text) {
+      keepBadCopy(resolved, text);
+      copied.set(resolved, text);
+    }
     corrupt.add(resolved);
     return fallback;
   }
 }
 
 /**
- * Copy an unparseable file to `<file>.bad`; if that exists, to `<file>.bad.<timestamp>`.
+ * Copy an unparseable file to `<file>.bad`; if that exists with other bytes, to `<file>.bad.<timestamp>`.
  * @param {string} resolved
+ * @param {string} text what was read
  */
-function keepBadCopy(resolved) {
+function keepBadCopy(resolved, text) {
   let target = `${resolved}.bad`;
-  if (fs.existsSync(target)) target = `${resolved}.bad.${Date.now()}`;
+  if (fs.existsSync(target)) {
+    try { if (fs.readFileSync(target, 'utf8') === text) return; } catch { /* unreadable: keep another copy */ }
+    target = `${resolved}.bad.${Date.now()}`;
+  }
   try { fs.copyFileSync(resolved, target, fs.constants.COPYFILE_EXCL); } catch { /* the refusal to overwrite still protects the original */ }
 }
 

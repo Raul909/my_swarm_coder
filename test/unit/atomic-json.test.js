@@ -68,6 +68,21 @@ test('atomic-json: a second corrupt read keeps both .bad copies', () => {
   } finally { box.cleanup(); }
 });
 
+test('atomic-json: reading the same corrupt file again and again keeps one .bad copy', async () => {
+  const box = makeSandbox();
+  try {
+    const f = path.join(box.root, 'r.json');
+    fs.writeFileSync(f, '{still broken');
+    for (let i = 0; i < 5; i++) {
+      readJson(f, null);
+      await new Promise((r) => setTimeout(r, 3));   // a new millisecond each time, as between requests
+    }
+    const bad = fs.readdirSync(box.root).filter((n) => n.startsWith('r.json.bad'));
+    assert.deepEqual(bad, ['r.json.bad']);
+    assert.ok(isCorrupt(f));
+  } finally { box.cleanup(); }
+});
+
 test('atomic-json: a failed write leaves the old file and no temp file', () => {
   const box = makeSandbox();
   try {
