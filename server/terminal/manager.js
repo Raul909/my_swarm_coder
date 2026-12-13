@@ -12,20 +12,24 @@
 //   client → server   i<keystrokes>  s<cols>,<rows>     p (ping)
 //
 // Terminals outlive the page: reloading reattaches and replays recent output. A terminal
-// with no viewer for IDLE_REAP_MS is killed, and every terminal dies with the server.
+// with no viewer for IDLE_REAP_MS is killed unless a program is still running in it (a
+// build, a dev server), and every terminal dies with the server.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 const logger = require('../logger');
-const { cleanEnv, claudeBin } = require('../claude/cli');
+const { userEnv, claudeBin } = require('../claude/cli');
 
 const MAX_TERMINALS = 12;
 const REPLAY_BYTES = 256 * 1024;
 const FRAME_MS = 8;
 const HIGH_WATER = 1024 * 1024;
 const IDLE_REAP_MS = 15 * 60 * 1000;
+const MAX_COLS = 500;
+const MAX_ROWS = 200;
 
 let pty = null;
 let loadError = null;
@@ -69,6 +73,28 @@ function defaultShell() {
   return { file: shell, args: ['-l'] };
 }
 
+/** Terminal size inside the allowed range, whatever the client sent. */
+function clampSize(cols, rows) {
+  return {
+    cols: Math.min(MAX_COLS, Math.max(20, Number(cols) | 0)),
+    rows: Math.min(MAX_ROWS, Math.max(5, Number(rows) | 0)),
+  };
+}
+
+/**
+ * True when the shell with this pid has a child process, i.e. something is running in the
+ * terminal. When that cannot be told (no pgrep, Windows) the answer is true: leaving an idle
+ * shell open costs nothing, killing a running build loses work (V-13).
+ */
+function hasChildProcess(pid) {
+  if (!pid || process.platform === 'win32') return true;
+  try {
+    return execFileSync('pgrep', ['-P', String(pid)], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() !== '';
+  } catch (e) {
+    return e.status !== 1;   // pgrep exits 1 when nothing matches
+  }
+}
+
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 class TerminalManager {
@@ -99,12 +125,19 @@ class TerminalManager {
    * (the same id the Claude Code panel uses) interactively.
    */
   create({ cwd, profile = 'shell', cols = 100, rows = 30, owner = null, resume = null, title, accountDir = null } = {}) {
+    // No folder given means the home folder. A folder that was given must exist.
+    if (cwd && !(fs.existsSync(cwd) && fs.statSync(cwd).isDirectory())) {
+      throw Object.assign(new Error('That folder does not exist.'), { status: 400 });
+    }
     if (!load()) throw Object.assign(new Error(`Terminal backend unavailable: ${loadError ? loadError.message : 'node-pty missing'}`), { status: 503 });
     if (this.terms.size >= MAX_TERMINALS) throw Object.assign(new Error(`At most ${MAX_TERMINALS} terminals — close one first.`), { status: 429 });
-    const dir = cwd && fs.existsSync(cwd) && fs.statSync(cwd).isDirectory() ? path.resolve(cwd) : os.homedir();
+    const dir = cwd ? path.resolve(cwd) : os.homedir();
+    ({ cols, rows } = clampSize(cols, rows));
 
     // A Claude account is a config dir; the terminal runs with that account selected.
-    const env = cleanEnv(profile === 'shell' ? undefined : accountDir || undefined);
+    // The user's own interactive shell keeps the user's own environment; only programs the
+    // server starts by itself get the allowlist.
+    const env = userEnv(profile === 'shell' ? undefined : accountDir || undefined);
     Object.assign(env, { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'SwarmIDE' });
     if (!env.LANG) env.LANG = 'en_US.UTF-8';
 
@@ -127,7 +160,7 @@ class TerminalManager {
     }
 
     const proc = pty.spawn(file, args, {
-      name: 'xterm-256color', cols: Math.max(20, cols | 0), rows: Math.max(5, rows | 0), cwd: dir, env,
+      name: 'xterm-256color', cols, rows, cwd: dir, env,
     });
     const t = {
       id: crypto.randomUUID(), proc, profile, cwd: dir, owner, title: title || label,
@@ -239,19 +272,23 @@ class TerminalManager {
 
   startReaper() {
     if (this._reaper) return;
-    this._reaper = setInterval(() => {
-      const now = Date.now();
-      for (const t of this.terms.values()) {
-        if (!t.clients.size && now - t.lastViewerAt > IDLE_REAP_MS) {
-          logger.info('Closing unattended terminal', { id: t.id, idleMin: Math.round((now - t.lastViewerAt) / 60000) });
-          this.kill(t.id);
-        }
-      }
-    }, 60000);
+    this._reaper = setInterval(() => this.reapIdle(), 60000);
     this._reaper.unref();
+  }
+
+  /** Close terminals nobody has watched for IDLE_REAP_MS, unless a program is running in them. */
+  reapIdle(now = Date.now()) {
+    for (const t of [...this.terms.values()]) {
+      if (t.clients.size || now - t.lastViewerAt <= IDLE_REAP_MS) continue;
+      if (!t.exited && hasChildProcess(t.proc && t.proc.pid)) continue;
+      logger.info('Closing unattended terminal', { id: t.id, idleMin: Math.round((now - t.lastViewerAt) / 60000) });
+      this.kill(t.id);
+    }
   }
 }
 
 module.exports = new TerminalManager();
 module.exports.TerminalManager = TerminalManager;
 module.exports.repairSpawnHelper = repairSpawnHelper;
+module.exports.clampSize = clampSize;
+module.exports.hasChildProcess = hasChildProcess;
