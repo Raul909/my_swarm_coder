@@ -113,10 +113,11 @@ fixed('V-15', 'saving a file that changed on disk answers 409 and offers a reloa
     assert.equal(await tabDirty(page, 'file:a.txt'), false);
     assert.equal(await page.locator('.modal[aria-label="File changed on disk"]').count(), 0);
   });
+  await overwriteAfterConflict();
 });
 
-fixed('V-15', 'overwrite after a conflict saves the buffer; keep editing saves nothing', async (t) => {
-  if (!browserTest(t)) return;
+/** Second half of V-15: Keep editing saves nothing; Overwrite saves the buffer. */
+async function overwriteAfterConflict() {
   await withApp(async ({ page, makeProject }) => {
     const { id, dir } = await makeProject('p15b', { 'a.txt': 'original' });
     const file = path.join(dir, 'a.txt');
@@ -134,7 +135,7 @@ fixed('V-15', 'overwrite after a conflict saves the buffer; keep editing saves n
     await until(() => fs.readFileSync(file, 'utf8') === 'my edit', 'the overwrite to reach the disk');
     await until(async () => (await tabDirty(page, 'file:a.txt')) === false, 'the tab to turn clean');
   });
-});
+}
 
 fixed('V-16', 'text typed during a save is not marked saved', async (t) => {
   if (!browserTest(t)) return;

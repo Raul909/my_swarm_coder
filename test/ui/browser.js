@@ -66,7 +66,10 @@ async function withApp(fn, opts = {}) {
     return await fn({ srv, page, context, blocked, errors, makeProject });
   } finally {
     if (browser) await browser.close().catch(() => {});
-    await srv.stop();
+    // stop() ends the server, then removes the temp folder; a late write can make that remove fail once. The folder is a temp one, so retry, then let it go.
+    for (let i = 0; i < 4; i++) {
+      try { await srv.stop(); break; } catch { if (i === 3) break; await new Promise((r) => setTimeout(r, 250)); }
+    }
   }
 }
 
