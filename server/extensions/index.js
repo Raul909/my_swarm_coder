@@ -40,6 +40,7 @@ const INSTALLED = () => paths.state('extensions', 'installed');
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}\.[a-z0-9][a-z0-9.-]{0,59}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const CONTROL = /[\u0000-\u001f\u007f]/;
 const HEX = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const CATEGORIES = ['Themes', 'Agents', 'Skills', 'Tools'];
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -85,7 +86,9 @@ function validate(raw, dir) {
   const agents = (Array.isArray(c.agents) ? c.agents : []).slice(0, 10).map((a) => {
     const aid = str(a && a.id, 40).toLowerCase();
     const command = str(a && a.command, 200);
+    if (Array.isArray(a && a.args) && a.args.some((x) => typeof x !== 'string')) throw bad(`Agent "${(a && a.name) || aid || '?'}": every argument must be text.`);
     const args = Array.isArray(a && a.args) ? a.args.map((x) => String(x).slice(0, 200)).slice(0, 30) : String((a && a.args) || '{prompt}').split(/\s+/).filter(Boolean);
+    if (CONTROL.test(command) || args.some((x) => CONTROL.test(x))) throw bad(`Agent "${(a && a.name) || aid || '?'}": the command and arguments cannot hold control characters.`);
     if (!SLUG.test(aid) || !command || /[\s;&|`$<>]/.test(command)) throw bad(`Agent "${(a && a.name) || aid || '?'}" needs an id and a command: one program name, no spaces or shell symbols.`);
     if (isShellInterpreter(command)) throw bad(`Agent "${a.name || aid}": "${command}" is a shell, which is refused as an agent command.`);
     if (!args.some((x) => x.includes('{prompt}'))) throw bad(`Agent "${a.name || aid}": the arguments must include {prompt}.`);
@@ -220,6 +223,23 @@ function record(id, source, from = null) {
   return get(id);
 }
 
+/** What installing would run, in words the confirm dialog can show. Nothing is installed or run. */
+function previewOf(m) {
+  const c = m.contributes;
+  return {
+    id: m.id, name: m.name, version: m.version,
+    commands: c.agents.map((a) => [a.command, ...a.args].join(' ')),
+    tools: c.tools.map((t) => t.url),
+    skills: c.skills.length, themes: c.themes.length,
+  };
+}
+
+function previewCatalog(id) {
+  const m = catalog().get(id);
+  if (!m) throw bad('No such extension in the catalog.', 404);
+  return previewOf(m);
+}
+
 function installCatalog(id) {
   if (!catalog().has(id)) throw bad('No such extension in the catalog.', 404);
   return record(id, 'catalog');
@@ -242,18 +262,26 @@ function measure(dir) {
   walk(dir);
 }
 
-/**
- * Install from a folder: a Swarm extension (swarm-extension.json), or a VS Code color
- * theme extension (package.json with contributes.themes), which is converted. The folder
- * is copied, so it can be moved or deleted afterwards. Installing an id again updates it.
- */
-function installFolder(folder, { source = 'folder', from = null } = {}) {
+/** Read the manifest of a folder (a Swarm extension, or a VS Code theme converted). */
+function manifestOf(folder) {
   const src = path.resolve(String(folder || ''));
   if (!folder || !fs.existsSync(src) || !fs.statSync(src).isDirectory()) throw bad('That folder does not exist.');
   let manifest;
   if (fs.existsSync(path.join(src, MANIFEST))) manifest = readManifest(src);
   else if (fs.existsSync(path.join(src, 'package.json'))) manifest = validate(vscode.convertPackage(src), src);
   else throw bad(`That folder is not an extension: it has no ${MANIFEST} (a Swarm extension) or package.json (a VS Code theme).`);
+  return { src, manifest };
+}
+
+function previewFolder(folder) { return previewOf(manifestOf(folder).manifest); }
+
+/**
+ * Install from a folder: a Swarm extension (swarm-extension.json), or a VS Code color
+ * theme extension (package.json with contributes.themes), which is converted. The folder
+ * is copied, so it can be moved or deleted afterwards. Installing an id again updates it.
+ */
+function installFolder(folder, { source = 'folder', from = null } = {}) {
+  const { src, manifest } = manifestOf(folder);
   if (catalog().has(manifest.id)) throw bad(`"${manifest.name}" is in Swarm's catalog: install it from there.`, 409);
   measure(src);
 
@@ -433,6 +461,7 @@ function describe(e) {
 module.exports = {
   list: () => list().map(describe), get: (id) => { const e = get(id); return e ? describe(e) : null; }, readme,
   themes, agents, skillDirs, tools,
+  previewCatalog, previewFolder,
   installCatalog, installFolder, installGit, installVsix, installOpenVsx, searchOpenVsx, setEnabled, uninstall,
   validate, MANIFEST, _runCapped: runCapped, _reset: () => { cache = null; catalogCache = null; },
 };

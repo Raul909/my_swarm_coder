@@ -186,6 +186,75 @@ bug('V-37-aider', 'the aider catalog entry does not pass --yes-always in read-on
     'the aider catalog entry always passes --yes-always');
 });
 
-bug('V-38', 'installing an extension needs a confirmation that lists its commands', () => {
-  pending('click-level check in the UI plus server-side arg validation (extensions/index.js:87, public/js/extensions.js:76)');
+// ── V-38: installing is confirmed, and its request is checked ─────────────────
+const { withServer } = require('../helpers/server');
+
+fixed('V-38', 'installing an extension needs a confirmation that lists its commands', async () => {
+  // A folder extension that adds an agent: the thing a person must see before agreeing.
+  const dir = fs.mkdtempSync(path.join(DATA, 'ext-'));
+  const write = (id, command) => {
+    fs.mkdirSync(path.join(dir, id));
+    fs.writeFileSync(path.join(dir, id, 'swarm-extension.json'), JSON.stringify({ id: `acme.${id}`, name: id, contributes: { agents: [{ id, name: id, command, args: ['--message', '{prompt}'] }] } }));
+    return path.join(dir, id);
+  };
+  const good = write('pal', 'pal-cli');
+  const shell = write('shelly', 'bash');
+
+  await withServer(async (srv) => {
+    const post = (p, body) => srv.request('POST', p, { body });
+    // the preview lists the commands, and installs nothing
+    const pv = await post('/api/extensions/preview', { folder: good });
+    assert.equal(pv.status, 200);
+    assert.deepEqual(pv.json.preview.commands, ['pal-cli --message {prompt}']);
+    const cat = await srv.request('GET', '/api/extensions/swarm.aider/preview');
+    assert.equal(cat.status, 200);
+    assert.ok(cat.json.preview.commands.some((c) => c.startsWith('aider ')), 'the catalog preview lists aider\'s command');
+    assert.equal((await post('/api/extensions/preview', { folder: shell })).status, 400, 'a shell command is refused in the preview too');
+
+    // without confirm: true nothing is installed, on every install path
+    for (const [p, body] of [
+      ['/api/extensions/install', { folder: good }],
+      ['/api/extensions/install', { git: 'https://example.invalid/x/y' }],
+      ['/api/extensions/install', { openvsx: { namespace: 'a', name: 'b' } }],
+      ['/api/extensions/install', { folder: good, confirm: 'yes' }],
+      ['/api/extensions/swarm.aider/install', {}],
+    ]) {
+      const r = await post(p, body);
+      assert.equal(r.status, 400, `${p} ${JSON.stringify(body)}`);
+      assert.equal(r.json.needsConfirm, true);
+    }
+    const vsix = await fetch(`${srv.base}/api/extensions/install-vsix?name=x.vsix`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: Buffer.from('PK\x03\x04') });
+    assert.equal(vsix.status, 400);
+    assert.equal((await vsix.json()).needsConfirm, true);
+    const none = await srv.request('GET', '/api/extensions');
+    assert.deepEqual(none.json.extensions.filter((e) => e.installed), [], 'nothing may be installed yet');
+
+    // the request itself is checked: wrong types, two targets, a non-https address
+    for (const body of [
+      {}, { folder: 5 }, { folder: {} }, { folder: ['a'] }, { folder: 'a\0b' }, { git: 7 }, { git: 'http://example.com/x' }, { git: 'ssh://x/y' },
+      { openvsx: 'x' }, { openvsx: { namespace: {}, name: 'b' } }, { openvsx: { namespace: 'a', name: '../b' } }, { folder: good, git: 'https://example.invalid/x' },
+    ]) {
+      const r = await post('/api/extensions/install', { ...body, confirm: true });
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.ok(!r.json.needsConfirm, JSON.stringify(body));
+    }
+    assert.equal((await post('/api/extensions/install', { folder: shell, confirm: true })).status, 400, 'a shell agent is refused at install');
+
+    // confirmed: installs
+    const ok = await post('/api/extensions/install', { folder: good, confirm: true });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(ok.json.extension.id, 'acme.pal');
+  });
+
+  // The page: every install asks first, shows the commands, and sends confirm.
+  const ui = src('public/js/extensions.js');
+  assert.match(ui, /async function confirmInstall\(/);
+  assert.match(ui, /title: `Install \$\{/, 'the install dialog is built with its own title');
+  assert.match(ui, /\.commands/, 'the dialog lists the commands from the preview');
+  for (const post of ui.match(/api\(`?'?\/api\/extensions\/[^\n]*method: 'POST'[^\n]*/g) || []) {
+    if (/\/(enable|preview)\b/.test(post)) continue;
+    assert.match(post, /confirm: true/, `an install post without confirm: ${post.slice(0, 90)}`);
+  }
+  assert.match(ui, /install-vsix\?confirm=1/);
 });
+

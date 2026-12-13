@@ -29,23 +29,52 @@ router.get('/extensions/marketplace', async (req, res) => {
   try { res.json({ success: true, results: await ext.searchOpenVsx(req.query.q || '') }); } catch (e) { fail(res, e); }
 });
 
+// Installing is visible and confirmed: a page that installs must first show what the add-on runs
+// (preview) and then send confirm: true. A request without it is refused, whoever sends it.
+const needConfirm = (res) => res.status(400).json({ success: false, needsConfirm: true, error: 'Confirm the install first: it adds programs Swarm can run on this computer.' });
+const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0');
+const NAME = /^[\w.-]{1,80}$/;
+
+/** The one thing an install request names, checked for type and size. Throws a 400. */
+function installTarget(b) {
+  const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
+  const given = ['folder', 'git', 'openvsx'].filter((k) => b[k] !== undefined && b[k] !== null && b[k] !== '');
+  if (given.length !== 1) throw bad('Say what to install: one of a folder, a Git address, or an Open VSX extension.');
+  if (given[0] === 'folder' && !text(b.folder, 1000)) throw bad('The folder must be a path (text, up to 1,000 characters).');
+  if (given[0] === 'git' && (!text(b.git, 500) || !/^https:\/\/\S+$/i.test(b.git))) throw bad('The Git address must be an https address.');
+  if (given[0] === 'openvsx' && !(b.openvsx && typeof b.openvsx === 'object' && NAME.test(b.openvsx.namespace) && NAME.test(b.openvsx.name))) throw bad('Name the Open VSX extension by its namespace and name.');
+  return given[0];
+}
+
+// What an install would run, before anything is copied: for a folder on this computer.
+router.post('/extensions/preview', (req, res) => {
+  if (!allowed(req, res)) return;
+  try {
+    const b = req.body || {};
+    if (!text(b.folder, 1000)) throw Object.assign(new Error('The folder must be a path (text, up to 1,000 characters).'), { status: 400 });
+    res.json({ success: true, preview: ext.previewFolder(b.folder) });
+  } catch (e) { fail(res, e); }
+});
+
 // Install from a folder on this computer, a Git repository, or Open VSX.
 router.post('/extensions/install', async (req, res) => {
   if (!allowed(req, res)) return;
   const b = req.body || {};
   try {
+    const kind = installTarget(b);
+    if (b.confirm !== true) return needConfirm(res);
     let e;
-    if (b.folder) e = ext.installFolder(b.folder);
-    else if (b.git) e = await ext.installGit(b.git);
-    else if (b.openvsx && b.openvsx.namespace && b.openvsx.name) e = await ext.installOpenVsx(b.openvsx.namespace, b.openvsx.name);
-    else throw Object.assign(new Error('Say what to install: a folder, a Git address, or an Open VSX extension.'), { status: 400 });
+    if (kind === 'folder') e = ext.installFolder(b.folder);
+    else if (kind === 'git') e = await ext.installGit(b.git);
+    else e = await ext.installOpenVsx(b.openvsx.namespace, b.openvsx.name);
     res.json({ success: true, extension: e });
   } catch (err) { fail(res, err); }
 });
 
-// Install a .vsix file sent as the request body.
+// Install a .vsix file sent as the request body (?confirm=1 once the person has agreed).
 router.post('/extensions/install-vsix', express.raw({ type: () => true, limit: '55mb' }), async (req, res) => {
   if (!allowed(req, res)) return;
+  if (req.query.confirm !== '1') return needConfirm(res);
   try { res.json({ success: true, extension: await ext.installVsix(req.body, { from: String(req.query.name || '').slice(0, 120) || null }) }); } catch (e) { fail(res, e); }
 });
 
@@ -56,8 +85,15 @@ router.get('/extensions/:id', (req, res) => {
   res.json({ success: true, extension: e, readme: ext.readme(req.params.id) });
 });
 
+// What a catalog extension would run, before it is installed.
+router.get('/extensions/:id/preview', (req, res) => {
+  if (!allowed(req, res)) return;
+  try { res.json({ success: true, preview: ext.previewCatalog(req.params.id) }); } catch (e) { fail(res, e); }
+});
+
 router.post('/extensions/:id/install', (req, res) => {
   if (!allowed(req, res)) return;
+  if ((req.body || {}).confirm !== true) return needConfirm(res);
   try { res.json({ success: true, extension: ext.installCatalog(req.params.id) }); } catch (e) { fail(res, e); }
 });
 
