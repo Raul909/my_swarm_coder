@@ -25,10 +25,11 @@ const check = (name, cond, detail = '') => {
   else { failed++; console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`); }
 };
 
-// A fake agent: prints one JSON text event describing the prompt it was given.
-const FAKE = [
+// A fake agent: prints one JSON text event describing the prompt it was given. It is told its
+// name in its arguments: custom agents no longer inherit the server's environment (V-22).
+const fake = (name) => [
   '-e',
-  "const p=process.argv[1];console.log(JSON.stringify({type:'text',text:process.env.FAKE_NAME+' saw '+(p.includes('[Conversation so far')?'the conversation':'no history')+(p.includes('[Skills to follow]')?' and skills':'')+'; task: '+p.split('\\n').pop()}))",
+  "const p=process.argv[1];console.log(JSON.stringify({type:'text',text:'"+name+"'+' saw '+(p.includes('[Conversation so far')?'the conversation':'no history')+(p.includes('[Skills to follow]')?' and skills':'')+'; task: '+p.split('\\n').pop()}))",
   '{prompt}',
 ];
 
@@ -59,9 +60,9 @@ async function main() {
   {
     const a = defs.BUILT_IN.opencode.args({ prompt: 'hi', sessionId: 'ses_9', model: 'x/y', permission: 'edit', cwd: '/p' });
     check('OpenCode resumes its own session and runs in the project folder',
-      a.join(' ') === 'run --format json -s ses_9 -m x/y --dir /p hi', a.join(' '));
+      a.join(' ') === 'run --format json -s ses_9 -m x/y --dir /p -- hi', a.join(' '));
     const g = defs.BUILT_IN.gemini.args({ prompt: 'hi', permission: 'plan' });
-    check('Gemini CLI runs headless, read-only in plan mode', g.includes('-p') && g.includes('stream-json') && g[g.indexOf('--approval-mode') + 1] === 'plan');
+    check('Gemini CLI runs headless, read-only in plan mode', g.includes('--prompt=hi') && g.includes('stream-json') && g[g.indexOf('--approval-mode') + 1] === 'plan');
     const c = defs.customDefinition({ name: 'X', command: 'x', args: ['--msg={prompt}'] });
     check('a prompt with $& and $\' reaches a custom agent unchanged', c.args({ prompt: "cost $& and $'", cwd: '/' })[0] === "--msg=cost $& and $'");
   }
@@ -99,8 +100,8 @@ async function main() {
   // ── Conversations and hand-over between agents ────────────────────────────
   {
     const project = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-proj-'));
-    const alpha = custom.add({ name: 'Alpha', command: process.execPath, args: FAKE });
-    const beta = custom.add({ name: 'Beta', command: process.execPath, args: FAKE });
+    const alpha = custom.add({ name: 'Alpha', command: process.execPath, args: fake('alpha') });
+    const beta = custom.add({ name: 'Beta', command: process.execPath, args: fake('beta') });
     const catalog = await sessions.catalog();
     check('custom agents appear in the catalog as installed', ['alpha', 'beta'].every((id) => (catalog.find((a) => a.id === id) || {}).installed));
 

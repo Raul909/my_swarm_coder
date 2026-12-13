@@ -121,9 +121,13 @@ function userEnv(configDir) {
   return env;
 }
 
-/** Environment for a program the server starts: userEnv narrowed to the allowlist plus `allow`. */
+/**
+ * Environment for a program the server starts: userEnv narrowed to the allowlist plus `allow`.
+ * With a configDir (a Claude account), CLAUDE_CONFIG_DIR is kept whatever `allow` says: userEnv
+ * has already unset it for the default account and set it for every other one.
+ */
 function cleanEnv(configDir, allow = []) {
-  return pickEnv(userEnv(configDir), allow);
+  return pickEnv(userEnv(configDir), configDir ? [...allow, 'CLAUDE_CONFIG_DIR'] : allow);
 }
 
 /** Text out of a tool_result content field (string, or a list of blocks). */

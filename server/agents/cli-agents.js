@@ -245,6 +245,8 @@ function customDefinition(c) {
     bin: c.command,
     custom: true,
     resume: 'context',
+    // Variables this command may inherit besides the base set (V-22). Empty unless the entry names some.
+    envAllow: Array.isArray(c.envAllow) ? c.envAllow.map(String) : [],
     // Function replacements, so a prompt containing "$&" or "$'" is passed through as typed.
     args: ({ prompt, cwd, model }) => template.map((a) => a
       .replace('{prompt}', () => prompt).replace('{cwd}', () => cwd).replace('{model}', () => model || '')),
