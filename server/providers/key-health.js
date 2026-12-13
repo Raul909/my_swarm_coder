@@ -30,11 +30,15 @@ function probe(provider, acct) {
       req.end();
     });
   }
-  const pathName = ep.modelsPath || ep.healthPath;
-  if (!pathName) return Promise.resolve({ ok: true, code: 0, message: 'Configured (cannot be checked for free)', latencyMs: 0 });
+  // Only an endpoint that refuses a bad key proves anything: OpenRouter's model listing is
+  // public, so a made-up key got 200 there and showed "healthy". `keyPath` names the one
+  // that checks the key; without any path the key is reported as unchecked, never healthy.
+  const pathName = ep.keyPath || ep.modelsPath || ep.healthPath;
+  if (!pathName) return Promise.resolve({ ok: false, unchecked: true, code: 0, message: 'Not checked: this provider has no free key check', latencyMs: 0 });
+  const isHttp = ep.protocol === 'http';
   return new Promise((resolve) => {
-    const req = https.request({
-      hostname: ep.host, path: pathName, method: 'GET', timeout: 7000, agent: pool.httpsAgent,
+    const req = (isHttp ? http : https).request({
+      hostname: ep.host, port: ep.port || (isHttp ? 80 : 443), path: pathName, method: 'GET', timeout: 7000, agent: isHttp ? pool.httpAgent : pool.httpsAgent,
       headers: { Authorization: `Bearer ${acct.key}` },
     }, (res) => {
       res.resume();
@@ -66,7 +70,7 @@ async function checkAll(owner) {
         return {
           id: acct.id, name: acct.label || acct.envVar || acct.id, provider, masked: acct.masked,
           source: acct.source, mine: !!acct.owner,
-          status: r.ok ? 'healthy' : r.code === 429 ? 'cooldown' : 'error',
+          status: r.ok ? 'healthy' : r.unchecked ? 'unchecked' : r.code === 429 ? 'cooldown' : 'error',
           httpCode: r.code, latencyMs: r.latencyMs, message: r.message,
         };
       }));
@@ -75,4 +79,15 @@ async function checkAll(owner) {
   return Promise.all(jobs);
 }
 
-module.exports = { checkAll, probe };
+/**
+ * Providers that checkAll() has nothing to probe, with the reason. (A key that exists is
+ * always probed, so the only reason left is that no key is visible to this caller.)
+ */
+function skippedProviders(owner) {
+  const visible = registry.describe(owner);
+  return endpoints.list()
+    .filter((provider) => !(visible[provider] || []).length)
+    .map((provider) => ({ provider, reason: provider === 'ollama' ? 'Ollama is not set up' : 'no key configured' }));
+}
+
+module.exports = { checkAll, probe, skippedProviders };

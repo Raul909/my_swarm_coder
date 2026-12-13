@@ -57,6 +57,11 @@ const DEFAULT_PRIORITY = ['groq', 'gemini', 'moonshot', 'nvidia', 'cohere', 'cla
 const LATENCY_HALF_POINT_MS = 1500;   // latency that scores 0.5
 const SUCCESS_WINDOW = 20;
 const EWMA_ALPHA = 0.3;
+// A 408 (no first token in time, or idle) says one model was too slow, not that the provider
+// is down: a 550B reasoning model next to a fast 20B one on the same key. Each model gets
+// this many timeouts inside the window before it alone is locked out.
+const MODEL_TIMEOUT_BUDGET = 2;
+const MODEL_TIMEOUT_WINDOW_MS = 120000;
 
 const clamp01 = (n) => (Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0);
 
@@ -67,6 +72,7 @@ class RoutingEngine {
     // task label → { provider, model, at } — last known good path
     this._lkgp = new Map();
     this._rrCursor = 0;
+    this._timeouts = new Map();   // "provider:model" → timestamps of recent 408s
     this._decisions = [];   // recent decisions, for /api/routing
     this.MAX_DECISION_LOG = 50;
 
@@ -302,7 +308,7 @@ class RoutingEngine {
     if (ok) {
       s.lastSuccessAt = Date.now();
       breaker.recordSuccess(provider);
-      if (model) lockout.recordSuccess(provider, model);
+      if (model) { lockout.recordSuccess(provider, model); this._timeouts.delete(`${provider}:${model}`); }
       this._lkgp.set(taskLabel, { provider, model, at: Date.now() });
     } else {
       s.lastFailureAt = Date.now();
@@ -312,12 +318,27 @@ class RoutingEngine {
       // remain). Only what is left is evidence against the provider itself — four 404s
       // on one retired model used to open the circuit for every model NVIDIA serves.
       const modelScoped = ModelLockout.isModelScoped(statusCode);
-      if (!modelScoped && scope !== 'account') breaker.recordFailure(provider, statusCode, error);
+      const timedOut = statusCode === 408;
+      if (!modelScoped && !timedOut && scope !== 'account') breaker.recordFailure(provider, statusCode, error);
+      if (timedOut && model) this._noteModelTimeout(provider, model, error);
       if (model && (modelScoped || (statusCode === 429 && scope !== 'account'))) {
         lockout.lock(provider, model, { statusCode, retryAfterMs, reason: error });
       }
       const sticky = this._lkgp.get(taskLabel);
       if (sticky && sticky.provider === provider) this._lkgp.delete(taskLabel);
+    }
+  }
+
+  /** Spend one unit of the model's timeout budget; lock only that model when it is gone. */
+  _noteModelTimeout(provider, model, error) {
+    const key = `${provider}:${model}`;
+    const now = Date.now();
+    const recent = (this._timeouts.get(key) || []).filter((t) => now - t < MODEL_TIMEOUT_WINDOW_MS);
+    recent.push(now);
+    this._timeouts.set(key, recent);
+    if (recent.length >= MODEL_TIMEOUT_BUDGET) {
+      this._timeouts.delete(key);
+      lockout.lock(provider, model, { statusCode: 408, reason: error || 'timed out' });
     }
   }
 
@@ -363,6 +384,7 @@ class RoutingEngine {
     this._stats.clear();
     this._lkgp.clear();
     this._decisions.length = 0;
+    this._timeouts.clear();
     breaker.reset();
     lockout.reset();
   }

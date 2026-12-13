@@ -86,7 +86,8 @@ async function complete({
         provider, account: acct, model: route.model, messages, temperature, maxTokens, signal,
         ttftBudgetMs: engine.ttftBudgetMs(provider, provider === 'claude' ? { floorMs: 30000, ceilingMs: 60000 } : undefined),
         onToken: (t) => { streamed = true; text += t; onEvent({ type: 'token', text: t }); },
-        onReasoning: (t) => { streamed = true; onEvent({ type: 'reasoning', text: t }); },
+        // Reasoning alone is not an answer: if the stream dies after only thinking, fail over.
+        onReasoning: (t) => { onEvent({ type: 'reasoning', text: t }); },
       });
       registry.report(provider, acct.id, true, 200, res.ttftMs, res.usage.totalTokens);
       router.recordResult(provider, route.model, { ok: true, latencyMs: res.ttftMs, taskLabel: task.label });
@@ -107,7 +108,7 @@ async function complete({
       }
       lastErr = err;
       const status = err.statusCode || 0;
-      registry.report(provider, acct.id, false, status, err.latencyMs || 0);
+      registry.report(provider, acct.id, false, status, err.latencyMs || 0, 0, err.retryAfterMs || 0);
       const scope = scopeOf(err, provider);
       router.recordResult(provider, route.model, {
         ok: false, statusCode: status, retryAfterMs: err.retryAfterMs || 0, latencyMs: err.latencyMs || 0,

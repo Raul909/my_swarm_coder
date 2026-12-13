@@ -91,7 +91,7 @@ class ProviderRouter {
     const start = Date.now();
     return new Promise((resolve) => {
       const req = https.request({
-        hostname: ep.host, port: 443, path: ep.modelsPath || ep.healthPath || '/', method: 'GET',
+        hostname: ep.host, port: 443, path: ep.keyPath || ep.modelsPath || ep.healthPath || '/', method: 'GET',
         headers: { Authorization: `Bearer ${acct.key}` }, timeout: 6000, agent: pool.httpsAgent,
       }, (res) => {
         res.resume();
@@ -191,6 +191,8 @@ class ProviderRouter {
     }
     const keyObj = registry.nextKey(r.provider);
     if (!keyObj) return null;
+    // Half-open admits exactly one trial request; everyone else keeps away until it reports.
+    if (!breaker.canAttempt(r.provider)) return null;
     const decision = {
       strategy: 'pinned', provider: r.provider, model: r.model, score: 1,
       rationale: 'model chosen explicitly', candidates: [], rejected: [],
@@ -303,6 +305,10 @@ class ProviderRouter {
 
     const route = this._selectKey(decision.provider, task, opts, decision.model);
     if (!route) return null;
+    if (!breaker.canAttempt(decision.provider)) {
+      // A half-open provider already has its one trial request in flight: go elsewhere.
+      return this.routeByTask(task, { ...opts, exclude: [...(opts.exclude || []), decision.provider] });
+    }
     decision.model = route.model;
     decision.task = task.label;
     decision.difficulty = task.difficultyName;
@@ -355,6 +361,7 @@ class ProviderRouter {
     if (breaker.state(name) === 'open') return null;
     const route = this._selectKey(name, task, opts);
     if (!route || lockout.isLocked(name, route.model)) return null;
+    if (!breaker.canAttempt(name)) return null;
     route.decision = {
       strategy: 'failover', provider: name, model: route.model, score: 0,
       rationale: 'previous model rejected — next model on the same provider', candidates: [], rejected: [],

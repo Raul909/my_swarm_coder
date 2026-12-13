@@ -79,10 +79,11 @@ class KnowledgeRetrieval {
   async search(query, topK = 5) {
     if (this.embeddings.length === 0) return [];
     const qVec = await embedder.embed(query);
+    if (embedder.mode === 'mock') return [];   // hash vectors are noise, not search results
 
     const scores = this.embeddings.map((vec, i) => ({ id: i, score: embedder.cosine(qVec, vec) }));
     scores.sort((a, b) => b.score - a.score);
-    const threshold = embedder.mode === 'mock' ? 0.0 : 0.1;
+    const threshold = 0.1;
     const top = scores.filter(s => s.score > threshold).slice(0, Math.min(topK, scores.length));
 
     return top.map(s => ({

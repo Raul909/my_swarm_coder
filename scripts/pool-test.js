@@ -101,8 +101,11 @@ async function main() {
     check('the pool module is a singleton', fromPool === pool.httpsAgent);
 
     const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'moa', 'llm-call.js'), 'utf8');
+    // llm-call.js has no transport of its own any more (C-09): it calls llm/stream.js, which
+    // takes its agents from net/pool. Same intent: MoA and chat share one set of warm sockets.
+    const streamSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'llm', 'stream.js'), 'utf8');
     check('llm-call.js no longer builds its own agents',
-      !/new https\.Agent\(/.test(src) && /require\('\.\.\/net\/pool'\)/.test(src),
+      !/new https\.Agent\(/.test(src) && /require\('\.\.\/llm\/stream'\)/.test(src) && /require\('\.\.\/net\/pool'\)/.test(streamSrc),
       'the MoA pipeline shares the chat path\'s warm sockets');
 
     const srvSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'server.js'), 'utf8');
