@@ -208,10 +208,12 @@ function _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTo
   return new Promise((resolve, reject) => {
     let settled = false;
     let onAbort = null;
+    let totalTimer = null;
     const markTtft = () => { if (metrics.ttft == null) metrics.ttft = Date.now() - startAt; };
     const done = (fn, arg) => {
       if (settled) return;
       settled = true;
+      clearTimeout(totalTimer);
       if (signal && onAbort) { try { signal.removeEventListener('abort', onAbort); } catch (e) { /* ignore */ } }
       fn(arg);
     };
@@ -234,6 +236,11 @@ function _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTo
       agent: isHttp ? httpAgent : httpsAgent,
     }, (res) => {
       if (settled) return;
+      // The socket can die after the headers: without these, `end` never fires and the call
+      // hangs for good. Whatever ends the body early is a failed attempt.
+      res.on('aborted', () => done(reject, new Error('Stream aborted by the provider')));
+      res.on('error', (e) => done(reject, new Error(`Stream error: ${e.message}`)));
+      res.on('close', () => { if (!res.complete) done(reject, new Error('Stream closed before the end')); });
       if (res.statusCode !== 200) {
         let errBody = '';
         res.on('data', (c) => { if (errBody.length < 2048) errBody += c; });
@@ -241,6 +248,7 @@ function _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTo
           if (bodyObj.stream_options && res.statusCode === 400 && /stream_options|include_usage/i.test(errBody)) {
             usageOptOut.add(provider);
             settled = true;
+            clearTimeout(totalTimer);
             _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTokens, onChunk, onDone, timeoutMs, signal, onReasoning, metrics, responseFormat, true).then(resolve, reject);
             return;
           }
@@ -312,6 +320,12 @@ function _doSingleCall(provider, ep, keyObj, model, messages, temperature, maxTo
     }
     req.on('error', (e) => done(reject, e));
     req.on('timeout', () => { try { req.destroy(); } catch (e) { /* ignore */ } done(reject, new Error('Timeout')); });
+    // `timeout` above is a socket-idle limit; a provider that trickles a byte now and then
+    // never trips it. This bounds the whole call.
+    totalTimer = setTimeout(() => {
+      try { req.destroy(); } catch (e) { /* ignore */ }
+      done(reject, new Error('Timeout: no complete answer within the total time limit'));
+    }, (timeoutMs || (ep.local ? 90000 : 45000)) * 4);
     req.write(reqBody);
     req.end();
   });
