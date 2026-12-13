@@ -40,6 +40,7 @@ const INSTALLED = () => paths.state('extensions', 'installed');
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}\.[a-z0-9][a-z0-9.-]{0,59}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
+// eslint-disable-next-line no-control-regex -- control characters are exactly what this looks for
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const HEX = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const CATEGORIES = ['Themes', 'Agents', 'Skills', 'Tools'];
