@@ -53,6 +53,18 @@ function makeZip(entries) {
 
 const leftovers = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('swarm-ext-'));
 
+test('a zip shorter than its 22-byte end record is a 400, not a crash', async () => {
+  const { inspectZip } = load('server/extensions/archive');
+  const limits = { maxBytes: 50 * MB, maxFiles: 5000 };
+  for (const n of [0, 1, 4, 21]) {
+    const buf = Buffer.alloc(n);
+    if (n >= 4) buf.writeUInt32LE(0x04034b50, 0);
+    assert.throws(() => inspectZip(buf, limits), (/** @type {any} */ e) => e.status === 400 && /not a usable \.vsix/.test(e.message), `${n} bytes`);
+  }
+  const short = Buffer.alloc(21); short.writeUInt32LE(0x04034b50, 0);
+  await assert.rejects(load('server/extensions').installVsix(short), (/** @type {any} */ e) => e.status === 400);
+});
+
 fixed('V-03', 'an archive that unpacks beyond the size cap is refused before extraction, and a clone is cut off at the cap', async () => {
   const ext = load('server/extensions');
   /** @param {Buffer} buf @param {RegExp} re */
