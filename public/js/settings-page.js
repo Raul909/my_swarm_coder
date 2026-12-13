@@ -275,7 +275,7 @@ async function renderAgents(host, actions) {
 
   const name = h('input', { class: 'field', placeholder: 'Aider' });
   const command = h('input', { class: 'field', placeholder: 'aider', spellcheck: 'false' });
-  const args = h('input', { class: 'field mono', value: '--yes-always --message {prompt}', spellcheck: 'false' });
+  const args = h('input', { class: 'field mono', value: '--message {prompt}', spellcheck: 'false' });
   const add = h('form', { class: 'card form-card' },
     h('h3', {}, 'Add an agent'),
     h('p', { class: 'sub' }, 'Any command-line agent that takes a task and works in the current folder. Arguments can use {prompt}, {cwd} and {model}.'),

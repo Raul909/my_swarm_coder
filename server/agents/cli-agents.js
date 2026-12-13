@@ -240,6 +240,8 @@ async function modelsOf(id, def) {
 /** A custom agent from the user's list → a definition. Its args are a template with {prompt}, {cwd}, {model}. */
 function customDefinition(c) {
   const template = Array.isArray(c.args) ? c.args : String(c.args || '{prompt}').split(/\s+/).filter(Boolean);
+  // Extra arguments only for a session allowed to edit (e.g. aider's --yes-always); never in plan mode.
+  const editArgs = Array.isArray(c.argsEdit) ? c.argsEdit.map(String) : [];
   return {
     name: c.name,
     bin: c.command,
@@ -248,8 +250,9 @@ function customDefinition(c) {
     // Variables this command may inherit besides the base set (V-22). Empty unless the entry names some.
     envAllow: Array.isArray(c.envAllow) ? c.envAllow.map(String) : [],
     // Function replacements, so a prompt containing "$&" or "$'" is passed through as typed.
-    args: ({ prompt, cwd, model }) => template.map((a) => a
+    args: ({ prompt, cwd, model, permission }) => [...template.map((a) => a
       .replace('{prompt}', () => prompt).replace('{cwd}', () => cwd).replace('{model}', () => model || '')),
+    ...(permission === 'edit' || permission === 'full' ? editArgs : [])],
     parse: parseGeneric,
     models: c.models || [],
     // From an extension: where it came from, and how to get the program.

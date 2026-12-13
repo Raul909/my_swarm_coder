@@ -42,6 +42,8 @@ const ID = /^[a-z0-9][a-z0-9-]{0,39}\.[a-z0-9][a-z0-9.-]{0,59}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // eslint-disable-next-line no-control-regex -- control characters are exactly what this looks for
 const CONTROL = /[\u0000-\u001f\u007f]/;
+/** An environment variable name, or a prefix of at least two characters ending in `*` (never `*` alone). */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$|^[A-Za-z_][A-Za-z0-9_]{1,63}\*$/;
 const HEX = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const CATEGORIES = ['Themes', 'Agents', 'Skills', 'Tools'];
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -93,8 +95,13 @@ function validate(raw, dir) {
     if (!SLUG.test(aid) || !command || /[\s;&|`$<>]/.test(command)) throw bad(`Agent "${(a && a.name) || aid || '?'}" needs an id and a command: one program name, no spaces or shell symbols.`);
     if (isShellInterpreter(command)) throw bad(`Agent "${a.name || aid}": "${command}" is a shell, which is refused as an agent command.`);
     if (!args.some((x) => x.includes('{prompt}'))) throw bad(`Agent "${a.name || aid}": the arguments must include {prompt}.`);
+    // Arguments added only when the session may edit (S5 merge step), and extra environment variables the agent may see.
+    const argsEdit = Array.isArray(a.argsEdit) ? a.argsEdit.slice(0, 10).map((x) => String(x).slice(0, 200)) : [];
+    if (argsEdit.some((x) => CONTROL.test(x) || x.includes('{prompt}'))) throw bad(`Agent "${a.name || aid}": argsEdit cannot hold control characters or {prompt}.`);
+    const envAllow = Array.isArray(a.envAllow) ? a.envAllow.slice(0, 20).map(String) : [];
+    if (envAllow.some((x) => !ENV_NAME.test(x))) throw bad(`Agent "${a.name || aid}": envAllow takes variable names or a PREFIX_* pattern.`);
     return {
-      id: aid, name: str(a.name, 60) || aid, command, args,
+      id: aid, name: str(a.name, 60) || aid, command, args, argsEdit, envAllow,
       models: Array.isArray(a.models) ? a.models.map((m) => str(String(m), 80)).filter(Boolean).slice(0, 30) : [],
       site: url(a.site), install: str(a.install, 200) || null, note: str(a.note, 300) || null,
     };
@@ -229,7 +236,7 @@ function previewOf(m) {
   const c = m.contributes;
   return {
     id: m.id, name: m.name, version: m.version,
-    commands: c.agents.map((a) => [a.command, ...a.args].join(' ')),
+    commands: c.agents.map((a) => [a.command, ...a.args].join(' ') + (a.argsEdit && a.argsEdit.length ? ` (when editing: ${a.argsEdit.join(' ')})` : '')),
     tools: c.tools.map((t) => t.url),
     skills: c.skills.length, themes: c.themes.length,
   };

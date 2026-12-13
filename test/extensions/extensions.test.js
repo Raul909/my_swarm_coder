@@ -214,9 +214,25 @@ fixed('V-37-aider', 'the aider catalog entry does not pass --yes-always in read-
   assert.equal(aider.command, 'aider');
   assert.ok(aider.args.includes('{prompt}'), 'still takes the prompt');
   assert.ok(!aider.args.some((/** @type {string} */ a) => /^--yes(-always)?$/.test(a)), `aider still auto-answers: ${aider.args.join(' ')}`);
-  for (const f of ['swarm-extension.json', 'README.md']) {
-    assert.ok(!/aider --yes-always|"--yes-always"/.test(src(`server/extensions/catalog/aider/${f}`)), `${f} still shows --yes-always as the default`);
-  }
+  // --yes-always is passed only to a session that may edit (argsEdit), never in plan mode.
+  assert.deepEqual(aider.argsEdit, ['--yes-always']);
+  const def = load('server/agents/cli-agents').customDefinition(aider);
+  const argv = (/** @type {string} */ permission) => def.args({ prompt: 'hi', cwd: '/x', model: '', permission });
+  assert.ok(!argv('plan').includes('--yes-always'), `plan mode auto-answers: ${argv('plan').join(' ')}`);
+  for (const p of ['edit', 'full']) assert.equal(argv(p).at(-1), '--yes-always', `${p} mode does not pass --yes-always`);
+  assert.ok(!/aider --yes-always/.test(src('server/extensions/catalog/aider/README.md')), 'README.md still shows --yes-always as the default');
+  assert.ok(!/value: '--yes-always/.test(src('public/js/settings-page.js')), 'the add-an-agent form still pre-fills --yes-always');
+});
+
+test('extension agents keep argsEdit and envAllow, and refuse a bare * or {prompt} in argsEdit', () => {
+  const ext = load('server/extensions');
+  /** @param {object} extra */
+  const withAgent = (extra) => ({ id: 'pub.t', name: 'T', version: '1.0.0', contributes: { agents: [{ id: 't', name: 'T', command: 't-cli', args: ['{prompt}'], ...extra }] } });
+  const a = ext.validate(withAgent({ argsEdit: ['--yes'], envAllow: ['T_KEY', 'T_*'] }), DATA).contributes.agents[0];
+  assert.deepEqual(a.argsEdit, ['--yes']);
+  assert.deepEqual(a.envAllow, ['T_KEY', 'T_*']);
+  assert.throws(() => ext.validate(withAgent({ envAllow: ['*'] }), DATA), /envAllow/);
+  assert.throws(() => ext.validate(withAgent({ argsEdit: ['{prompt}'] }), DATA), /argsEdit/);
 });
 
 // ── V-38: installing is confirmed, and its request is checked ─────────────────

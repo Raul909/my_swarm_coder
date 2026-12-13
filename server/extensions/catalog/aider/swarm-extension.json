@@ -18,9 +18,12 @@
           "--message",
           "{prompt}"
         ],
+        "argsEdit": [
+          "--yes-always"
+        ],
         "site": "https://aider.chat",
         "install": "python -m pip install aider-install && aider-install",
-        "note": "Aider uses its own model keys (for example OPENAI_API_KEY or ANTHROPIC_API_KEY in your environment). Swarm does not auto-answer its prompts (no --yes-always)."
+        "note": "Aider uses its own model keys (for example OPENAI_API_KEY or ANTHROPIC_API_KEY in your environment). Swarm answers its questions with yes (--yes-always) only when the conversation may edit files, never in plan mode."
       }
     ]
   }
