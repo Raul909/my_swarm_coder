@@ -28,6 +28,9 @@ function paintProject() {
 
 export async function selectProject(id) {
   if (id === state.projectId) return;
+  // A running answer belongs to the folder it started in: switching now would leave it writing into the wrong one.
+  const [agents, chat] = await Promise.all([import('./agents.js'), import('./chat.js')]);
+  if (agents.agentBusy() || chat.chatBusy()) { toast('An answer is still running. Stop it before switching folders.', 'warn'); return; }
   // Unsaved editor changes belong to the old project.
   const dirty = allTabs().filter((t) => t.kind === 'file' && t.dirty);
   if (dirty.length && !(await confirmDialog('Discard unsaved changes?', `${dirty.length} open file${dirty.length === 1 ? ' has' : 's have'} unsaved changes in ${activeProject()?.name}.`, { confirm: 'Discard', danger: true }))) return;
@@ -330,11 +333,12 @@ export async function openFile(rel) {
   if (!state.projectId) return;
   const id = `file:${rel}`;
   if (!docs.has(rel)) {
-    let content;
-    try { content = (await api(`/api/projects/${state.projectId}/file?path=${encodeURIComponent(rel)}`)).content; } catch (e) { return toast(e.message, 'crit'); }
+    let file;
+    try { file = await api(`/api/projects/${state.projectId}/file?path=${encodeURIComponent(rel)}`); } catch (e) { return toast(e.message, 'crit'); }
     if (!ensureEditor()) return toast('Editor failed to load', 'crit');
-    const doc = window.CodeMirror.Doc(content || '', modeFor(rel));
-    const entry = { doc, gen: doc.changeGeneration(), timer: null };
+    const doc = window.CodeMirror.Doc(file.content || '', modeFor(rel));
+    // mtime is what the file looked like when loaded: a save sends it back as baseMtime so the server can refuse to overwrite a newer file.
+    const entry = { doc, gen: doc.changeGeneration(), timer: null, mtime: file.mtime ?? null, saving: false, resave: false, conflicted: false };
     doc.on('change', () => {
       setTabDirty(id, !doc.isClean(entry.gen));
       if (getPrefs().editor.autoSave === 'afterDelay') {
@@ -378,12 +382,60 @@ async function saveDoc(rel, { quiet = false } = {}) {
   const e = docs.get(rel);
   if (!e || !state.projectId || e.doc.isClean(e.gen)) { if (!quiet && e) flashState('Saved'); return; }
   clearTimeout(e.timer);
+  if (e.saving) { e.resave = true; return; }
+  // After "Keep editing" on a conflict, only an explicit Save asks again.
+  if (quiet && e.conflicted) return;
+  // Take the text and its change generation together, before the await: whatever is typed
+  // while the request is in flight is newer than what was saved and must stay unsaved.
+  const projectId = state.projectId;
+  const gen = e.doc.changeGeneration();
+  const content = e.doc.getValue();
+  const body = { path: rel, content };
+  if (e.mtime != null) body.baseMtime = e.mtime;
+  e.saving = true;
   try {
-    await api(`/api/projects/${state.projectId}/file`, { method: 'PUT', body: { path: rel, content: e.doc.getValue() } });
-    e.gen = e.doc.changeGeneration();
-    setTabDirty(`file:${rel}`, false);
-    if (rel === currentPath) flashState(quiet ? 'Auto-saved' : 'Saved');
-  } catch (err) { toast(`Save failed: ${err.message}`, 'crit'); }
+    const d = await api(`/api/projects/${projectId}/file`, { method: 'PUT', body });
+    e.mtime = d.mtime ?? e.mtime;
+    e.gen = gen;
+    e.conflicted = false;
+    if (docs.get(rel) === e) {
+      setTabDirty(`file:${rel}`, !e.doc.isClean(gen));
+      if (rel === currentPath) flashState(quiet ? 'Auto-saved' : 'Saved');
+    }
+  } catch (err) {
+    if (err.status === 409 && err.body && err.body.code === 'CONFLICT') await resolveConflict(rel, e, projectId, err.body.mtime);
+    else toast(`Save failed: ${err.message}`, 'crit');
+  } finally {
+    e.saving = false;
+    if (e.resave) { e.resave = false; saveDoc(rel, { quiet: true }); }
+  }
+}
+
+/** The file changed on disk (an agent, a terminal, another editor) after it was opened here. */
+async function resolveConflict(rel, e, projectId, diskMtime) {
+  e.conflicted = true;
+  const choice = await dialog({
+    title: 'File changed on disk',
+    body: `"${rel}" was changed outside the editor since you opened it. Saving now would overwrite that newer version.`,
+    actions: [{ label: 'Keep editing', value: 'keep', primary: true }, { label: 'Reload from disk', value: 'reload', danger: true }, { label: 'Overwrite', value: 'overwrite', danger: true }],
+  });
+  if (docs.get(rel) !== e) return;
+  if (choice === 'reload') {
+    try {
+      const d = await api(`/api/projects/${projectId}/file?path=${encodeURIComponent(rel)}`);
+      e.doc.setValue(d.content || '');
+      e.doc.markClean();
+      e.gen = e.doc.changeGeneration();
+      e.mtime = d.mtime ?? diskMtime;
+      e.conflicted = false;
+      setTabDirty(`file:${rel}`, false);
+    } catch (err) { toast(`Reload failed: ${err.message}`, 'crit'); }
+  } else if (choice === 'overwrite') {
+    e.mtime = diskMtime;
+    e.conflicted = false;
+    e.saving = false;
+    await saveDoc(rel);
+  }
 }
 
 function flashState(text) {

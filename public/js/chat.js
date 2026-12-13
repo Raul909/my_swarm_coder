@@ -7,6 +7,7 @@ import { ensureChat, loadChats, showPreview, openFolder, newChat } from './works
 import { isAgent, sendToAgent, stopAgent, agentBusy, agentContext, closeAgentSession, newAgentConversation, activeSkills, selectAgent } from './agents.js';
 
 let busy = false;
+export const chatBusy = () => busy;
 let controller = null;
 let windows = {};
 const STAGE_ICONS = {

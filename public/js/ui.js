@@ -90,11 +90,36 @@ function ensureMarked() {
 export function renderMarkdown(text) {
   ensureMarked();
   const raw = window.marked ? window.marked.parse(String(text || '')) : escapeHtml(text).replace(/\n/g, '<br>');
-  const clean = window.DOMPurify ? window.DOMPurify.sanitize(raw, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input'], FORBID_ATTR: ['style'] }) : escapeHtml(text);
+  const clean = window.DOMPurify ? window.DOMPurify.sanitize(raw, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input', 'video', 'audio', 'source', 'track'], FORBID_ATTR: ['style', 'srcset', 'poster'] }) : escapeHtml(text);
   const tpl = document.createElement('template');
   tpl.innerHTML = clean;
   for (const a of tpl.content.querySelectorAll('a[href]')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+  for (const img of tpl.content.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || '';
+    if (!isRemoteUrl(src)) continue;
+    // A model reply must not make the browser fetch from a third party on its own (tracking pixel, leaked data in the URL).
+    img.replaceWith(blockedImage(src, img.getAttribute('alt') || ''));
+  }
   return tpl.content;
+}
+
+/** True when loading `src` would contact another origin. Data and blob images, and same-origin paths, are local. */
+export function isRemoteUrl(src, base = typeof location === 'undefined' ? 'http://localhost/' : location.href) {
+  const s = String(src || '').trim();
+  if (!s || /^(data:image\/|blob:)/i.test(s)) return false;
+  try {
+    const u = new URL(s, base);
+    return u.origin !== new URL(base).origin;
+  } catch (e) { return true; }
+}
+
+/** Stands in for a remote image until the user asks for it. */
+function blockedImage(src, alt) {
+  let host = src;
+  try { host = new URL(src, location.href).host; } catch (e) { /* show the raw value */ }
+  const b = h('button', { class: 'btn sm img-blocked', type: 'button', title: `Load ${src}` }, `Image blocked (${host}). Click to load${alt ? `: ${alt}` : ''}`);
+  b.addEventListener('click', () => b.replaceWith(h('img', { src, alt })));
+  return b;
 }
 
 /** Highlight code blocks and give each a header with its language and a copy button. */
