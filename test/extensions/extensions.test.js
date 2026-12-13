@@ -93,8 +93,27 @@ setInterval(() => { if (i < 60) fs.writeFileSync(path.join(dest, 'f' + i++), chu
   assert.equal(ext.list().some((x) => x.installed), false);
 });
 
-bug('V-09-custom', 'corrupt custom-agent and tools files are kept as .bad and not overwritten', () => {
-  pending('seed .swarm/agents/custom.json and the tools file with "{bad", save once, expect .bad copies (custom-store.js:17, tools.js:24)');
+fixed('V-09-custom', 'corrupt custom-agent and tools files are kept as .bad and not overwritten', () => {
+  const store = require('../../server/agents/custom-store');
+  const tools = require('../../server/agents/tools');
+  const files = [
+    [path.join(DATA, '.swarm', 'agents', 'custom.json'), () => store.add({ name: 'Pal', command: 'pal-cli', args: '--message {prompt}' })],
+    [path.join(DATA, '.swarm', 'tools.json'), () => tools.add({ name: 'Docs', url: 'http://localhost:4000' })],
+  ];
+  for (const [file, save] of files) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{bad');
+    // one save after a restart must not replace the damaged file with a fresh list
+    assert.throws(save, (e) => e.code === 'EJSON_CORRUPT' && e.status === 409, `${path.basename(file)}: the save should be refused`);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{bad', `${path.basename(file)} was overwritten`);
+    assert.equal(fs.readFileSync(`${file}.bad`, 'utf8'), '{bad', `${path.basename(file)}.bad is missing`);
+    assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), [], 'no temp file left behind');
+    // once the file is repaired, saving works and the file is private
+    fs.writeFileSync(file, '[]');
+    assert.ok(save().id);
+    assert.equal((fs.statSync(file).mode & 0o777).toString(8), '600');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).length, 1);
+  }
 });
 
 fixed('V-20-custom', 'a custom agent whose command is a shell interpreter is refused', () => {

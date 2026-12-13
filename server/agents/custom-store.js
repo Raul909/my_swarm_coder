@@ -6,22 +6,25 @@
 // Agents from enabled extensions (server/extensions) are listed with them; those are
 // removed by disabling or uninstalling their extension, not here.
 
-const fs = require('fs');
 const path = require('path');
 const paths = require('../paths');
+const { readJson, writeJsonAtomic } = require('../utils/atomic-json');
 const { isShellInterpreter } = require('../extensions/safe-command');
 
 const FILE = () => paths.state('agents', 'custom.json');
 const RESERVED = new Set(['claude', 'opencode', 'gemini', 'codex', 'auto', 'swarm']);
 
 function read() {
-  try { return JSON.parse(fs.readFileSync(FILE(), 'utf8')); } catch (e) { return []; }
+  const list = readJson(FILE(), []);
+  return Array.isArray(list) ? list : [];
 }
 
+// A file that did not parse is kept as custom.json.bad and is not written over (V-09).
 function write(list) {
   paths.ensureDir(path.dirname(FILE()), 0o700);
-  fs.writeFileSync(`${FILE()}.tmp`, JSON.stringify(list, null, 2), { mode: 0o600 });
-  fs.renameSync(`${FILE()}.tmp`, FILE());
+  try { writeJsonAtomic(FILE(), list, { mode: 0o600 }); } catch (e) {
+    throw e.code === 'EJSON_CORRUPT' ? Object.assign(e, { status: 409 }) : e;
+  }
 }
 
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
