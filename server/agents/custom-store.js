@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const paths = require('../paths');
+const { isShellInterpreter } = require('../extensions/safe-command');
 
 const FILE = () => paths.state('agents', 'custom.json');
 const RESERVED = new Set(['claude', 'opencode', 'gemini', 'codex', 'auto', 'swarm']);
@@ -38,6 +39,9 @@ function add({ name, command, args = '{prompt}', models = [] }) {
   if (!n || !cmd) throw Object.assign(new Error('Give the agent a name and the command that runs it.'), { status: 400 });
   if (/[\s;&|`$<>]/.test(cmd)) {
     throw Object.assign(new Error('The command is one program name or path, with no spaces or shell symbols. Put its arguments in "Arguments".'), { status: 400 });
+  }
+  if (isShellInterpreter(cmd)) {
+    throw Object.assign(new Error(`"${cmd}" is a shell, and a shell is refused as an agent command: it would run whatever the prompt says. Use the agent program itself.`), { status: 400 });
   }
   const argList = Array.isArray(args) ? args.map(String) : String(args).split(/\s+/).filter(Boolean);
   if (!argList.some((a) => a.includes('{prompt}'))) {

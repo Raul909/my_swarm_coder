@@ -30,6 +30,7 @@ const { execFile } = require('child_process');
 const paths = require('../paths');
 const logger = require('../logger');
 const vscode = require('./vscode');
+const { isShellInterpreter } = require('./safe-command');
 
 const CATALOG_DIR = path.join(__dirname, 'catalog');
 const MANIFEST = 'swarm-extension.json';
@@ -85,6 +86,7 @@ function validate(raw, dir) {
     const command = str(a && a.command, 200);
     const args = Array.isArray(a && a.args) ? a.args.map((x) => String(x).slice(0, 200)).slice(0, 30) : String((a && a.args) || '{prompt}').split(/\s+/).filter(Boolean);
     if (!SLUG.test(aid) || !command || /[\s;&|`$<>]/.test(command)) throw bad(`Agent "${(a && a.name) || aid || '?'}" needs an id and a command: one program name, no spaces or shell symbols.`);
+    if (isShellInterpreter(command)) throw bad(`Agent "${a.name || aid}": "${command}" is a shell, which is refused as an agent command.`);
     if (!args.some((x) => x.includes('{prompt}'))) throw bad(`Agent "${a.name || aid}": the arguments must include {prompt}.`);
     return {
       id: aid, name: str(a.name, 60) || aid, command, args,
