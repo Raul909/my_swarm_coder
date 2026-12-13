@@ -106,6 +106,7 @@ class ProjectManager {
     const chats = this._listChatFiles(p.id).length;
     return {
       id: p.id, name: p.name, folderPath: p.folderPath,
+      ...(p.owner ? { owner: p.owner } : {}),
       createdAt: p.createdAt, updatedAt: p.updatedAt,
       index: p.index || { status: 'unknown', files: 0, chunks: 0, skipped: 0 },
       chatCount: chats,
@@ -121,7 +122,8 @@ class ProjectManager {
     return path.resolve(cleaned);
   }
 
-  create({ name, folderPath }) {
+  // `owner` is the signed-in user's id, or null for the local user (bug V-26).
+  create({ name, folderPath, owner }) {
     if (!folderPath || typeof folderPath !== 'string') {
       const err = new Error('folderPath is required'); err.code = 'BAD_PATH'; throw err;
     }
@@ -138,6 +140,7 @@ class ProjectManager {
     const now = Date.now();
     const meta = {
       id,
+      ...(owner ? { owner } : {}),
       name: (name && name.trim()) || path.basename(abs) || 'Project',
       folderPath: abs,
       createdAt: now,
@@ -288,6 +291,25 @@ class ProjectManager {
       meta.index.error = err.message;
       this._saveIndex();
       throw err;
+    }
+  }
+
+  /**
+   * Resolve when no vector index write is in flight or queued, or after `timeoutMs`. The
+   * shutdown path calls this so an index written just before a quit reaches the disk (bug V-10).
+   * The project index itself is written synchronously and needs nothing here.
+   * @param {number} [timeoutMs]
+   * @returns {Promise<boolean>} true when everything reached the disk
+   */
+  async flush(timeoutMs = 2000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      for (const store of this.stores.values()) if (store._dirty && !store._saving) store.save();
+      let busy = false;
+      for (const store of this.stores.values()) if (store._saving || store._dirty) busy = true;
+      if (!busy) return true;
+      if (Date.now() > deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
   }
 

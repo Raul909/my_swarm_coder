@@ -3,6 +3,43 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 
+// ─── One server per data folder (bug V-19) ───────────────────────────────────
+// Two servers on one data folder each keep their own copy of projects, sessions and settings in
+// memory and write it back whole, so the later write silently erases the earlier one. The first
+// server takes `<state>/server.lock` ({ pid, startedAt }); a second one finds it, sees the first
+// is still running and stops with a message. A lock left by a process that is gone (a crash, a
+// kill -9) is taken over. Taken before the state modules load, so nothing is read or written first.
+function acquireDataLock() {
+  const dir = require('./server/paths').STATE_DIR;
+  const file = path.join(dir, 'server.lock');
+  fs.mkdirSync(dir, { recursive: true });
+  const mine = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      fs.writeFileSync(file, mine, { flag: 'wx', mode: 0o600 });
+      process.on('exit', () => {
+        try { if (JSON.parse(fs.readFileSync(file, 'utf8')).pid === process.pid) fs.unlinkSync(file); } catch (e) { /* already gone */ }
+      });
+      return;
+    } catch (e) {
+      if (e.code !== 'EEXIST') return;   // a read-only data folder fails later with its own message
+    }
+    let holder = null;
+    try { holder = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { /* unreadable: treat as stale */ }
+    let alive = false;
+    if (holder && Number.isInteger(holder.pid) && holder.pid !== process.pid) {
+      // EPERM means the pid exists (just not ours to signal); only ESRCH means it is gone.
+      try { process.kill(holder.pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    }
+    if (alive) {
+      console.error(`\n  Another Swarm IDE (pid ${holder.pid}, started ${holder.startedAt}) is already using ${dir}.\n  Close it first, or set SWARM_DATA_DIR to another folder.\n`);
+      process.exit(1);
+    }
+    try { fs.unlinkSync(file); } catch (e) { /* someone else took it over first; try again */ }
+  }
+}
+acquireDataLock();
+
 // ─── Shared keep-alive connection pool ───────────────────────────────────────
 // One pool for the whole process — see server/net/pool.js.
 const settings = require('./server/settings');
@@ -32,6 +69,8 @@ const { STRATEGIES } = require('./server/routing/engine');
 const gateway = require('./server/llm/gateway');
 const ledger = require('./server/usage/ledger');
 const guard = require('./server/auth/guard');
+const accounts = require('./server/auth/accounts');
+const { securityHeaders } = require('./server/security-headers');
 const account = require('./server/routes/account');
 const workbench = require('./server/routes/workbench');
 const terminals = require('./server/terminal/manager');
@@ -43,6 +82,8 @@ const app = express();
 const PORT = parseInt(process.env.PORT, 10) || 3000;
 
 app.disable('x-powered-by');
+// First of all, so even a refused request carries the security headers (bug V-29).
+app.use(securityHeaders);
 // Host allowlist, cross-site checks and sign-in come before anything else — including
 // static files, so a rebinding attack cannot even fetch the page. There is deliberately
 // no CORS middleware: the UI is served from this origin and needs none, and the old
@@ -125,6 +166,30 @@ Behave like a senior pair-programmer:
 // catalog. Streaming, failover and accounting live in server/llm/.
 const temperatureFor = (mode) => (mode === 'build' ? 0.1 : 0.2);
 
+// ─── Who may see what (bug V-26) ─────────────────────────────────────────────
+// Projects and sessions carry an `owner` (the signed-in user's id) when they were made by a
+// signed-in user. The rule:
+//   * a record with an owner is visible to that user only;
+//   * a record with no owner (made before accounts, or by the local user who is not signed in)
+//     is visible to the local user who is not signed in, and to the admin account, which is
+//     the first account registered on this server;
+//   * a signed-in user who is not the admin sees only what they own.
+// With no accounts at all, every record has no owner and every request is the local user, so
+// nothing is hidden. A record someone may not see answers "not found", like a missing one.
+const ownerOf = (req) => req.owner || null;
+function isAdmin(req) {
+  const first = accounts.users && accounts.users[0];
+  return !!(req.owner && first && first.id === req.owner);
+}
+function canSee(record, req) {
+  if (!record) return false;
+  if (record.owner) return record.owner === ownerOf(req);
+  return !req.owner || isAdmin(req);
+}
+// The memory bucket of a request: the local user and the admin share the top-level one, every
+// other account has its own (memory.js).
+const memoryOwner = (req) => (!req.owner || isAdmin(req) ? null : req.owner);
+
 // ─── Conversation adapter ────────────────────────────────────────────────────
 // Unifies two backing stores behind one interface: a project chat (Antigravity-style
 // workspace: x-project-id + x-chat-id) or a plain session (x-session-id). A project chat
@@ -134,7 +199,7 @@ function resolveConvo(req, mode, rawModel) {
   const projectId = req.headers['x-project-id'] || body.projectId || null;
   const chatId = req.headers['x-chat-id'] || body.chatId || null;
 
-  if (projectId && chatId && projectManager.get(projectId) && projectManager.getChat(projectId, chatId)) {
+  if (projectId && chatId && canSee(projectManager.get(projectId), req) && projectManager.getChat(projectId, chatId)) {
     return {
       kind: 'project', projectId, chatId, id: chatId,
       getHistory: () => (projectManager.getChat(projectId, chatId)?.history) || [],
@@ -144,9 +209,11 @@ function resolveConvo(req, mode, rawModel) {
     };
   }
 
-  const sessionId = req.headers['x-session-id'] || req.query.sessionId;
+  let sessionId = req.headers['x-session-id'] || req.query.sessionId;
+  // Someone else's session id is not theirs to continue: they get a new session instead.
+  if (sessionId && sessionManager.get(sessionId) && !canSee(sessionManager.get(sessionId), req)) sessionId = null;
   if (sessionId) {
-    const session = sessionManager.getOrCreate(sessionId, mode, rawModel);
+    const session = sessionManager.getOrCreate(sessionId, mode, rawModel, ownerOf(req));
     const sid = session ? session.id : null;
     return {
       kind: 'session', projectId: null, chatId: null, id: sid, session,
@@ -253,7 +320,7 @@ app.get('/api/tokens/stats', (req, res) => {
 
 // 5. Memory Pipeline State
 app.get('/api/memory', (req, res) => {
-  res.json({ success: true, memory: memoryPipeline.getMemoryState() });
+  res.json({ success: true, memory: memoryPipeline.getMemoryState(memoryOwner(req)) });
 });
 
 // 6. Session Management ──────────────────────────────────────────────────────
@@ -261,7 +328,7 @@ const { exec } = require('child_process');
 
 app.post('/api/session', (req, res) => {
   const { mode, model } = req.body || {};
-  const session = sessionManager.getOrCreate(null, mode, model);
+  const session = sessionManager.getOrCreate(null, mode, model, ownerOf(req));
   res.json({ success: true, session: { id: session.id, createdAt: session.createdAt, mode: session.mode, model: session.model } });
 });
 
@@ -272,12 +339,13 @@ app.get('/api/session/stats', (req, res) => {
 
 app.get('/api/session/:id', (req, res) => {
   const session = sessionManager.get(req.params.id);
-  if (!session) return res.status(404).json({ success: false, error: 'Session not found' });
+  if (!session || !canSee(session, req)) return res.status(404).json({ success: false, error: 'Session not found' });
   res.json({ success: true, session: { id: session.id, createdAt: session.createdAt, mode: session.mode, model: session.model, history: session.history || [], lastCachedPlan: session.lastCachedPlan } });
 });
 
 app.delete('/api/session/:id', (req, res) => {
   if (!isSafeId(req.params.id)) return res.status(400).json({ success: false, error: 'Invalid session id', code: 'BAD_ID' });
+  if (!canSee(sessionManager.get(req.params.id), req)) return res.status(404).json({ success: false, error: 'Session not found' });
   sessionManager.delete(req.params.id);
   res.json({ success: true });
 });
@@ -288,13 +356,13 @@ app.post('/api/chat/session/clear', (req, res) => {
   const chatId = req.headers['x-chat-id'];
   const sessionId = req.headers['x-session-id'];
 
-  if (projectId && chatId) {
+  if (projectId && chatId && canSee(projectManager.get(projectId), req)) {
     projectManager.clearChat(projectId, chatId);
   }
-  if (sessionId) {
+  if (sessionId && canSee(sessionManager.get(sessionId), req)) {
     sessionManager.clear(sessionId);
   }
-  memoryPipeline.clearSession();
+  memoryPipeline.clearSession(memoryOwner(req));
   res.json({ success: true, message: 'Session and chat history cleared successfully' });
 });
 
@@ -449,7 +517,8 @@ app.post('/api/chat/stream', async (req, res) => {
   res.on('close', () => { if (!finished) abort.abort(); try { sse.end(); } catch (e) {} });
 
   const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.simple;
-  const globalContext = memoryPipeline.getContextHeader(mode);
+  const memOwner = memoryOwner(req);
+  const globalContext = memoryPipeline.getContextHeader(mode, memOwner);
   const cachedPlan = convo.getCachedPlan();
   const sessionContext = cachedPlan && mode === 'build'
     ? `\n- SESSION CACHED PLAN:\n${String(cachedPlan.planText || cachedPlan).substring(0, 1500)}` : '';
@@ -465,6 +534,9 @@ app.post('/api/chat/stream', async (req, res) => {
     ? require('./server/agents/skills').instructions(skillIds.map(String).slice(0, 20), skillProject ? skillProject.folderPath : null) : '';
   const skillsBlock = skillsText ? `\n\n[Skills to follow]\n${skillsText}` : '';
   const systemContent = `${sysPrompt}\n\n${globalContext}${sessionContext}${skillsBlock}${ragBlock}`;
+  // The same prompt without the last-tasks line, for the cache key only. That line changes after
+  // every reply, so a key that held it could never match a repeat (bug C-10).
+  const keyContent = `${sysPrompt}\n\n${memoryPipeline.getContextHeader(mode, memOwner, { recent: false })}${sessionContext}${skillsBlock}${ragBlock}`;
 
   const convoHistory = convo.kind === 'none' ? (Array.isArray(history) ? history : []) : convo.getHistory();
   let cleanHistory = convoHistory.filter((h) => (h.role === 'user' || h.role === 'assistant') && (!h.mode || h.mode === mode));
@@ -475,13 +547,14 @@ app.post('/api/chat/stream', async (req, res) => {
     { role: 'user', content: message },
   ];
 
-  // Compress before the cache lookup, so the cache key is what we actually send.
   const compression = compressor.compress(rawMessages, { mode: req.headers['x-compression'] });
   const formattedMessages = compression.messages;
   const temperature = temperatureFor(mode);
   const savedTokens = compression.stats ? (compression.stats.savedTokens || Math.round((compression.stats.savedChars || 0) / 4)) : 0;
 
-  const cachedResponse = await responseCache.get(formattedMessages, rawModel, mode, temperature);
+  // The key is the conversation as sent, with the stable system text (see keyContent).
+  const keyMessages = [{ role: 'system', content: keyContent }, ...rawMessages.slice(1)];
+  const cachedResponse = await responseCache.get(keyMessages, rawModel, mode, temperature);
   if (cachedResponse && cachedResponse.fullText) {
     openSSE({ 'X-Swarm-Decision': 'strategy=cache; provider=cache; score=1' });
     sse.send({ type: 'meta', cached: true, provider: 'cache', model: cachedResponse.model || rawModel, sessionId: convo.id, projectId: convo.projectId, chatId: convo.chatId });
@@ -548,17 +621,17 @@ app.post('/api/chat/stream', async (req, res) => {
     const text = out.text || fullText;
 
     if (!out.partial && (mode === 'plan' || mode === 'swarm')) {
-      memoryPipeline.setLastPlan(text);
+      memoryPipeline.setLastPlan(text, memOwner);
       convo.setCachedPlan(text);
     }
     convo.append('assistant', text, { mode, tokens: stats.totalTokens, provider: out.provider, model: out.model, partial: !!out.partial });
-    memoryPipeline.recordTask(out.provider, message, text, stats.totalTokens);
+    memoryPipeline.recordTask(out.provider, message, text, stats.totalTokens, memOwner);
     // Long-term vector memory: fold this exchange into the project's index.
     if (convo.projectId && text) {
       projectManager.remember(convo.projectId, `Q: ${message}\nA: ${text.slice(0, 1500)}`, { chatId: convo.chatId });
     }
     if (!out.partial && text) {
-      responseCache.set(formattedMessages, rawModel, mode, temperature, { fullText: text, stats, model: out.model }).catch(() => {});
+      responseCache.set(keyMessages, rawModel, mode, temperature, { fullText: text, stats, model: out.model }).catch(() => {});
     }
     sse.send({ type: 'done', stats, provider: out.provider, model: out.model, partial: !!out.partial, error: undefined });
   } catch (err) {
@@ -590,7 +663,7 @@ app.post('/api/moa/stream', async (req, res) => {
   const convoHistory = convo.kind === 'project'
     ? convo.getHistory().filter(h => h.role === 'user' || h.role === 'assistant').slice(-8, -1)
     : history;
-  const memoryContext = memoryPipeline.getContextHeader('simple');
+  const memoryContext = memoryPipeline.getContextHeader('simple', memoryOwner(req));
 
   // User model preference — lets MoA run on a chosen model (incl. a local Ollama model).
   // Always carries the speed flag ('quality' | 'fast') so agents route accordingly.
@@ -794,20 +867,26 @@ app.use('/api/projects/:id', (req, res, next) => {
   if (!isSafeId(req.params.id)) return res.status(400).json({ success: false, error: 'Invalid project id', code: 'BAD_ID' });
   next();
 });
+// A project (and so its files and chats) someone may not see answers "not found" (bug V-26).
+app.use('/api/projects/:id', (req, res, next) => {
+  const project = projectManager.get(req.params.id);
+  if (project && !canSee(project, req)) return res.status(404).json({ success: false, error: 'Project not found' });
+  next();
+});
 app.use('/api/projects/:id/chats/:chatId', (req, res, next) => {
   if (!isSafeId(req.params.chatId)) return res.status(400).json({ success: false, error: 'Invalid chat id', code: 'BAD_ID' });
   next();
 });
 
 app.get('/api/projects', (req, res) => {
-  res.json({ success: true, projects: projectManager.list() });
+  res.json({ success: true, projects: projectManager.list().filter((p) => canSee(p, req)) });
 });
 
 app.post('/api/projects', (req, res) => {
   const { name, folderPath } = bodyObject(req);
   if (name !== undefined && name !== null && typeof name !== 'string') return res.status(400).json({ success: false, error: 'name must be a string', code: 'BAD_FIELD' });
   try {
-    const project = projectManager.create({ name, folderPath });
+    const project = projectManager.create({ name, folderPath, owner: ownerOf(req) });
     res.json({ success: true, project });
   } catch (e) {
     const status = ['BAD_PATH', 'NO_DIR', 'NOT_DIR'].includes(e.code) ? 400 : 500;
@@ -1328,8 +1407,16 @@ function shutdown(signal) {
   try { claudeAgents.stopAll(); } catch (e) { /* best effort */ }
   try { hub.stopAll(); } catch (e) { /* best effort */ }
   try { ledger.flush(); } catch (e) { /* best effort */ }
-  server.close(() => process.exit());
-  setTimeout(() => process.exit(), 3000).unref();
+  try { memoryPipeline.flush(); } catch (e) { /* best effort */ }
+  // Session and vector files are written in the background; wait for those writes (bug V-10).
+  // process.exit() gets no argument, so an exit code set by a fatal error survives.
+  const flushed = Promise.all([sessionManager.flush(), projectManager.flush()])
+    .then((all) => logger.info(all.every(Boolean) ? 'State flushed' : 'State flush timed out', { signal }))
+    .catch((e) => logger.error('State flush failed', { error: e.message }));
+  const done = () => flushed.then(() => process.exit());
+  server.close(done);
+  server.closeIdleConnections();
+  setTimeout(() => process.exit(), 5000).unref();
 }
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => shutdown(sig));
 // A throw that no route caught leaves the process in an unknown state: log it, flush, exit non-zero.
