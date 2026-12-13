@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { fixed } = require('../helpers/bug');
-const { withServer } = require('../helpers/server');
+const { REPO, withServer } = require('../helpers/server');
 const { src } = require('../helpers/files');
 
 /**
@@ -82,11 +82,14 @@ fixed('V-09-projects', 'a corrupt projects.json is kept as .bad and not overwrit
 }));
 
 fixed('V-20-execute', 'POST /api/execute: a remote caller without a session is refused (same gate as terminals)', () => {
-  const { terminalGate } = require('../../server/utils/http');
+  // Loaded by a computed path, so the typecheck does not pull the server file in.
+  /** @type {any} */
+  const { terminalGate } = require(path.join(REPO, 'server/utils/http'));
+  /** @param {any} req */
   const run = (req) => {
     let status = 0;
     let passed = false;
-    const res = { status(s) { status = s; return this; }, json() { return this; } };
+    const res = { status(/** @type {number} */ s) { status = s; return this; }, json() { return this; } };
     terminalGate(req, res, () => { passed = true; });
     return { status, passed };
   };
