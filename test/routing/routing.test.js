@@ -26,7 +26,7 @@ const gateway = require('../../server/llm/gateway');
 const { callLLM } = require('../../server/moa/llm-call');
 
 // Bugs whose fix has landed run as normal tests; the rest stay todo until their turn.
-const DONE_IDS = new Set(["C-01", "C-03", "C-04", "C-02", "C-06", "C-07", "C-08"]);
+const DONE_IDS = new Set(["C-01", "C-03", "C-04", "C-02", "C-06", "C-07", "C-08", "C-05"]);
 const t = (id, title, fn) => (DONE_IDS.has(id) ? fixed : bug)(id, title, fn);
 
 const MESSAGES = [{ role: 'user', content: 'hello' }];
@@ -128,6 +128,9 @@ t('C-04', 'reasoning-only output does not count as streamed content', async () =
 t('C-05', 'the circuit breaker is consulted before an attempt', async () => {
   await withFakes({ fakeA: (req, res) => ok(res), fakeB: (req, res) => ok(res) }, async () => {
     router.selectProvider = Object.getPrototypeOf(router).selectProvider.bind(router);
+    const control = router.routeByModel('fakeA::m1', { label: 'test' }, {});
+    assert.equal(control && control.providerName, 'fakeA', 'control: a closed breaker routes to the fake provider');
+    breaker.reset();
     // Trip the breaker, let the recovery delay pass, and take the single half-open trial slot.
     for (let i = 0; i < 4; i++) breaker.recordFailure('fakeA', 500);
     breaker._circuit('fakeA').retryAt = Date.now() - 1;
