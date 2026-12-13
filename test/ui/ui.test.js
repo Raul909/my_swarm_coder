@@ -66,12 +66,20 @@ fixed('V-04', 'a broken swarm_dispatched value in localStorage does not kill the
 
 fixed('V-43', 'a remote image in a model reply is not loaded until the user asks', async (t) => {
   if (!browserTest(t)) return;
-  await withApp(async ({ page, blocked }) => {
+  await withApp(async ({ page, context, blocked }) => {
+    // Pages other than the app (the new tab) get a stub answer here; the app page keeps its own route.
+    /** @type {string[]} */ const elsewhere = [];
+    await context.route('**/*', (route) => {
+      elsewhere.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: 'stub' });
+    });
     const found = await page.evaluate(async () => {
       const { renderMarkdown } = await import('/js/ui.js');
       const frag = renderMarkdown('![pixel](https://img.example.invalid/p.png?leak=1)\n\n![inline](data:image/png;base64,iVBORw0KGgo=)\n\n<picture><source srcset="https://img.example.invalid/s.png"><img src="//img.example.invalid/q.png"></picture>');
       const host = document.createElement('div');
       host.id = 'md-test';
+      // On screen and on top, so the click below is a real user click (the app body does not scroll).
+      Object.assign(host.style, { position: 'fixed', top: '0', left: '0', zIndex: '99999', background: '#fff' });
       host.append(frag);
       document.body.append(host);
       return {
@@ -87,9 +95,17 @@ fixed('V-43', 'a remote image in a model reply is not loaded until the user asks
     assert.equal(found.sources, 0, 'a <source srcset> is still in the DOM');
     assert.equal(found.placeholders, 2, 'each remote image has a click-to-load placeholder');
     assert.equal(found.dataImgs, 1, 'an inline data: image still renders');
-    // The placeholder is an explicit choice: clicking it is what loads the image.
-    await page.evaluate(() => /** @type {HTMLElement} */ (document.querySelector('#md-test .img-blocked')).click());
-    await until(() => blocked.some((u) => u.includes('img.example.invalid/p.png')), 'the clicked image to be requested');
+    // The page CSP (img-src 'self' data: blob:) never lets the app page fetch it. Clicking the
+    // placeholder opens the image in a new tab instead; the app page itself still asks nothing.
+    const opened = context.waitForEvent('page');
+    await page.click('#md-test .img-blocked');
+    const tab = await opened;
+    await until(() => tab.url() === 'https://img.example.invalid/p.png?leak=1', 'the new tab to open at the image URL');
+    assert.equal(await tab.evaluate(() => window.opener), null, 'the new tab can reach the app through window.opener');
+    assert.ok(elsewhere.some((u) => u.startsWith('https://img.example.invalid/p.png')), 'the new tab asked for the image');
+    await page.waitForTimeout(200);
+    assert.deepEqual(blocked.filter((u) => u.includes('example.invalid')), [], 'the app page asked for a remote image');
+    assert.equal(await page.locator('#md-test img[src*="example.invalid"]').count(), 0, 'a remote <img> was put in the app page');
   });
 });
 

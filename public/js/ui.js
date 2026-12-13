@@ -113,12 +113,18 @@ export function isRemoteUrl(src, base = typeof location === 'undefined' ? 'http:
   } catch (e) { return true; }
 }
 
-/** Stands in for a remote image until the user asks for it. */
+/**
+ * Stands in for a remote image. The page CSP (img-src 'self' data: blob:) never lets this page fetch it,
+ * so a click opens the image in its own tab, without opener or referrer. Only http and https open.
+ */
 function blockedImage(src, alt) {
   let host = src;
-  try { host = new URL(src, location.href).host; } catch (e) { /* show the raw value */ }
-  const b = h('button', { class: 'btn sm img-blocked', type: 'button', title: `Load ${src}` }, `Image blocked (${host}). Click to load${alt ? `: ${alt}` : ''}`);
-  b.addEventListener('click', () => b.replaceWith(h('img', { src, alt })));
+  let url = null;
+  try { url = new URL(src, location.href); host = url.host; } catch (e) { /* show the raw value */ }
+  const ok = !!url && (url.protocol === 'http:' || url.protocol === 'https:');
+  const b = h('button', { class: 'btn sm img-blocked', type: 'button', title: ok ? `Open ${url.href} in a new tab` : `Not opened: ${src}`, disabled: !ok },
+    `Image blocked (${host}).${ok ? ' Click to open in a new tab' : ''}${alt ? `: ${alt}` : ''}`);
+  if (ok) b.addEventListener('click', () => { window.open(url.href, '_blank', 'noopener,noreferrer'); });
   return b;
 }
 
