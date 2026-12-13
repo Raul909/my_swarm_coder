@@ -309,6 +309,13 @@ function coerce(spec, raw) {
   }
 }
 
+/** True when `raw` is a number that lies outside the spec's min..max. */
+function outOfRange(spec, raw) {
+  if (spec.type !== 'int' && spec.type !== 'float') return false;
+  const n = spec.type === 'int' ? parseInt(raw, 10) : parseFloat(raw);
+  return Number.isFinite(n) && ((spec.min !== undefined && n < spec.min) || (spec.max !== undefined && n > spec.max));
+}
+
 class Settings {
   constructor() {
     this.values = {};        // explicit user settings only
@@ -438,6 +445,20 @@ class Settings {
     return { applied, rejected, restartNeeded };
   }
 
+  /**
+   * Keys of a patch whose number lies outside min..max, with the reason. set() clamps such a
+   * value (code and presets rely on that); the HTTP route calls this first so a person typing
+   * 99999 gets a clear 400 instead of a silent change (run-and-break-09).
+   */
+  rangeErrors(patch = {}) {
+    const errors = {};
+    for (const [key, raw] of Object.entries(patch)) {
+      const spec = BY_KEY.get(key);
+      if (spec && outOfRange(spec, raw)) errors[key] = `expected ${spec.type} in ${spec.min}..${spec.max}`;
+    }
+    return errors;
+  }
+
   applyPreset(name) {
     const preset = PRESETS[name];
     if (!preset) return { error: `unknown preset "${name}"`, presets: Object.keys(PRESETS) };
@@ -514,10 +535,11 @@ class Settings {
 
 const settings = new Settings();
 
-// A pending async write must not be lost to Ctrl-C.
-for (const sig of ['exit', 'SIGINT', 'SIGTERM']) {
-  process.on(sig, () => { settings.saveNow(); });
-}
+// A pending async write must not be lost on exit. SIGINT is not caught here: a listener of
+// our own would stop Ctrl-C from ending a process that has no handler (server.js has one and
+// exits, which fires 'exit').
+process.on('exit', () => { settings.saveNow(); });
+process.on('SIGTERM', () => { settings.saveNow(); });
 module.exports = settings;
 module.exports.SCHEMA = SCHEMA;
 module.exports.PRESETS = PRESETS;

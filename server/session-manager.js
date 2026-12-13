@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const logger = require('./logger');
+const { isSafeId, resolveInside } = require('./utils/safe-id');
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_HISTORY = 100;
@@ -22,8 +23,10 @@ class SessionManager {
     }
   }
 
+  // The id becomes a file name: only a plain id is allowed, and the path must stay in SESSIONS_DIR (bug V-07).
   _sessionPath(id) {
-    return path.join(SESSIONS_DIR, `${id}.json`);
+    if (!isSafeId(id)) throw Object.assign(new Error('Invalid session id'), { status: 400, code: 'BAD_ID' });
+    return resolveInside(SESSIONS_DIR, `${id}.json`);
   }
 
   getOrCreate(id, mode, model) {
@@ -96,6 +99,7 @@ class SessionManager {
   }
 
   delete(id) {
+    if (!isSafeId(id)) return false;
     this.sessions.delete(id);
     const st = this._saveState.get(id);
     // If a write is in flight, let its completion callback clean up the file
@@ -105,6 +109,7 @@ class SessionManager {
       fs.unlink(this._sessionPath(id), () => {});
     }
     logger.info('Session deleted', { sessionId: id });
+    return true;
   }
 
   clear(id) {
@@ -150,11 +155,21 @@ class SessionManager {
       lastCachedPlan: session.lastCachedPlan,
       thinkingTokenCounts: session.thinkingTokenCounts || [],
     };
-    fs.writeFile(this._sessionPath(id), JSON.stringify(data), 'utf8', (err) => {
+    // Temp file then rename, so a quit mid-write leaves the old file, not half of a new one.
+    const file = this._sessionPath(id);
+    const tmp = `${file}.${process.pid}.tmp`;
+    const finish = (err) => {
       st.saving = false;
       if (err) { logger.error('Failed to save session', { sessionId: id, error: err.message }); return; }
       // More edits (or a delete) landed while we were writing → reconcile.
       if (st.dirty || !this.sessions.has(id)) this._flushSession(id);
+    };
+    fs.writeFile(tmp, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 }, (err) => {
+      if (err) return finish(err);
+      fs.rename(tmp, file, (renameErr) => {
+        if (renameErr) fs.unlink(tmp, () => {});
+        finish(renameErr);
+      });
     });
   }
 
@@ -171,6 +186,7 @@ class SessionManager {
             fs.unlinkSync(path.join(SESSIONS_DIR, file));
             continue;
           }
+          if (!isSafeId(data.id)) continue;
           this.sessions.set(data.id, data);
           loaded++;
         } catch (e) {}
