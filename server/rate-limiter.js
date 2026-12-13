@@ -9,6 +9,12 @@ class TokenBucket {
     this.lastRefill = Date.now();
   }
 
+  /** Would `count` tokens be available? Does not spend them. */
+  has(count = 1) {
+    this._refill();
+    return this.tokens >= count;
+  }
+
   tryConsume(count = 1) {
     this._refill();
     if (this.tokens >= count) {
@@ -85,28 +91,30 @@ class RateLimiter {
       return false;
     }
 
-    const globalOk = this.buckets.global.tryConsume(1);
-    if (!globalOk) return false;
-
-    const providerOk = this.buckets[provider]?.tryConsume(1) ?? true;
-    if (!providerOk) return false;
-
-    this._bumpDaily(provider);
-
+    // Look at every bucket first and spend only when all of them agree. Spending as we go
+    // drained the global and provider buckets on requests the per-key bucket then refused.
+    const providerBucket = this.buckets[provider];
+    let keyBucket = null;
     if (keyId) {
       const keyKey = `${provider}:${keyId}`;
       if (!this.perKeyTokens.has(keyKey)) {
         this.perKeyTokens.set(keyKey, { tokens: 8, lastRefill: Date.now() });
       }
-      const keyBucket = this.perKeyTokens.get(keyKey);
+      keyBucket = this.perKeyTokens.get(keyKey);
       const now = Date.now();
       if (now - keyBucket.lastRefill > 1000) {
         keyBucket.tokens = Math.min(8, keyBucket.tokens + 2);
         keyBucket.lastRefill = now;
       }
       if (keyBucket.tokens < 1) return false;
-      keyBucket.tokens--;
     }
+    if (!this.buckets.global.has(1)) return false;
+    if (providerBucket && !providerBucket.has(1)) return false;
+
+    this.buckets.global.tryConsume(1);
+    if (providerBucket) providerBucket.tryConsume(1);
+    this._bumpDaily(provider);
+    if (keyBucket) keyBucket.tokens--;
 
     return true;
   }
@@ -128,7 +136,9 @@ class RateLimiter {
         await new Promise(r => setTimeout(r, backoff));
       }
     }
-    throw new Error(`Rate limit exceeded for ${provider}:${keyId} after ${this.maxRetries} retries`);
+    // Our own limiter said no; the provider was never asked. Callers must not count this
+    // against the key (see code LOCAL_RATE_LIMIT).
+    throw Object.assign(new Error(`Rate limit exceeded for ${provider}:${keyId} after ${this.maxRetries} retries`), { code: 'LOCAL_RATE_LIMIT' });
   }
 
   /**

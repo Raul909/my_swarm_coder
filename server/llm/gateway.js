@@ -108,7 +108,7 @@ async function complete({
       }
       lastErr = err;
       const status = err.statusCode || 0;
-      registry.report(provider, acct.id, false, status, err.latencyMs || 0);
+      registry.report(provider, acct.id, false, status, err.latencyMs || 0, 0, err.retryAfterMs || 0);
       const scope = scopeOf(err, provider);
       router.recordResult(provider, route.model, {
         ok: false, statusCode: status, retryAfterMs: err.retryAfterMs || 0, latencyMs: err.latencyMs || 0,

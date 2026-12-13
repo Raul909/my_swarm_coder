@@ -155,7 +155,9 @@ async function callLLM({
     candidateModels = candidateModels.filter((m) => !lockout.isLocked(p, m));
     if (!candidateModels.length) { errors.push(`${p}: every model locked out`); continue; }
 
+    let keyRejected = false;
     for (const useModel of candidateModels) {
+      if (keyRejected) break;
       for (let attempt = 0; attempt <= retries; attempt++) {
         if (signal?.aborted) throw new Error('Aborted');
         const metrics = {};
@@ -172,15 +174,24 @@ async function callLLM({
         } catch (err) {
           const msg = (err && err.message) || String(err);
           if (msg === 'Aborted') throw err;
+          if (err && err.code === 'LOCAL_RATE_LIMIT') {
+            // Our own limiter refused; the provider never saw the request, so the key pays nothing.
+            errors.push(`${p}: local rate limit`);
+            keyRejected = true;
+            break;
+          }
           const status = statusOf(msg) || (/timeout/i.test(msg) ? 408 : 502);
           errors.push(`${p}/${useModel}#${attempt}: ${msg.substring(0, 60)}`);
           try { rateLimiter.recordFailure(p, keyObj.id); } catch (e) { /* stats only */ }
           account(p, keyObj, useModel, { ok: false, status, latencyMs: Date.now() - t0, error: msg });
           logger.warn('LLM call failed', { provider: p, model: useModel, attempt, error: msg.substring(0, 80) });
 
+          // The key itself was refused: the next model or attempt on it would be refused too.
+          if (status === 401 || status === 403) { keyRejected = true; break; }
           // A 429 means THIS provider's window is spent; a 4xx means this model or request
           // will not work. Neither improves by retrying the same call.
-          if (attempt < retries && RETRYABLE.test(msg) && status !== 429) {
+          const clientError = status >= 400 && status < 500 && status !== 408;
+          if (attempt < retries && RETRYABLE.test(msg) && status !== 429 && !clientError) {
             await sleep(350 * (attempt + 1));
             continue;
           }

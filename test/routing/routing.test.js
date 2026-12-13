@@ -26,7 +26,7 @@ const gateway = require('../../server/llm/gateway');
 const { callLLM } = require('../../server/moa/llm-call');
 
 // Bugs whose fix has landed run as normal tests; the rest stay todo until their turn.
-const DONE_IDS = new Set(["C-01", "C-03", "C-04"]);
+const DONE_IDS = new Set(["C-01", "C-03", "C-04", "C-02", "C-06", "C-07", "C-08"]);
 const t = (id, title, fn) => (DONE_IDS.has(id) ? fixed : bug)(id, title, fn);
 
 const MESSAGES = [{ role: 'user', content: 'hello' }];
@@ -74,13 +74,14 @@ t('C-01', 'a provider that drops the socket mid-stream ends the call with an err
 });
 
 t('C-02', 'ten 400 answers do not mark a key dead', () => {
+  const undo = register('fake', 1);
   registry.accounts.fake = [];
   const { account } = registry.addKey('fake', KEY, { persist: false });
   for (let i = 0; i < 10; i++) registry.report('fake', account.id, false, 400);
   for (let i = 0; i < 10; i++) registry.report('fake', account.id, false, 404);
   for (let i = 0; i < 10; i++) registry.report('fake', account.id, false, 410);
   const usable = registry.usableCount('fake');
-  delete registry.accounts.fake;
+  delete registry.accounts.fake; undo();
   assert.equal(usable, 1, 'a key that only saw model or request errors is still usable');
 });
 
@@ -145,7 +146,7 @@ t('C-06', 'tokens are not spent before the per-key refusal', () => {
   for (let i = 0; i < 5; i++) assert.equal(limiter.canProceed('groq', 'test-key-1'), false);
   assert.equal(limiter.buckets.global.tokens, before.global, 'global bucket untouched by refusals');
   assert.equal(limiter.buckets.groq.tokens, before.groq, 'provider bucket untouched by refusals');
-  assert.equal(limiter.dailyUsage.groq, undefined, 'a refusal is not a request against the daily cap');
+  assert.equal((limiter.dailyUsage.groq || { count: 0 }).count, 0, 'a refusal is not a request against the daily cap');
 });
 
 t('C-07', 'a 401 is not retried and a 429 cooldown is not cleared seconds later', async () => {
@@ -173,6 +174,7 @@ t('C-07', 'a 401 is not retried and a 429 cooldown is not cleared seconds later'
 
 t('C-08', 'a 408 consumes a per-model budget and does not lock the whole provider', () => {
   breaker.reset(); lockout.reset();
+  const undo = register('fake', 1);
   registry.accounts.fake = [];
   const { account } = registry.addKey('fake', KEY, { persist: false });
   for (let i = 0; i < 6; i++) {
@@ -180,7 +182,7 @@ t('C-08', 'a 408 consumes a per-model budget and does not lock the whole provide
     registry.report('fake', account.id, false, 408);
   }
   const state = { breaker: breaker.state('fake'), m1: lockout.isLocked('fake', 'm1'), m2: lockout.isLocked('fake', 'm2'), usable: registry.usableCount('fake') };
-  delete registry.accounts.fake;
+  delete registry.accounts.fake; undo();
   breaker.reset(); lockout.reset();
   assert.equal(state.breaker, 'closed', 'timeouts on one model do not open the provider circuit');
   assert.equal(state.m2, false, 'other models stay allowed');

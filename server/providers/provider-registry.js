@@ -29,6 +29,8 @@ const DEFAULT_DAILY_CAPS = {
 };
 
 const DISABLED_AT = 10;
+// A key that is cooling down is handed out anyway only when its cooldown is about over.
+const EARLY_RELEASE_MS = 5000;
 const today = () => new Date().toISOString().slice(0, 10);
 const mask = (v) => (v.length > 12 ? `${v.slice(0, 6)}…${v.slice(-4)}` : '•••');
 
@@ -184,17 +186,21 @@ class ProviderRegistry {
     return idx;
   }
 
+  _atDailyCap(acct) {
+    const cap = this._dailyCap(acct.provider);
+    return cap > 0 && acct.dailyUsage.day === today() && acct.dailyUsage.count >= cap;
+  }
+
   _usable(acct, now = Date.now()) {
     if (acct.cooldownUntil > now || acct.errors >= DISABLED_AT) return false;
-    const cap = this._dailyCap(acct.provider);
-    return !(cap > 0 && acct.dailyUsage.day === today() && acct.dailyUsage.count >= cap);
+    return !this._atDailyCap(acct);
   }
 
   /**
    * Next usable account for a provider, rotating round-robin. When every visible
-   * account is cooling down, the soonest-to-recover one is released early rather than
-   * returning nothing — the free-tier pool is the product, so an exhausted pool degrades
-   * to "slower" instead of "down".
+   * account is cooling down, one whose cooldown is nearly over (EARLY_RELEASE_MS) is
+   * released rather than returning nothing. A key rate-limited seconds ago is NOT: its
+   * cooldown stays, and the caller gets null so the router fails over to another provider.
    */
   nextKey(provider) {
     const accts = (this.accounts[provider] || []).filter((a) => this._visible(a));
@@ -208,10 +214,11 @@ class ProviderRegistry {
       this._idx[provider] = (idx + 1) % all.length;
       return acct;
     }
-    const recoverable = accts.filter((a) => a.errors < DISABLED_AT).sort((a, b) => a.cooldownUntil - b.cooldownUntil);
+    const recoverable = accts
+      .filter((a) => a.errors < DISABLED_AT && !this._atDailyCap(a) && a.cooldownUntil - now <= EARLY_RELEASE_MS)
+      .sort((a, b) => a.cooldownUntil - b.cooldownUntil);
     if (!recoverable.length) return null;
-    logger.warn('All accounts cooling down — releasing the soonest early', { provider, account: recoverable[0].id });
-    recoverable[0].cooldownUntil = 0;
+    logger.warn('All accounts cooling down — releasing one that is nearly ready', { provider, account: recoverable[0].id });
     return recoverable[0];
   }
 
@@ -221,8 +228,13 @@ class ProviderRegistry {
     return (this.accounts[provider] || []).find((a) => this._visible(a) && this._usable(a, now)) || null;
   }
 
-  /** Report the result of a call so rotation can adapt. */
-  report(provider, accountId, success, statusCode = 200, latencyMs = 0, tokensUsed = 0) {
+  /**
+   * Report the result of a call so rotation can adapt. Only what is about the key counts
+   * against it: auth failures, rate limits (429) and server errors. A 400/404/410 is about
+   * the model or the request, and a 408 about one slow model, so ten of those must not
+   * kill a healthy key. `retryAfterMs` (from a Retry-After header) sets the 429 cooldown.
+   */
+  report(provider, accountId, success, statusCode = 200, latencyMs = 0, tokensUsed = 0, retryAfterMs = 0) {
     const acct = this._find(provider, accountId);
     if (!acct) return;
     acct.latencyMs = latencyMs;
@@ -237,9 +249,15 @@ class ProviderRegistry {
       if (acct.errors > 0 && acct.errors < DISABLED_AT) acct.errors--;
       return;
     }
+    const aboutKey = statusCode === 429 || statusCode === 401 || statusCode === 403 || (statusCode >= 500 && statusCode < 600);
+    if (!aboutKey) {
+      // Unknown failure (no status at all): a short breather, no strike. 400/404/408/410: nothing.
+      if (statusCode === 0) acct.cooldownUntil = Date.now() + 20000;
+      return;
+    }
     acct.errors++;
     if (statusCode === 429) {
-      acct.cooldownUntil = Date.now() + 300000;
+      acct.cooldownUntil = Date.now() + (retryAfterMs > 0 ? Math.min(retryAfterMs, 3600000) : 300000);
       logger.warn('Account rate-limited, rotating', { provider, account: acct.id });
     } else if (statusCode === 401 || statusCode === 403) {
       acct.errors = DISABLED_AT;
@@ -247,10 +265,7 @@ class ProviderRegistry {
     } else if (statusCode >= 500 && statusCode < 600) {
       const backoff = Math.min(30000, 2000 * Math.pow(2, Math.min(acct.errors, 4)));
       acct.cooldownUntil = Date.now() + backoff;
-    } else if (statusCode === 408 || statusCode === 0) {
-      acct.cooldownUntil = Date.now() + 20000;
     }
-    // 400/404/410 are about the model or the request, not this key: no cooldown.
   }
 
   /**
