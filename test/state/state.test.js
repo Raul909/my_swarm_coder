@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { test } = require('node:test');
 const { fixed } = require('../helpers/bug');
 const { withServer, startServer } = require('../helpers/server');
 
@@ -40,7 +41,7 @@ fixed('V-10', 'SIGTERM flushes projects, sessions and vectors before exit', () =
   assert.match(srv.output(), /flushed/i, 'the shutdown log does not say the state was flushed');
 }));
 
-fixed('V-10', 'a kill -9 right after writes leaves only whole JSON files', () => withServer(async (srv) => {
+test('V-10 a kill -9 right after writes leaves only whole JSON files', () => withServer(async (srv) => {
   const folder = path.join(srv.root, 'p');
   fs.mkdirSync(folder);
   for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(folder, `f${i}.js`), `const v${i} = ${i};\n`.repeat(200));
@@ -54,8 +55,9 @@ fixed('V-10', 'a kill -9 right after writes leaves only whole JSON files', () =>
   // Kill with no chance to flush, while the indexing and session writes are still going.
   srv.child.kill('SIGKILL');
   await exited(srv.child);
+  /** @param {string} dir @returns {string[]} */
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
-  const files = walk(path.join(srv.dataDir, '.swarm')).filter((f) => f.endsWith('.json'));
+  const files = walk(path.join(srv.dataDir, '.swarm')).filter((/** @type {string} */ f) => f.endsWith('.json'));
   assert.ok(files.length > 0, 'no state files were written');
   for (const f of files) assert.doesNotThrow(() => JSON.parse(fs.readFileSync(f, 'utf8')), `half-written file: ${f}`);
   const index = JSON.parse(fs.readFileSync(path.join(srv.dataDir, '.swarm', 'projects', 'projects.json'), 'utf8'));
@@ -93,7 +95,7 @@ fixed('V-26', 'user B cannot list the projects or sessions of user A', () => wit
   assert.deepEqual(mem.json.memory.taskHistory, []);
 }));
 
-fixed('V-26', 'a record with no owner stays visible when nobody is signed in, and is hidden from a non-admin account', () => withServer(async (srv) => {
+test('V-26 a record with no owner stays visible when nobody is signed in, and is hidden from a non-admin account', () => withServer(async (srv) => {
   const folder = path.join(srv.root, 'p');
   fs.mkdirSync(folder);
   // Single-user use: no account, so the project has no owner and the local user sees it.
@@ -141,7 +143,7 @@ fixed('C-10', 'the reply-cache key does not change after every reply', async () 
   try {
     const port = /** @type {import('node:net').AddressInfo} */ (fake.address()).port;
     await withServer(async (srv) => {
-      const ask = (message) => srv.request('POST', '/api/chat/stream', { body: { message, mode: 'plan', model: 'auto' } });   // plan mode: no code search, which would wait for the embedding model
+      const ask = (/** @type {string} */ message) => srv.request('POST', '/api/chat/stream', { body: { message, mode: 'plan', model: 'auto' } });   // plan mode: no code search, which would wait for the embedding model
       const first = await ask('say hello');
       assert.match(first.text, /"done"/, first.text);
       const other = await ask('a different question');
@@ -174,7 +176,7 @@ fixed('V-19', 'two servers on one data dir are refused or serialised', () => wit
   assert.ok(lock.startedAt);
 }));
 
-fixed('V-19', 'a lock left by a process that is gone is taken over, and is removed on a clean stop', async () => {
+test('V-19 a lock left by a process that is gone is taken over, and is removed on a clean stop', async () => {
   const dir = { dataDir: '' };
   await withServer(async (srv) => {
     const lockFile = path.join(srv.dataDir, '.swarm', 'server.lock');
@@ -201,8 +203,8 @@ fixed('V-09-memory', 'a corrupt memory.json is kept as .bad and not overwritten'
   assert.equal(fs.readFileSync(file + '.bad', 'utf8'), '{not json', 'the .bad copy is not the damaged file');
 }));
 
-fixed('V-09-memory', 'a memory.json that is corrupt at start is kept and never replaced by the defaults', async () => {
-  const seed = ({ dataDir }) => {
+test('V-09-memory a memory.json that is corrupt at start is kept and never replaced by the defaults', async () => {
+  const seed = (/** @type {{ dataDir: string }} */ { dataDir }) => {
     fs.mkdirSync(path.join(dataDir, '.swarm'), { recursive: true });
     fs.writeFileSync(path.join(dataDir, '.swarm', 'memory.json'), '{"learnedRules": ["keep me"');
   };
