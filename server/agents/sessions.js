@@ -21,6 +21,7 @@ const paths = require('../paths');
 const logger = require('../logger');
 const ledger = require('../usage/ledger');
 const registry = require('../providers/provider-registry');
+const { readJson, writeJsonAtomic } = require('../utils/atomic-json');
 const cli = require('../claude/cli');
 const claudeAgents = require('../claude/agent');
 const defs = require('./cli-agents');
@@ -38,6 +39,7 @@ class AgentSessions {
     this.sessions = new Map();
     this.running = new Map();   // id → { proc, claudeSessionId, stopped }
     this._loaded = false;
+    this._quarantined = new Map();   // id → lines already copied to the .bad file
   }
 
   // ── Agents ──────────────────────────────────────────────────────────────────
@@ -86,8 +88,9 @@ class AgentSessions {
     if (this._loaded) return;
     this._loaded = true;
     try {
-      const file = path.join(this.dir, 'sessions.json');
-      if (fs.existsSync(file)) for (const s of JSON.parse(fs.readFileSync(file, 'utf8'))) this.sessions.set(s.id, s);
+      // A file that does not parse is copied to sessions.json.bad and then never overwritten (V-09).
+      const rows = readJson(path.join(this.dir, 'sessions.json'), []);
+      for (const s of Array.isArray(rows) ? rows : []) this.sessions.set(s.id, s);
     } catch (e) {
       logger.warn('Agent sessions index unreadable', { error: e.message });
     }
@@ -95,22 +98,49 @@ class AgentSessions {
 
   _save() {
     paths.ensureDir(this.dir, 0o700);
-    const file = path.join(this.dir, 'sessions.json');
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify([...this.sessions.values()], null, 2), { mode: 0o600 });
-    fs.renameSync(`${file}.tmp`, file);
+    try {
+      writeJsonAtomic(path.join(this.dir, 'sessions.json'), [...this.sessions.values()]);
+    } catch (e) {
+      if (e.code === 'EJSON_CORRUPT') {
+        throw Object.assign(new Error('The saved agent conversations file is damaged, so nothing was written. A copy is next to it as sessions.json.bad. Move both aside to start fresh.'), { status: 500 });
+      }
+      throw e;
+    }
   }
 
   _file(id) { return path.join(this.dir, `${id}.jsonl`); }
 
+  /** Lines that could not be saved or read go to <id>.jsonl.bad instead of vanishing (V-12, V-14). */
+  _quarantine(id, line) {
+    const bad = `${this._file(id)}.bad`;
+    let seen = this._quarantined.get(id);
+    if (!seen) {
+      try { seen = new Set(fs.readFileSync(bad, 'utf8').split('\n').filter(Boolean)); } catch (e) { seen = new Set(); }
+      this._quarantined.set(id, seen);
+    }
+    if (seen.has(line)) return;
+    seen.add(line);
+    try { fs.appendFileSync(bad, `${line}\n`, { mode: 0o600 }); } catch (e) { logger.warn('Could not keep a bad transcript line', { id, error: e.message }); }
+  }
+
+  /** Append one event to the transcript. Returns null when saved, else the write error (the line is kept in the .bad file). */
   _append(id, ev) {
-    paths.ensureDir(this.dir, 0o700);
-    fs.appendFileSync(this._file(id), JSON.stringify(ev) + '\n', { mode: 0o600 });
+    const line = JSON.stringify(ev);
+    try {
+      paths.ensureDir(this.dir, 0o700);
+      fs.appendFileSync(this._file(id), `${line}\n`, { mode: 0o600 });
+      return null;
+    } catch (e) {
+      logger.warn('Could not save a conversation event', { id, error: e.message });
+      this._quarantine(id, line);
+      return e;
+    }
   }
 
   transcript(id) {
     try {
       return fs.readFileSync(this._file(id), 'utf8').split('\n').filter(Boolean).slice(-MAX_TRANSCRIPT_EVENTS)
-        .map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(Boolean);
+        .map((l) => { try { return JSON.parse(l); } catch (e) { this._quarantine(id, l); return null; } }).filter(Boolean);
     } catch (e) {
       return [];
     }
@@ -175,7 +205,7 @@ class AgentSessions {
       s.lastAgent = 'claude';
     }
     this.sessions.set(s.id, s);
-    this._save();
+    try { this._save(); } catch (e) { this.sessions.delete(s.id); throw e; }
     // A conversation that started as a plain chat brings its history along.
     if (seed && String(seed).trim()) this._append(s.id, { type: 'context', text: String(seed).slice(-CONTEXT_CHARS), at: Date.now() });
     return this._view(s);
@@ -185,6 +215,10 @@ class AgentSessions {
     const s = this._owned(id, owner);
     if (!s) return null;
     if (patch.title != null) s.title = String(patch.title).slice(0, 120);
+    // A turn is running on the current agent: refuse before anything changes (V-11).
+    if (patch.agent != null && patch.agent !== s.agent && this.running.has(id)) {
+      throw Object.assign(new Error('This conversation is working. Stop it or wait for it to finish before changing the agent.'), { status: 409 });
+    }
     if (patch.agent != null) {
       if (!this.definition(patch.agent)) throw Object.assign(new Error(`Unknown agent "${patch.agent}".`), { status: 400 });
       s.agent = patch.agent;
@@ -282,20 +316,29 @@ class AgentSessions {
     const turn = s.turns + 1;
     const started = Date.now();
     const agentName = def.name;
+    // A transcript line that cannot be saved is kept in the .bad file, and the person is told once per turn (V-12).
+    let writeWarned = false;
+    const save = (ev) => {
+      const err = this._append(id, ev);
+      if (err && !writeWarned) {
+        writeWarned = true;
+        onEvent({ type: 'error', turn, agent: s.agent, message: `Could not save this conversation to disk (${err.code || err.message}). Check free disk space and permissions. Unsaved lines are kept in ${path.basename(this._file(id))}.bad.` });
+      }
+    };
     const composed = this._composePrompt(s, String(prompt), { skillsText });
     if (s.lastAgent && s.lastAgent !== s.agent) {
       const ev = { type: 'handoff', turn, from: s.lastAgent, to: s.agent, carried: composed.carried };
-      this._append(id, ev);
+      save(ev);
       onEvent(ev);
     }
     const userEvent = { type: 'user_prompt', turn, text: String(prompt), agent: s.agent, at: started };
-    this._append(id, userEvent);
+    save(userEvent);
     onEvent(userEvent);
 
     let textBuf = '';
     const flush = () => {
       if (!textBuf) return;
-      this._append(id, { type: 'assistant_text', turn, agent: s.agent, agentName, text: textBuf });
+      save({ type: 'assistant_text', turn, agent: s.agent, agentName, text: textBuf });
       textBuf = '';
     };
     const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, reasoningTokens: 0, costUsd: 0, exact: false };
@@ -318,12 +361,13 @@ class AgentSessions {
         flush();
         const stored = ev.type === 'tool_result' && ev.text && ev.text.length > TOOL_TEXT_LIMIT
           ? { ...ev, text: `${ev.text.slice(0, TOOL_TEXT_LIMIT)}\n… [${ev.text.length - TOOL_TEXT_LIMIT} more characters]` } : ev;
-        this._append(id, { ...stored, agentName });
+        save({ ...stored, agentName });
       }
       onEvent(ev);
     };
 
     let stopped = false;
+    let failure = null;
     let model = s.model || null;
     try {
       if (def.claude) {
@@ -338,14 +382,26 @@ class AgentSessions {
           handle({ type: 'error', message: errorMsg.slice(0, 2000) });
         }
       }
+    } catch (e) {
+      // The turn could not run (not installed, no key, spawn failed). Leave a record of it (C-13).
+      failure = e;
+      errorMsg = String(e.message || e).slice(0, 2000);
+      flush();
+      save({ type: 'error', turn, agent: s.agent, agentName, message: errorMsg });
     } finally {
       this.running.delete(id);
       flush();
     }
+    if (failure) {
+      s.turns = turn;
+      s.updatedAt = Date.now();
+      this._save();
+      throw failure;
+    }
 
     if (stopped) {
       const ev = { type: 'stopped', turn };
-      this._append(id, ev);
+      save(ev);
       onEvent(ev);
     }
 
@@ -391,7 +447,7 @@ class AgentSessions {
       prompt: text, cwd: s.cwd, model: s.model || null, permission: s.permission,
       sessionId: def.resume === 'native' && s.lastAgent === s.agent ? s.native[s.agent] : null,
     });
-    const env = { ...cli.cleanEnv(), ...(def.env ? def.env({ keyFor }) : {}) };
+    const env = { ...cli.cleanEnv(undefined, def.envAllow || []), ...(def.env ? def.env({ keyFor }) : {}) };
     const proc = spawn(bin, args, {
       cwd: s.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
     });

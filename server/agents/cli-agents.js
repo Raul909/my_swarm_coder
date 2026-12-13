@@ -120,13 +120,18 @@ const BUILT_IN = {
     site: 'https://opencode.ai',
     install: 'brew install sst/tap/opencode  (or: npm i -g opencode-ai)',
     resume: 'native',
+    // Variables the CLI reads itself, on top of the base set every child gets (V-22).
+    envAllow: ['OPENCODE_*'],
+    // "Plan" is OpenCode's own read-only agent (V-37); the default agent can edit.
+    // `--` ends the options, so a prompt that starts with a dash stays a prompt (V-30).
     args: ({ prompt, sessionId, model, permission, cwd }) => [
       'run', '--format', 'json',
+      ...(permission === 'plan' ? ['--agent', 'plan'] : []),
       ...(sessionId ? ['-s', sessionId] : []),
       ...(model ? ['-m', model] : []),
       ...(permission === 'full' ? ['--auto'] : []),
       '--dir', cwd,
-      prompt,
+      '--', prompt,
     ],
     parse: parseOpenCode,
     listModels: { args: ['models'], filter: (line) => /^[\w.-]+\/[\w.:/-]+$/.test(line) },
@@ -141,8 +146,10 @@ const BUILT_IN = {
     install: 'npm i -g @google/gemini-cli',
     resume: 'context',
     needsKey: 'gemini',
+    envAllow: ['GEMINI_*'],
+    // `--prompt=<text>` is one token, so a prompt that starts with a dash cannot be read as an option (V-30).
     args: ({ prompt, model, permission }) => [
-      '-p', prompt, '-o', 'stream-json',
+      `--prompt=${prompt}`, '-o', 'stream-json',
       // Opening a project in Swarm and choosing to run Gemini there is the trust decision
       // Gemini CLI otherwise asks for interactively (headless runs cannot answer it).
       '--skip-trust',
@@ -162,11 +169,12 @@ const BUILT_IN = {
     site: 'https://github.com/openai/codex',
     install: 'npm i -g @openai/codex',
     resume: 'context',
+    envAllow: ['CODEX_*', 'OPENAI_*'],
     args: ({ prompt, model, permission }) => [
       'exec', '--json', '--skip-git-repo-check',
       '--sandbox', permission === 'plan' ? 'read-only' : permission === 'full' ? 'danger-full-access' : 'workspace-write',
       ...(model ? ['-m', model] : []),
-      prompt,
+      '--', prompt,
     ],
     parse: parseGeneric,
   },
@@ -199,9 +207,9 @@ function which(name) {
   return found;
 }
 
-function run(bin, args, timeout = 8000) {
+function run(bin, args, timeout = 8000, allow = []) {
   return new Promise((resolve) => {
-    execFile(bin, args, { encoding: 'utf8', timeout, env: cli.cleanEnv(), windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+    execFile(bin, args, { encoding: 'utf8', timeout, env: cli.cleanEnv(undefined, allow), windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout) => resolve(err ? null : String(stdout || '')));
   });
 }
@@ -210,7 +218,7 @@ const _versions = new Map();
 async function versionOf(id, def) {
   if (_versions.has(id)) return _versions.get(id);
   const bin = which(def.bin);
-  const out = bin ? await run(bin, ['--version']) : null;
+  const out = bin ? await run(bin, ['--version'], 8000, def.envAllow) : null;
   const v = out ? ((out.match(/\d+\.\d+\.\d+/) || [out.trim().split('\n')[0]])[0] || null) : null;
   _versions.set(id, v);
   return v;
@@ -223,7 +231,7 @@ async function modelsOf(id, def) {
   const hit = _models.get(id);
   if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.list;
   const bin = which(def.bin);
-  const out = bin ? await run(bin, def.listModels.args, 20000) : null;
+  const out = bin ? await run(bin, def.listModels.args, 20000, def.envAllow) : null;
   const list = out ? out.split('\n').map((l) => l.trim()).filter((l) => l && def.listModels.filter(l)) : [];
   _models.set(id, { at: Date.now(), list });
   return list;
