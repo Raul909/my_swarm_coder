@@ -19,6 +19,7 @@ const PERMISSIONS = [['plan', 'Plan only'], ['edit', 'Edit files'], ['full', 'Fu
 let catalog = [];
 let current = null;        // the agent conversation on screen (session object), or null
 let busy = false;
+let running = null;        // { id } of the session whose turn is in flight; kept apart from `current`, which follows what is on screen
 let controller = null;
 let pin;
 let skillsCache = null;
@@ -473,17 +474,24 @@ export async function sendToAgent(text, { seed = '' } = {}) {
   const model = chosenModel(state.agent);
   const permission = $('#perm-select').value;
   if (session.model !== model || session.permission !== permission) {
-    const d = await api(`/api/agents/sessions/${session.id}`, { method: 'PATCH', body: { model, permission } }).catch(() => null);
-    if (d) current = d.session;
+    // If this fails the turn would run with the old model and permission, maybe with more access than the composer shows: do not start it.
+    const d = await api(`/api/agents/sessions/${session.id}`, { method: 'PATCH', body: { model, permission } }).catch((e) => { toast(`Could not apply model and permissions: ${e.message}. Nothing was sent.`, 'crit'); return null; });
+    if (!d) return false;
+    if (current && current.id === session.id) current = d.session;
   }
+  running = { id: session.id };
   setBusy(true);
   controller = new AbortController();
   turnUsage = { in: 0, out: 0, cached: 0, cost: 0, exact: false };
   turnStart = Date.now();
   const agent = state.agent;
+  // The conversation on screen can change while the turn runs (another one opened, this one deleted).
+  // Only draw into the view while it still shows this session, and never bring a closed one back.
+  const live = () => !!current && current.id === session.id;
   setRouteStatus({ text: `${agentName(agent)} working in ${session.title}`, state: 'busy' });
   try {
     await stream(`/api/agents/sessions/${session.id}/messages`, { prompt: text, agent }, (ev) => {
+      if (!live()) return;
       if (ev.type === 'turn_done') { current = { ...current, ...ev.session }; paintAgentHead(); }
       else if (ev.type !== 'heartbeat') handle(ev);
     }, { signal: controller.signal });
@@ -491,11 +499,13 @@ export async function sendToAgent(text, { seed = '' } = {}) {
     if (e.name !== 'AbortError') handle({ type: 'agent_error', message: e.message });
   } finally {
     flushText(true);
-    turnEnd(agent);
+    if (live()) turnEnd(agent);
     turnUsage = null;
+    running = null;
     setBusy(false);
     controller = null;
     setRouteStatus({ provider: agentName(agent), model: current ? current.title : '' });
+    emit('files-changed');   // the agent may have written files: the explorer reloads
     emit('conversations-changed');
     emit('usage-changed');
     if (agent === 'claude') loadAccounts();
@@ -508,8 +518,10 @@ function send(text) {
   emit('composer-send');
 }
 
+/** Stop the turn in flight: the running session, even when another conversation is on screen now. */
 export async function stopAgent() {
-  if (current) await api(`/api/agents/sessions/${current.id}/stop`, { method: 'POST', body: {} }).catch(() => {});
+  const id = running ? running.id : (current && current.id);
+  if (id) await api(`/api/agents/sessions/${id}/stop`, { method: 'POST', body: {} }).catch(() => {});
 }
 
 /** The agent conversation as plain text, for carrying into a chat. */

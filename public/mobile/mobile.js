@@ -80,7 +80,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // State
   let mode = 'simple';
   let generating = false;
-  let dispatched = JSON.parse(localStorage.getItem('swarm_dispatched') || '[]');
+  // A damaged value in localStorage must not stop the page from starting.
+  let dispatched = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem('swarm_dispatched') || '[]');
+    if (Array.isArray(saved)) dispatched = saved.filter((t) => t && typeof t === 'object');
+  } catch (e) { /* start with an empty list */ }
 
   // ═══ Navigation ═══
   const navBtns = document.querySelectorAll('.m-nav-btn');

@@ -5,7 +5,7 @@
 // Terminals outlive the page: a reload reattaches and replays recent output.
 
 import { api, state, on } from './api.js';
-import { $, h, icon, toast, menu } from './ui.js';
+import { $, h, icon, toast, menu, confirmDialog } from './ui.js';
 import { setPanel, panelVisible } from './layout.js';
 import { currentThemeDef, terminalTheme } from './themes.js';
 import { getPrefs, EDITOR_FONTS } from './prefs.js';
@@ -130,7 +130,7 @@ function activate(id) {
 function paintTabs() {
   $('#term-tabs').replaceChildren(...[...terms.values()].map((t) => {
     const x = h('span', { class: 'x', role: 'button', title: 'Close', 'aria-label': `Close ${t.title}` }, icon('x', 'sm'));
-    x.addEventListener('click', (e) => { e.stopPropagation(); close(t.id); });
+    x.addEventListener('click', (e) => { e.stopPropagation(); closeAsked(t); });
     const tab = h('button', { class: `tab ${t.id === active ? 'on' : ''}`, title: t.title },
       icon(t.profile === 'shell' ? 'terminal' : 'bot', 'sm'), h('span', { class: 't' }, t.exited ? `${t.title} (ended)` : t.title), x);
     tab.addEventListener('click', () => activate(t.id));
@@ -166,6 +166,12 @@ export async function openTerminal(opts = {}) {
     paintTabs();
     toast(`Could not open a terminal: ${e.message}`, 'crit');
   }
+}
+
+/** The tab's x: a terminal whose process is still running is closed only after the user agrees. */
+async function closeAsked(t) {
+  if (!t.exited && !(await confirmDialog('Close this terminal?', `"${t.title}" is still running. Closing it ends the shell and anything running in it.`, { confirm: 'Close terminal', danger: true }))) return;
+  if (terms.has(t.id)) close(t.id);
 }
 
 async function close(id) {
