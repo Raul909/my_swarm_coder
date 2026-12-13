@@ -129,7 +129,7 @@ Errors: `400` provider cannot be tested, or no key to test.
 ### GET /api/keys/health
 
 Who: session or loopback. Request: none.
-Success: `200 { success: true, count: number, keys: [...] }`, one entry per visible key, checked in parallel.
+Success: `200 { success: true, count: number, keys: [...], skipped: [{ provider, reason }] }`, one entry per visible key, checked in parallel. A key's `status` is `healthy`, `error`, `cooldown`, or `unchecked` (the provider has no free key check; never counted as healthy). `skipped` lists the providers that were not checked at all (`no key configured`, or `Ollama is not set up`); the Keys page shows both as "not checked".
 Errors: `500 { success: false, error }`.
 
 ### GET /api/keys/stats
@@ -614,7 +614,7 @@ Errors: none of its own.
 Who: loopback, or session with `SWARM_REMOTE_TERMINAL=1`.
 Body: `projectId` string (its folder is the working directory), or `cwd` string. `profile` string: `claude` and `claude-login` are used as given; anything else means `shell`. `cols` and `rows` numbers, optional, not validated here. `resume` string, a Claude Code session id. `fromAccountDir` and `accountDir` strings, Claude account folders. `title` string, optional.
 Success: `200 { success: true, terminal }`.
-Errors: `429` more than 12 terminals; `503` the terminal backend (`node-pty`) is missing, or Claude Code is not installed for a `claude` profile; other failures use the error's own status or `500`.
+Errors: `404 "Project not found"` the `projectId` is unknown or belongs to another account; `429` more than 12 terminals; `503` the terminal backend (`node-pty`) is missing, or Claude Code is not installed for a `claude` profile; other failures use the error's own status or `500`.
 
 ### DELETE /api/terminals/:id
 
@@ -671,7 +671,7 @@ Errors: `403 { success: false }`; `400 { success: false }` with no `dir`.
 Who: loopback or session.
 Request: query `projectId` string (its folder is used) or `cwd` string. Returns at most 40 sessions.
 Success: `200 { success: true, sessions: [...] }`, from every Claude account, including terminal sessions.
-Errors: `403 "Sign in to use Claude Code."`.
+Errors: `403 "Sign in to use Claude Code."`; `404 "Project not found"` the `projectId` is unknown or belongs to another account.
 
 ### GET /api/claude/sessions
 
@@ -684,7 +684,7 @@ Errors: `403`.
 Who: loopback or session.
 Body: `projectId` string (its folder is the working directory) or `cwd` string. `title`, `model`, `permissionMode`, `effort`, `accountDir`, `autoSwitch`, `resumeSessionId`, `fromAccountDir`: all optional and passed on; this route does not validate them.
 Success: `200 { success: true, session }`.
-Errors: `403`; other failures use the error's status or `500`.
+Errors: `403`; `404 "Project not found"` the `projectId` is unknown or belongs to another account; other failures use the error's status or `500`.
 
 ### GET /api/claude/sessions/:id
 
@@ -709,7 +709,7 @@ Errors: `403`.
 
 Who: loopback or session. Body: none.
 Success: `200 { success: boolean }`.
-Errors: `403`.
+Errors: `403`; `404 "Session not found"` no such session, or it belongs to another account.
 
 ### POST /api/claude/sessions/:id/messages
 
@@ -754,7 +754,7 @@ Errors: `403`.
 Who: loopback or session.
 Body: `projectId` string or `cwd` string (one of them is needed: `400 "Open a project folder first..."`). `agent` string, default `opencode`, must be a known agent (`400`). `model` string, `permission` string (default `edit`), `title` string, `skills` array of skill ids, `seed` string, `resumeClaudeSessionId` string, `fromAccountDir` string: optional, passed on.
 Success: `200 { success: true, session }`.
-Errors: `400`; `403`.
+Errors: `400`; `403`; `404 "Project not found"` the `projectId` is unknown or belongs to another account.
 
 ### GET /api/agents/sessions/:id
 
@@ -779,7 +779,7 @@ Errors: `403`.
 
 Who: loopback or session. Body: none.
 Success: `200 { success: boolean }`.
-Errors: `403`.
+Errors: `403`; `404 "Conversation not found"` no such conversation, or it belongs to another account.
 
 ### POST /api/agents/sessions/:id/messages
 
@@ -793,7 +793,7 @@ Errors: `403` before the stream. After it opens, failures are frames `{ type: "a
 Who: loopback or session.
 Request: query `projectId` string, optional: also lists skills from that project.
 Success: `200 { success: true, skills: [...], folders: [...] }`.
-Errors: `403`.
+Errors: `403`; `404 "Project not found"` the `projectId` is unknown or belongs to another account.
 
 ### POST /api/skills
 
@@ -870,19 +870,28 @@ Request: query `q` string, default empty. Searches color themes on Open VSX.
 Success: `200 { success: true, results: [...] }`.
 Errors: `403`; `502` Open VSX unreachable; other statuses from the extension module.
 
+Every install is confirmed: the page first shows the preview (what the extension would run), and the install request carries `confirm: true` (`?confirm=1` for a `.vsix`). Without it the answer is `400 { success: false, needsConfirm: true, error }` and nothing is installed. A preview is `{ id, name, version, commands: [string], tools: [url], skills: number, themes: number }`; an agent's arguments used only when the conversation may edit are shown as `(when editing: ...)` after its command.
+
+### POST /api/extensions/preview
+
+Who: loopback or session.
+Body: `folder` string, a folder on this computer, up to 1,000 characters. Nothing is copied or run.
+Success: `200 { success: true, preview }`.
+Errors: `400` not a path, not an extension, invalid manifest; `403`.
+
 ### POST /api/extensions/install
 
 Who: loopback or session.
-Body: one of `folder` string (a folder on this computer), `git` string (an `https` repository address), or `openvsx` object `{ namespace, name }`. They are tried in that order; if none is given, `400`.
+Body: exactly one of `folder` string (a folder on this computer, up to 1,000 characters), `git` string (an `https` repository address, up to 500 characters), or `openvsx` object `{ namespace, name }`; and `confirm: true`.
 Success: `200 { success: true, extension }`.
-Errors: `400` (nothing to install, not an extension, invalid manifest, git missing or clone failed); `403`; `404` not on Open VSX; `409` the extension is in Swarm's catalog; `502` Open VSX unreachable.
+Errors: `400` (not exactly one source, a source of the wrong type or size, `needsConfirm`, not an extension, invalid manifest, git missing or clone failed); `403`; `404` not on Open VSX; `409` the extension is in Swarm's catalog; `502` Open VSX unreachable.
 
 ### POST /api/extensions/install-vsix
 
 Who: loopback or session.
-Request: the body is the raw `.vsix` file (any `Content-Type`, up to 55 MB); query `name` string, optional, up to 120 characters, a label for where it came from.
+Request: the body is the raw `.vsix` file (any `Content-Type`, up to 55 MB); query `confirm=1`, required; query `name` string, optional, up to 120 characters, a label for where it came from.
 Success: `200 { success: true, extension }`.
-Errors: `400` not a `.vsix` file, or over 50 MB; `403`.
+Errors: `400` `needsConfirm`, not a `.vsix` file, or over 50 MB; `403`.
 
 ### GET /api/extensions/:id
 
@@ -890,11 +899,17 @@ Who: loopback or session. Request: path `id`.
 Success: `200 { success: true, extension, readme }`.
 Errors: `403`; `404 "No such extension."`.
 
+### GET /api/extensions/:id/preview
+
+Who: loopback or session. Request: path `id`, a catalog extension. Nothing is installed.
+Success: `200 { success: true, preview }`.
+Errors: `403`; `404` not in the catalog.
+
 ### POST /api/extensions/:id/install
 
-Who: loopback or session. Body: none. Installs from Swarm's catalog.
+Who: loopback or session. Body: `confirm: true`, required. Installs from Swarm's catalog.
 Success: `200 { success: true, extension }`.
-Errors: `403`; `404 "No such extension in the catalog."`.
+Errors: `400` `needsConfirm`; `403`; `404 "No such extension in the catalog."`.
 
 ### POST /api/extensions/:id/enable
 

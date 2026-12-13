@@ -64,7 +64,7 @@ An extension is a folder with a `swarm-extension.json`:
     ],
     "agents": [
       { "id": "my-agent", "name": "My Agent", "command": "my-agent",
-        "args": ["--yes", "--message", "{prompt}"],
+        "args": ["--message", "{prompt}"], "argsEdit": ["--yes"],
         "install": "npm install -g my-agent", "site": "https://example.com" }
     ],
     "skills": ["skills/review"],
@@ -107,6 +107,8 @@ kept readable, at a contrast of 4.5:1 or better.
 | `id`, `name` | **Required.** In the picker, the agent's id becomes `ext-<id>`. |
 | `command` | **Required.** One program name or path, found on your `PATH`. No spaces or shell symbols. |
 | `args` | **Required.** An array (or a string split on spaces) that includes `{prompt}`. `{cwd}` and `{model}` are filled in too. |
+| `argsEdit` | Optional array of arguments added after `args` only when the conversation may edit files (permission `edit` or `full`), never in `plan`. For example aider's `--yes-always`. No `{prompt}`. The install confirmation shows them. |
+| `envAllow` | Optional array of environment variable names, or `PREFIX_*` patterns, the agent may see besides the base set. A bare `*` is refused. |
 | `install`, `site`, `note` | Shown in the details, and in Settings → Coding agents when the program isn't installed yet. |
 | `models` | Optional list of model names to offer. |
 
