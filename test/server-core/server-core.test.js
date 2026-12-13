@@ -81,10 +81,34 @@ fixed('V-09-projects', 'a corrupt projects.json is kept as .bad and not overwrit
   },
 }));
 
-fixed('V-20-execute', 'POST /api/execute without a session is refused (same gate as terminals)', () => withServer(async (srv) => {
-  const r = await srv.request('POST', '/api/execute', { body: { language: 'node', code: '1+1' } });
-  assert.ok(r.status === 401 || r.status === 403, 'status ' + r.status);
+fixed('V-20-execute', 'POST /api/execute: a remote caller without a session is refused (same gate as terminals)', () => {
+  const { terminalGate } = require('../../server/utils/http');
+  const run = (req) => {
+    let status = 0;
+    let passed = false;
+    const res = { status(s) { status = s; return this; }, json() { return this; } };
+    terminalGate(req, res, () => { passed = true; });
+    return { status, passed };
+  };
+  const remote = run({ loopback: false, session: null });
+  assert.ok(!remote.passed && remote.status >= 400, 'a remote caller without a session got through');
+  const remoteSignedIn = run({ loopback: false, session: { userId: 'u1' } });
+  assert.ok(!remoteSignedIn.passed, 'a remote session got through without SWARM_REMOTE_TERMINAL=1');
+});
+
+test('POST /api/execute: loopback without a session runs code; another origin is blocked', () => withServer(async (srv) => {
+  const r = await srv.request('POST', '/api/execute', { body: { language: 'node', code: 'console.log(6 * 7)' } });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.success, true, r.text);
+  assert.match(r.text, /42/);
+  const foreign = await srv.request('POST', '/api/execute', { body: { language: 'node', code: '1' }, headers: { Origin: 'http://evil.example' } });
+  assert.equal(foreign.status, 403, 'a page on another origin reached /api/execute: ' + foreign.status);
 }));
+
+test('POST /api/execute: strict mode refuses a loopback caller without a cookie', () => withServer(async (srv) => {
+  const r = await srv.request('POST', '/api/execute', { body: { language: 'node', code: '1' } });
+  assert.equal(r.status, 401, 'status ' + r.status);
+}, { env: { SWARM_REQUIRE_LOCAL_AUTH: '1', SWARM_LAUNCH_QUIET: '1' } }));
 
 fixed('V-33', 'a link inside a project that points outside it cannot be read', () => withServer(async (srv) => {
   const { id, folder } = await makeProject(srv);

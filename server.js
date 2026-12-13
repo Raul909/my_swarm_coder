@@ -414,7 +414,7 @@ app.get('/api/health/switch', (req, res) => {
 });
 
 // Execute a code snippet and return stdout/stderr + rendered images (matplotlib etc.)
-// Same gate as the terminals, and a signed-in session (it runs code on this machine).
+// Same gate as the terminals (it runs code on this machine).
 app.post('/api/execute', terminalGate, asyncRoute(async (req, res) => {
   const { language, code } = bodyObject(req);
   if (typeof code !== 'string' || !code.trim()) return res.status(400).json({ error: 'code must be a non-empty string' });

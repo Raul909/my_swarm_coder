@@ -78,21 +78,15 @@ function bodyObject(req) {
 }
 
 /**
- * The same gate the terminals have, plus a signed-in session: code that runs on this
- * machine is only for a caller who is on this computer (or on the LAN when
- * SWARM_REMOTE_TERMINAL=1) AND is signed in (bug V-20, execute part).
+ * The same gate the terminals have (server/routes/workbench.js): code that runs on this
+ * machine is for a caller on this computer, or a signed-in caller on the LAN when
+ * SWARM_REMOTE_TERMINAL=1 (bug V-20, execute part). Strict mode and SWARM_REQUIRE_LOGIN are
+ * enforced earlier, by the guard.
  * @type {import('express').RequestHandler}
  */
 function terminalGate(req, res, next) {
-  if (!req.session) {
-    res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Sign in to run code.' });
-    return;
-  }
-  if (!req.loopback && process.env.SWARM_REMOTE_TERMINAL !== '1') {
-    res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Running code is only available on the computer running Swarm IDE.' });
-    return;
-  }
-  next();
+  if (req.loopback || (process.env.SWARM_REMOTE_TERMINAL === '1' && req.session)) return next();
+  res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Running code is only available on the computer running Swarm IDE.' });
 }
 
 /**
