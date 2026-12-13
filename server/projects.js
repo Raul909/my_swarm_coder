@@ -3,6 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 const VectorStore = require('./vector/store');
 const logger = require('./logger');
+const { readJson, writeJsonAtomic, isCorrupt, acknowledgeCorrupt } = require('./utils/atomic-json');
+const { isSafeId, assertSafeId, resolveInside } = require('./utils/safe-id');
 
 // ─── Antigravity-style local workspaces ──────────────────────────────────────
 // A "project" is a local folder the user points us at. On creation we walk the tree and
@@ -54,21 +56,27 @@ class ProjectManager {
     if (!fs.existsSync(ROOT)) fs.mkdirSync(ROOT, { recursive: true });
   }
 
-  _projectDir(id) { return path.join(ROOT, id); }
+  // Ids become folder and file names: refuse anything but a plain id, and check the result stays under ROOT.
+  _projectDir(id) { return resolveInside(ROOT, assertSafeId(id, 'project id')); }
   _vectorsFile(id) { return path.join(this._projectDir(id), 'vectors.json'); }
   _chatsDir(id) { return path.join(this._projectDir(id), 'chats'); }
-  _chatFile(id, chatId) { return path.join(this._chatsDir(id), `${chatId}.json`); }
+  _chatFile(id, chatId) { return resolveInside(this._chatsDir(id), `${assertSafeId(chatId, 'chat id')}.json`); }
 
   _loadIndex() {
     try {
-      if (fs.existsSync(INDEX_FILE)) {
-        const arr = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8'));
-        for (const p of arr) {
-          if (p.index && p.index.status === 'indexing') p.index.status = 'ready';
-          this.projects.set(p.id, p);
-        }
-        logger.info('Projects: loaded index', { count: this.projects.size });
+      // A file that does not parse is copied to projects.json.bad and the app starts empty; the
+      // copy stays, so the next save does not destroy the old data (bug V-09).
+      const arr = readJson(INDEX_FILE, []);
+      if (isCorrupt(INDEX_FILE) && fs.existsSync(`${INDEX_FILE}.bad`)) {
+        logger.warn('Projects: index was unreadable, kept a copy', { file: `${INDEX_FILE}.bad` });
+        acknowledgeCorrupt(INDEX_FILE);
       }
+      for (const p of Array.isArray(arr) ? arr : []) {
+        if (!p || !isSafeId(p.id)) continue;
+        if (p.index && p.index.status === 'indexing') p.index.status = 'ready';
+        this.projects.set(p.id, p);
+      }
+      if (this.projects.size) logger.info('Projects: loaded index', { count: this.projects.size });
     } catch (e) {
       logger.warn('Projects: failed to load index', { error: e.message });
     }
@@ -77,7 +85,7 @@ class ProjectManager {
   _saveIndex() {
     try {
       this._ensureRoot();
-      fs.writeFileSync(INDEX_FILE, JSON.stringify(Array.from(this.projects.values()), null, 2), 'utf8');
+      writeJsonAtomic(INDEX_FILE, Array.from(this.projects.values()));
     } catch (e) {
       logger.error('Projects: failed to save index', { error: e.message });
     }
@@ -162,11 +170,14 @@ class ProjectManager {
     return this._public(meta);
   }
 
+  /** Remove a project and its state folder. False when there is no such project. */
   remove(id) {
+    if (!isSafeId(id) || !this.projects.has(id)) return false;
     this.projects.delete(id);
     this.stores.delete(id);
     try { fs.rmSync(this._projectDir(id), { recursive: true, force: true }); } catch (e) {}
     this._saveIndex();
+    return true;
   }
 
   _walk(dir, out, skipped) {
@@ -364,7 +375,7 @@ class ProjectManager {
   _saveChat(id, chat) {
     try {
       fs.mkdirSync(this._chatsDir(id), { recursive: true });
-      fs.writeFileSync(this._chatFile(id, chat.id), JSON.stringify(chat), 'utf8');
+      writeJsonAtomic(this._chatFile(id, chat.id), chat, { space: 0 });
     } catch (e) { logger.error('Projects: save chat failed', { id, chatId: chat.id, error: e.message }); }
   }
 
@@ -410,8 +421,10 @@ class ProjectManager {
     this._saveChat(id, chat);
   }
 
+  /** Delete one chat file. False when the id is not a plain id or the chat does not exist. */
   deleteChat(id, chatId) {
-    try { fs.unlinkSync(this._chatFile(id, chatId)); } catch (e) {}
+    if (!isSafeId(id) || !isSafeId(chatId)) return false;
+    try { fs.unlinkSync(this._chatFile(id, chatId)); return true; } catch (e) { return false; }
   }
 
   getStats() {

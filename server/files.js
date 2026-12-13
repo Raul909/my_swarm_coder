@@ -19,6 +19,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { isInsideReal } = require('./utils/safe-id');
 
 const IGNORED = new Set([
   'node_modules', 'bower_components', 'jspm_packages', 'vendor', 'Pods', 'dist', 'build', 'out',
@@ -67,11 +68,14 @@ function kindOf(name, isDir) {
   return KIND_BY_EXT.get(ext) || (ext ? `${ext.toUpperCase()} file` : 'File');
 }
 
-/** The absolute path for a project-relative one, or null if it would leave the project. */
+/**
+ * The absolute path for a project-relative one, or null if it would leave the project.
+ * Links are followed: a link inside the project that points outside it is refused (bug V-33).
+ */
 function resolveInside(root, rel = '') {
   const base = path.resolve(root);
   const full = path.resolve(base, String(rel || '.'));
-  if (full !== base && !full.startsWith(base + path.sep)) return null;
+  if (!isInsideReal(base, full)) return null;
   return full;
 }
 

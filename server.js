@@ -36,6 +36,8 @@ const account = require('./server/routes/account');
 const workbench = require('./server/routes/workbench');
 const terminals = require('./server/terminal/manager');
 const claudeAgents = require('./server/claude/agent');
+const { isSafeId, isInsideReal } = require('./server/utils/safe-id');
+const { asyncRoute, jsonErrorHandler, requireString, bodyObject, terminalGate, writeTextAtomic } = require('./server/utils/http');
 
 const app = express();
 const PORT = parseInt(process.env.PORT, 10) || 3000;
@@ -275,6 +277,7 @@ app.get('/api/session/:id', (req, res) => {
 });
 
 app.delete('/api/session/:id', (req, res) => {
+  if (!isSafeId(req.params.id)) return res.status(400).json({ success: false, error: 'Invalid session id', code: 'BAD_ID' });
   sessionManager.delete(req.params.id);
   res.json({ success: true });
 });
@@ -352,9 +355,11 @@ app.get('/api/health/switch', (req, res) => {
 });
 
 // Execute a code snippet and return stdout/stderr + rendered images (matplotlib etc.)
-app.post('/api/execute', async (req, res) => {
-  const { language, code } = req.body || {};
-  if (!code || !code.trim()) return res.status(400).json({ error: 'code is required' });
+// Same gate as the terminals, and a signed-in session (it runs code on this machine).
+app.post('/api/execute', terminalGate, asyncRoute(async (req, res) => {
+  const { language, code } = bodyObject(req);
+  if (typeof code !== 'string' || !code.trim()) return res.status(400).json({ error: 'code must be a non-empty string' });
+  if (language !== undefined && typeof language !== 'string') return res.status(400).json({ error: 'language must be a string' });
   try {
     const result = await codeExecutor.execute(language, code);
     res.json({ success: true, result });
@@ -362,7 +367,7 @@ app.post('/api/execute', async (req, res) => {
     logger.error('execute failed', { error: e.message });
     res.json({ success: false, error: e.message });
   }
-});
+}));
 
 // 11. Rate Limiter Stats
 app.get('/api/rate-limiter', (req, res) => {
@@ -783,12 +788,24 @@ app.get('/api/moa/stats', (req, res) => {
 });
 
 // ─── Projects & Chats (Antigravity-style local workspaces) ───────────────────
+// Project and chat ids become folder and file names: refuse anything but a plain id before any
+// route below sees it (bugs V-05, V-06).
+app.use('/api/projects/:id', (req, res, next) => {
+  if (!isSafeId(req.params.id)) return res.status(400).json({ success: false, error: 'Invalid project id', code: 'BAD_ID' });
+  next();
+});
+app.use('/api/projects/:id/chats/:chatId', (req, res, next) => {
+  if (!isSafeId(req.params.chatId)) return res.status(400).json({ success: false, error: 'Invalid chat id', code: 'BAD_ID' });
+  next();
+});
+
 app.get('/api/projects', (req, res) => {
   res.json({ success: true, projects: projectManager.list() });
 });
 
 app.post('/api/projects', (req, res) => {
-  const { name, folderPath } = req.body || {};
+  const { name, folderPath } = bodyObject(req);
+  if (name !== undefined && name !== null && typeof name !== 'string') return res.status(400).json({ success: false, error: 'name must be a string', code: 'BAD_FIELD' });
   try {
     const project = projectManager.create({ name, folderPath });
     res.json({ success: true, project });
@@ -805,14 +822,14 @@ app.get('/api/projects/:id', (req, res) => {
   res.json({ success: true, project: projectManager._public(project) });
 });
 
-app.post('/api/projects/:id/reindex', async (req, res) => {
+app.post('/api/projects/:id/reindex', asyncRoute(async (req, res) => {
   const project = await projectManager.reindex(req.params.id);
   if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
   res.json({ success: true, project });
-});
+}));
 
 app.delete('/api/projects/:id', (req, res) => {
-  projectManager.remove(req.params.id);
+  if (!projectManager.remove(req.params.id)) return res.status(404).json({ success: false, error: 'Project not found' });
   res.json({ success: true });
 });
 
@@ -828,7 +845,8 @@ function withProject(handler) {
     const project = projectManager.get(req.params.id);
     if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
     try { res.json({ success: true, ...(await handler(project.folderPath, req)) }); } catch (e) {
-      res.status(e.status || 500).json({ success: false, error: e.message });
+      if (!e.status) logger.error('Project file request failed', { error: e.message });
+      res.status(e.status || 500).json({ success: false, error: e.status ? e.message : 'Internal server error' });
     }
   };
 }
@@ -840,7 +858,7 @@ app.get('/api/projects/:id/find', withProject((root, req) => projectFiles.find(r
 // window on the machine running Swarm.
 app.post('/api/projects/:id/reveal', withProject(async (root, req) => {
   if (!req.loopback) throw Object.assign(new Error('Only available on the computer running Swarm.'), { status: 403 });
-  const full = projectFiles.resolveInside(root, (req.body || {}).path || '');
+  const full = projectFiles.resolveInside(root, requireString(bodyObject(req).path, 'path', { optional: true }));
   if (!full || !fs.existsSync(full)) throw Object.assign(new Error('Not found.'), { status: 404 });
   const { execFile } = require('child_process');
   if (process.platform === 'darwin') execFile('open', ['-R', full]);
@@ -849,102 +867,111 @@ app.post('/api/projects/:id/reveal', withProject(async (root, req) => {
   return {};
 }));
 
-// path.join alone doesn't stop an escape: a sibling dir like "<folder>-evil" still passes
-// a raw fullPath.startsWith(project.folderPath) check, since there's no separator between
-// them. Resolve both sides and require an exact match or a match followed by path.sep.
+// The path a request names, inside the project folder. A sibling folder like "<folder>-evil"
+// and a link inside the project that points outside it are both refused (bug V-33): the
+// deepest existing part of the path is resolved through links before it is compared.
 function resolveProjectPath(project, relPath) {
   const base = path.resolve(project.folderPath);
   const full = path.resolve(base, relPath);
-  if (full !== base && !full.startsWith(base + path.sep)) return null;
-  return full;
+  return isInsideReal(base, full) ? full : null;
+}
+
+// File times are whole milliseconds, as in server/files.js, so a client can send one back.
+const mtimeOf = (st) => Math.round(st.mtimeMs);
+
+// The project and a safe full path for a file route, or an answer already sent.
+function fileTarget(req, res, source) {
+  const project = projectManager.get(req.params.id);
+  if (!project) { res.status(404).json({ success: false, error: 'Project not found' }); return null; }
+  const relPath = requireString(source.path, 'path');
+  const fullPath = resolveProjectPath(project, relPath);
+  if (!fullPath) { res.status(403).json({ success: false, error: 'Access denied' }); return null; }
+  return { project, relPath, fullPath };
 }
 
 app.get('/api/projects/:id/file', (req, res) => {
-  const project = projectManager.get(req.params.id);
-  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
-  const relPath = req.query.path;
-  if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
-  const fullPath = resolveProjectPath(project, relPath);
-  if (!fullPath) return res.status(403).json({ success: false, error: 'Access denied' });
+  const t = fileTarget(req, res, req.query);
+  if (!t) return;
   try {
-    const content = fs.readFileSync(fullPath, 'utf8');
-    res.json({ success: true, path: relPath, content });
+    const content = fs.readFileSync(t.fullPath, 'utf8');
+    res.json({ success: true, path: t.relPath, content, mtime: mtimeOf(fs.statSync(t.fullPath)) });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(e.code === 'ENOENT' ? 404 : 500).json({ success: false, error: e.code === 'ENOENT' ? 'File not found' : 'Could not read the file' });
   }
 });
 
+// Save a file. `content` must be a string (a missing one used to empty the file). With
+// `baseMtime` (the mtime the editor loaded) a file that changed since then answers 409.
 app.put('/api/projects/:id/file', (req, res) => {
-  const project = projectManager.get(req.params.id);
-  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
-  const relPath = req.body.path;
-  if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
-  const fullPath = resolveProjectPath(project, relPath);
-  if (!fullPath) return res.status(403).json({ success: false, error: 'Access denied' });
+  const body = bodyObject(req);
+  const t = fileTarget(req, res, body);
+  if (!t) return;
+  if (typeof body.content !== 'string') return res.status(400).json({ success: false, error: 'content must be a string', code: 'BAD_FIELD' });
+  if (body.baseMtime !== undefined && body.baseMtime !== null && !Number.isFinite(body.baseMtime)) {
+    return res.status(400).json({ success: false, error: 'baseMtime must be a number', code: 'BAD_FIELD' });
+  }
   try {
-    fs.writeFileSync(fullPath, req.body.content || '', 'utf8');
-    res.json({ success: true });
+    let current = null;
+    try { current = mtimeOf(fs.statSync(t.fullPath)); } catch (e) { /* a new file */ }
+    if (body.baseMtime != null && current !== null && current !== Math.round(body.baseMtime)) {
+      return res.status(409).json({ success: false, error: 'The file changed on disk since you opened it', code: 'CONFLICT', mtime: current });
+    }
+    writeTextAtomic(t.fullPath, body.content);
+    res.json({ success: true, mtime: mtimeOf(fs.statSync(t.fullPath)) });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(e.code === 'ENOENT' ? 404 : 500).json({ success: false, error: e.code === 'ENOENT' ? 'Folder not found' : 'Could not save the file' });
   }
 });
 
 // Create a new file or directory (parents created as needed).
 app.post('/api/projects/:id/file', (req, res) => {
-  const project = projectManager.get(req.params.id);
-  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
-  const relPath = req.body.path;
-  if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
-  const fullPath = resolveProjectPath(project, relPath);
-  if (!fullPath) return res.status(403).json({ success: false, error: 'Access denied' });
-  if (fs.existsSync(fullPath)) return res.status(409).json({ success: false, error: 'Already exists' });
+  const body = bodyObject(req);
+  const t = fileTarget(req, res, body);
+  if (!t) return;
+  if (body.content !== undefined && typeof body.content !== 'string') return res.status(400).json({ success: false, error: 'content must be a string', code: 'BAD_FIELD' });
+  if (fs.existsSync(t.fullPath)) return res.status(409).json({ success: false, error: 'Already exists' });
   try {
-    if (req.body.isDir) {
-      fs.mkdirSync(fullPath, { recursive: true });
+    if (body.isDir) {
+      fs.mkdirSync(t.fullPath, { recursive: true });
     } else {
-      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-      fs.writeFileSync(fullPath, req.body.content || '', 'utf8');
+      fs.mkdirSync(path.dirname(t.fullPath), { recursive: true });
+      writeTextAtomic(t.fullPath, body.content || '');
     }
-    res.json({ success: true, path: relPath });
+    res.json({ success: true, path: t.relPath });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(500).json({ success: false, error: 'Could not create it' });
   }
 });
 
 // Rename or move a file/directory within the project.
 app.patch('/api/projects/:id/file', (req, res) => {
-  const project = projectManager.get(req.params.id);
-  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
-  const relPath = req.body.path;
-  const newRelPath = req.body.newPath;
-  if (!relPath || !newRelPath) return res.status(400).json({ success: false, error: 'path and newPath required' });
-  const fullPath = resolveProjectPath(project, relPath);
-  const newFullPath = resolveProjectPath(project, newRelPath);
-  if (!fullPath || !newFullPath) return res.status(403).json({ success: false, error: 'Access denied' });
+  const body = bodyObject(req);
+  const t = fileTarget(req, res, body);
+  if (!t) return;
+  const newRelPath = requireString(body.newPath, 'newPath');
+  const newFullPath = resolveProjectPath(t.project, newRelPath);
+  if (!newFullPath) return res.status(403).json({ success: false, error: 'Access denied' });
   if (fs.existsSync(newFullPath)) return res.status(409).json({ success: false, error: 'Target already exists' });
   try {
     fs.mkdirSync(path.dirname(newFullPath), { recursive: true });
-    fs.renameSync(fullPath, newFullPath);
+    fs.renameSync(t.fullPath, newFullPath);
     res.json({ success: true, path: newRelPath });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(e.code === 'ENOENT' ? 404 : 500).json({ success: false, error: e.code === 'ENOENT' ? 'File not found' : 'Could not rename it' });
   }
 });
 
 app.delete('/api/projects/:id/file', (req, res) => {
-  const project = projectManager.get(req.params.id);
-  if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
-  const relPath = req.query.path;
-  if (!relPath) return res.status(400).json({ success: false, error: 'File path required' });
-  const fullPath = resolveProjectPath(project, relPath);
-  if (!fullPath || fullPath === path.resolve(project.folderPath)) {
+  const t = fileTarget(req, res, req.query);
+  if (!t) return;
+  if (t.fullPath === path.resolve(t.project.folderPath)) {
     return res.status(403).json({ success: false, error: 'Access denied' });
   }
   try {
-    fs.rmSync(fullPath, { recursive: true, force: true });
+    fs.rmSync(t.fullPath, { recursive: true, force: true });
     res.json({ success: true });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    res.status(500).json({ success: false, error: 'Could not delete it' });
   }
 });
 
@@ -954,8 +981,10 @@ app.get('/api/projects/:id/chats', (req, res) => {
 });
 
 app.post('/api/projects/:id/chats', (req, res) => {
+  const title = bodyObject(req).title;
+  if (title !== undefined && title !== null && typeof title !== 'string') return res.status(400).json({ success: false, error: 'title must be a string', code: 'BAD_FIELD' });
   try {
-    const chat = projectManager.createChat(req.params.id, { title: (req.body || {}).title });
+    const chat = projectManager.createChat(req.params.id, { title });
     if (!chat) return res.status(404).json({ success: false, error: 'Project not found' });
     res.json({ success: true, chat });
   } catch (e) {
@@ -970,7 +999,9 @@ app.get('/api/projects/:id/chats/:chatId', (req, res) => {
 });
 
 app.patch('/api/projects/:id/chats/:chatId', (req, res) => {
-  const updated = projectManager.renameChat(req.params.id, req.params.chatId, (req.body || {}).title);
+  const title = bodyObject(req).title;
+  if (title !== undefined && title !== null && typeof title !== 'string') return res.status(400).json({ success: false, error: 'title must be a string', code: 'BAD_FIELD' });
+  const updated = projectManager.renameChat(req.params.id, req.params.chatId, title);
   if (!updated) return res.status(404).json({ success: false, error: 'Chat not found' });
   res.json({ success: true, chat: updated });
 });
@@ -981,7 +1012,7 @@ app.post('/api/projects/:id/chats/:chatId/clear', (req, res) => {
 });
 
 app.delete('/api/projects/:id/chats/:chatId', (req, res) => {
-  projectManager.deleteChat(req.params.id, req.params.chatId);
+  if (!projectManager.deleteChat(req.params.id, req.params.chatId)) return res.status(404).json({ success: false, error: 'Chat not found' });
   res.json({ success: true });
 });
 
@@ -1011,7 +1042,11 @@ app.get('/api/settings', (req, res) => {
 });
 
 app.put('/api/settings', (req, res) => {
-  const patch = req.body && typeof req.body === 'object' ? req.body : {};
+  const patch = bodyObject(req);
+  const outOfRange = settings.rangeErrors(patch);
+  if (Object.keys(outOfRange).length) {
+    return res.status(400).json({ success: false, error: 'A setting is out of range', code: 'OUT_OF_RANGE', applied: {}, rejected: outOfRange });
+  }
   const result = settings.set(patch);
   const rejectedKeys = Object.keys(result.rejected);
   res.status(rejectedKeys.length && !Object.keys(result.applied).length ? 400 : 200).json({
@@ -1126,7 +1161,7 @@ app.get('/api/runtime', (req, res) => {
 
 // Local model residency. GET reports what is resident and what this machine should be
 // running Ollama with; POST forces the eviction pass that pressure changes trigger.
-app.get('/api/ollama/residency', async (req, res) => {
+app.get('/api/ollama/residency', asyncRoute(async (req, res) => {
   const [loaded, installed] = await Promise.all([ollamaGovernor.loaded(), ollamaGovernor.installed()]);
   res.json({
     success: true,
@@ -1138,16 +1173,17 @@ app.get('/api/ollama/residency', async (req, res) => {
     governor: ollamaGovernor.stats(),
     recommendedCommand: ollamaGovernor.recommendedCommand(),
   });
-});
+}));
 
-app.post('/api/ollama/evict', async (req, res) => {
-  const { model } = req.body || {};
+app.post('/api/ollama/evict', asyncRoute(async (req, res) => {
+  const { model } = bodyObject(req);
+  if (model !== undefined && typeof model !== 'string') return res.status(400).json({ success: false, error: 'model must be a string', code: 'BAD_FIELD' });
   if (model) {
     const ok = await ollamaGovernor.evict(model, 'manual');
     return res.json({ success: ok, model });
   }
   res.json({ success: true, result: await ollamaGovernor.enforce('manual api call') });
-});
+}));
 
 
 // ─── Dispatch (Mobile Remote Task Queue) ─────────────────────────────────────
@@ -1232,6 +1268,9 @@ function lanAddress() {
   return null;
 }
 
+// Every error from a route above ends here as JSON, with no stack (bugs V-01, V-35).
+app.use(jsonErrorHandler);
+
 account.wire();
 ledger.load();
 providerRegistry.ensureLoaded();
@@ -1289,10 +1328,18 @@ function shutdown(signal) {
   try { claudeAgents.stopAll(); } catch (e) { /* best effort */ }
   try { hub.stopAll(); } catch (e) { /* best effort */ }
   try { ledger.flush(); } catch (e) { /* best effort */ }
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 3000).unref();
+  server.close(() => process.exit());
+  setTimeout(() => process.exit(), 3000).unref();
 }
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => shutdown(sig));
+// A throw that no route caught leaves the process in an unknown state: log it, flush, exit non-zero.
+for (const ev of ['uncaughtException', 'unhandledRejection']) {
+  process.on(ev, (err) => {
+    logger.error('Fatal: ' + ev, { error: err && err.message, stack: err && err.stack });
+    process.exitCode = 1;
+    shutdown(ev);
+  });
+}
 
 // When the desktop app embeds this server it passes its own pid. If that process goes
 // away — including a crash, which sends no signal — the server and its shells go too.
