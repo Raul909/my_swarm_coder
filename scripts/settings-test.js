@@ -137,12 +137,18 @@ async function main() {
 
     settings.set({ 'memory.execCeilingMb': 512 });
     const contain = mac.containmentFor('exec');
-    check('generated-code ceiling follows the setting', contain.ceilingMb === 512,
-      `${contain.memoryLimitMb}MB effective, jetsam band ${contain.jetsamBand}`);
     const wrapped = mac.wrapCommand('interactive', 'node', ['x.js'], { contain: 'exec' });
-    check('the ceiling reaches the actual spawn arguments',
-      wrapped.args.includes('-m') && wrapped.args[wrapped.args.indexOf('-m') + 1] === String(contain.memoryLimitMb),
-      wrapped.args.slice(0, 6).join(' '));
+    if (contain) {
+      check('generated-code ceiling follows the setting', contain.ceilingMb === 512,
+        `${contain.memoryLimitMb}MB effective, jetsam band ${contain.jetsamBand}`);
+      check('the ceiling reaches the actual spawn arguments',
+        wrapped.args.includes('-m') && wrapped.args[wrapped.args.indexOf('-m') + 1] === String(contain.memoryLimitMb),
+        wrapped.args.slice(0, 6).join(' '));
+    } else {
+      // Off macOS the kernel cannot enforce a ceiling, so none may be claimed.
+      check('no memory ceiling is claimed where the kernel cannot enforce one',
+        !mac.containmentSupported() && !(wrapped.args || []).includes('-m'), `${process.platform}: no containment`);
+    }
 
     settings.set({ 'cpu.backgroundQos': 'maintenance' });
     check('background QoS level is user-selectable', mac.qosFor('background') === 'maintenance',

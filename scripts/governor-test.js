@@ -81,7 +81,8 @@ check('thresholds follow the preset', runtime.FREE_ELEVATED === 30 && runtime.FR
   check('memory and cores come from this machine', m.totalGb > 0 && m.logicalCores === (os.availableParallelism ? os.availableParallelism() : os.cpus().length),
     `${m.chip || 'unknown chip'} · ${m.totalGb} GB · ${m.logicalCores} cores`);
   if (process.platform === 'darwin' && process.arch === 'arm64') {
-    check('Apple Silicon reports its real performance / efficiency split', hw.hybrid && m.performanceCores + m.efficiencyCores === m.logicalCores,
+    // A virtual Apple Silicon machine (GitHub's macOS runner) has no efficiency cores, so it is not hybrid.
+    check('Apple Silicon reports its real performance / efficiency split', hw.hybrid === (m.efficiencyCores > 0) && m.performanceCores + m.efficiencyCores === m.logicalCores,
       `${m.performanceCores}P + ${m.efficiencyCores}E`);
   } else {
     check('no invented efficiency cores off Apple Silicon', !m.hybrid && m.efficiencyCores === 0, `${m.logicalCores} cores`);
