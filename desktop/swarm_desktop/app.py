@@ -119,24 +119,24 @@ class DesktopApp:
     def boot(self) -> None:
         """Runs once the window exists: start (or reach) the server, then show the workbench."""
         try:
-            url = self.server.connect_to(self.server_url) if self.server_url else self.server.start()
+            self.server.connect_to(self.server_url) if self.server_url else self.server.start()
         except ServerError as e:
             self.window.load_html(failure(str(e)))
             if self.self_test:
                 self._finish({"ok": False, "error": str(e)})
             return
-        self.window.load_url(url)
+        self.window.load_url(self.server.launch_url())
         if self.self_test:
             self._run_self_test()
 
     def restart(self) -> None:
         self.window.load_html(splash())
         try:
-            url = self.server.restart()
+            self.server.restart()
         except ServerError as e:
             self.window.load_html(failure(str(e)))
             return
-        self.window.load_url(url)
+        self.window.load_url(self.server.launch_url())
 
     def js(self, code: str):
         try:

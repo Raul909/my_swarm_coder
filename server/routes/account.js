@@ -45,11 +45,15 @@ router.post('/auth/register', async (req, res) => {
   // Creating an account from another device would let anyone on the network claim the
   // server; the first account (and every other) is made on the machine itself.
   if (!req.loopback) return res.status(403).json({ success: false, error: 'Create accounts on the computer running Swarm IDE.' });
+  // In strict mode "loopback" alone proves nothing: a local program could register and walk in.
+  if (guard.requireLocalAuth() && !req.localTrusted && !req.session) {
+    return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Open Swarm IDE from its launch link to create an account.' });
+  }
   try {
     const { username, password, remember = true } = req.body || {};
     await accounts.register({ username, password });
     const out = await accounts.login({ username, password, remember, ip: 'local', agent: req.headers['user-agent'] });
-    res.setHeader('Set-Cookie', guard.cookieFor(out.token, out.maxAgeMs));
+    res.setHeader('Set-Cookie', guard.cookieFor(out.token, out.maxAgeMs, req));
     res.json({ success: true, user: out.user, token: out.token });
   } catch (e) { fail(res, e); }
 });
@@ -58,7 +62,7 @@ router.post('/auth/login', async (req, res) => {
   try {
     const { username, password, remember = false } = req.body || {};
     const out = await accounts.login({ username, password, remember, ip: req.socket.remoteAddress, agent: req.headers['user-agent'] });
-    res.setHeader('Set-Cookie', guard.cookieFor(out.token, out.maxAgeMs));
+    res.setHeader('Set-Cookie', guard.cookieFor(out.token, out.maxAgeMs, req));
     res.json({ success: true, user: out.user, token: out.token });
   } catch (e) { fail(res, e); }
 });
@@ -66,7 +70,7 @@ router.post('/auth/login', async (req, res) => {
 router.post('/auth/logout', (req, res) => {
   const token = guard.tokenFrom(req);
   if (token) accounts.logout(token);
-  res.setHeader('Set-Cookie', guard.clearCookie());
+  res.setHeader('Set-Cookie', guard.clearCookie(req));
   res.json({ success: true });
 });
 

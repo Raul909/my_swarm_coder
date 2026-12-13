@@ -25,6 +25,12 @@ const KDF = { N: 1 << 15, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
 const DEVICE_TTL_MS = 30 * 24 * 3600 * 1000;
 const SESSION_IDLE_MS = 7 * 24 * 3600 * 1000;
 const USERNAME_RX = /^[a-zA-Z0-9_.-]{3,32}$/;
+// Sign-in throttle. Each scrypt costs 32 MiB, so attempts are limited before it runs: per
+// name, per address (a loop over many names must not slip through), and in flight at once.
+const FAIL_WINDOW_MS = 15 * 60000;
+const FAIL_LIMIT = { user: 5, ip: 10, password: 5 };
+const MAX_TRACKED = 5000;
+const MAX_SCRYPT_INFLIGHT = 4;
 
 const b64 = (buf) => Buffer.from(buf).toString('base64');
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
@@ -58,7 +64,9 @@ class Accounts {
     this.devices = [];
     this.sessions = new Map();      // token → session
     this._attached = new Map();     // userId → live session count
-    this._failures = new Map();     // throttle key → { count, until }
+    this._failures = new Map();     // throttle key → { count, until, at }
+    this._scryptBusy = 0;           // password hashes running right now
+    this._registerQueue = Promise.resolve();
     this._loaded = false;
     this.onKeysChanged = null;      // (userId, keys[]) → void, set by the server
     this.onSignedOut = null;        // (userId) → void
@@ -75,6 +83,19 @@ class Accounts {
     const file = this._file(name);
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2), { mode: 0o600 });
     fs.renameSync(`${file}.tmp`, file);
+    this._lockDown();
+  }
+
+  /** Every file here holds key material: keep each one 600 however it got a looser mode (a backup restore, a copy). */
+  _lockDown() {
+    try {
+      for (const name of fs.readdirSync(this.dir)) {
+        const file = this._file(name);
+        if (fs.statSync(file).isFile() && (fs.statSync(file).mode & 0o777) !== 0o600) fs.chmodSync(file, 0o600);
+      }
+    } catch (e) {
+      logger.warn('Could not tighten account file modes', { error: e.message });
+    }
   }
 
   _load() {
@@ -96,29 +117,64 @@ class Accounts {
     return this.users.find((u) => u.username.toLowerCase() === k) || null;
   }
 
-  _throttle(key) {
-    const f = this._failures.get(key);
-    if (f && f.until > Date.now()) {
-      const err = new Error(`Too many attempts — try again in ${Math.ceil((f.until - Date.now()) / 1000)}s.`);
-      err.status = 429;
-      throw err;
+  /** Forget entries that expired, so the map cannot grow without bound. */
+  _prune() {
+    const now = Date.now();
+    for (const [k, f] of this._failures) if (f.until <= now && now - f.at > FAIL_WINDOW_MS) this._failures.delete(k);
+    // Still too many live entries (a flood of names): drop the oldest first.
+    for (const k of this._failures.keys()) {
+      if (this._failures.size <= MAX_TRACKED) break;
+      this._failures.delete(k);
     }
   }
 
-  _fail(key) {
-    const f = this._failures.get(key) || { count: 0, until: 0 };
-    f.count++;
-    if (f.count >= 5) f.until = Date.now() + Math.min(15 * 60000, 30000 * Math.pow(2, f.count - 5));
-    this._failures.set(key, f);
+  /** Throws 429 while any of the keys is locked out. Call before any password hash runs. */
+  _throttle(...keys) {
+    for (const key of keys) {
+      const f = this._failures.get(key);
+      if (f && f.until > Date.now()) {
+        const err = new Error(`Too many attempts — try again in ${Math.ceil((f.until - Date.now()) / 1000)}s.`);
+        err.status = 429;
+        throw err;
+      }
+    }
   }
 
-  async register({ username, password }) {
+  _fail(key, limit = FAIL_LIMIT.user) {
+    const now = Date.now();
+    let f = this._failures.get(key);
+    if (!f || now - f.at > FAIL_WINDOW_MS) f = { count: 0, until: 0, at: now };
+    f.count++;
+    f.at = now;
+    if (f.count >= limit) f.until = now + Math.min(FAIL_WINDOW_MS, 30000 * Math.pow(2, f.count - limit));
+    this._failures.delete(key);      // re-insert so the map stays ordered oldest → newest
+    this._failures.set(key, f);
+    this._prune();
+  }
+
+  /** Run one password hash, at most MAX_SCRYPT_INFLIGHT at a time; the rest are told to wait. */
+  async _hash(password, salt) {
+    if (this._scryptBusy >= MAX_SCRYPT_INFLIGHT) {
+      throw Object.assign(new Error('The server is busy checking passwords — try again in a moment.'), { status: 429 });
+    }
+    this._scryptBusy++;
+    try { return await scrypt(password, salt); } finally { this._scryptBusy--; }
+  }
+
+  /** One registration at a time, so two requests for the same name cannot both pass the "taken?" check. */
+  register(input) {
+    const run = this._registerQueue.then(() => this._register(input));
+    this._registerQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  async _register({ username, password }) {
     this._load();
     if (!USERNAME_RX.test(String(username || ''))) throw Object.assign(new Error('Username: 3–32 letters, numbers, dots, dashes or underscores.'), { status: 400 });
     if (typeof password !== 'string' || password.length < 8 || password.length > 256) throw Object.assign(new Error('Password must be at least 8 characters.'), { status: 400 });
     if (this._findUser(username)) throw Object.assign(new Error('That username is taken.'), { status: 409 });
     const salt = crypto.randomBytes(16);
-    const dk = await scrypt(password, salt);
+    const dk = await this._hash(password, salt);
     const user = {
       id: crypto.randomUUID(), username, createdAt: Date.now(),
       salt: b64(salt), kdf: { N: KDF.N, r: KDF.r, p: KDF.p }, verifier: sha256(dk.subarray(0, 32)),
@@ -133,14 +189,16 @@ class Accounts {
   async login({ username, password, remember = false, ip = '', agent = '' }) {
     this._load();
     const throttleKey = `${ip}|${String(username || '').toLowerCase()}`;
-    this._throttle(throttleKey);
+    const ipKey = `ip|${ip}`;
+    this._throttle(throttleKey, ipKey);
     const user = this._findUser(username);
     // Derive even for unknown users so response time does not reveal which names exist.
     const salt = user ? Buffer.from(user.salt, 'base64') : crypto.randomBytes(16);
-    const dk = await scrypt(String(password || ''), salt);
+    const dk = await this._hash(String(password || ''), salt);
     const ok = user && crypto.timingSafeEqual(Buffer.from(sha256(dk.subarray(0, 32))), Buffer.from(user.verifier));
     if (!ok) {
       this._fail(throttleKey);
+      this._fail(ipKey, FAIL_LIMIT.ip);
       throw Object.assign(new Error('Wrong username or password.'), { status: 401 });
     }
     this._failures.delete(throttleKey);
@@ -279,13 +337,17 @@ class Accounts {
     const user = this.users.find((u) => u.id === s.userId);
     if (!user) throw Object.assign(new Error('Account not found.'), { status: 404 });
     if (typeof next !== 'string' || next.length < 8) throw Object.assign(new Error('New password must be at least 8 characters.'), { status: 400 });
-    const dk = await scrypt(String(current || ''), Buffer.from(user.salt, 'base64'));
+    const throttleKey = `password|${user.id}`;
+    this._throttle(throttleKey);
+    const dk = await this._hash(String(current || ''), Buffer.from(user.salt, 'base64'));
     if (!crypto.timingSafeEqual(Buffer.from(sha256(dk.subarray(0, 32))), Buffer.from(user.verifier))) {
+      this._fail(throttleKey, FAIL_LIMIT.password);
       throw Object.assign(new Error('Current password is wrong.'), { status: 401 });
     }
+    this._failures.delete(throttleKey);
     const vault = this._vault(s);
     const salt = crypto.randomBytes(16);
-    const ndk = await scrypt(next, salt);
+    const ndk = await this._hash(next, salt);
     user.salt = b64(salt);
     user.verifier = sha256(ndk.subarray(0, 32));
     this._write('users.json', { version: 1, users: this.users });
