@@ -26,7 +26,7 @@ const gateway = require('../../server/llm/gateway');
 const { callLLM } = require('../../server/moa/llm-call');
 
 // Bugs whose fix has landed run as normal tests; the rest stay todo until their turn.
-const DONE_IDS = new Set(["C-01", "C-03", "C-04", "C-02", "C-06", "C-07", "C-08", "C-05", "C-15"]);
+const DONE_IDS = new Set(["C-01", "C-03", "C-04", "C-02", "C-06", "C-07", "C-08", "C-05", "C-15", "C-11", "V-09-vector", "V-09-vector-atomic", "V-27-registry"]);
 const t = (id, title, fn) => (DONE_IDS.has(id) ? fixed : bug)(id, title, fn);
 
 const MESSAGES = [{ role: 'user', content: 'hello' }];

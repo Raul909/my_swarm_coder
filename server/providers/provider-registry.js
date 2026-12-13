@@ -413,6 +413,8 @@ class ProviderRegistry {
       const name = `${prefix}_${nums.length ? Math.max(...nums) + 1 : 1}`;
       const sep = existing && !existing.endsWith('\n') ? '\n' : '';
       fs.appendFileSync(file, `${sep}${name}=${key}\n`, { encoding: 'utf8', mode: 0o600 });
+      // `mode` above applies only when the file is created; a file that was 644 stays 644.
+      fs.chmodSync(file, 0o600);
       return name;
     } catch (err) {
       logger.warn('Failed to persist key to .env', { error: err.message });

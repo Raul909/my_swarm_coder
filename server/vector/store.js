@@ -3,6 +3,7 @@ const path = require('path');
 const embedder = require('./embedder');
 const logger = require('../logger');
 const settings = require('../settings');
+const { readJson, isCorrupt } = require('../utils/atomic-json');
 
 // ─── File-persisted vector store ─────────────────────────────────────────────
 // One instance per corpus: the global knowledge base, or a single project's codebase
@@ -88,8 +89,10 @@ class VectorStore {
 
   _load() {
     try {
-      if (!fs.existsSync(this.filePath)) return;
-      const d = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      // readJson keeps a `.bad` copy of a file that does not parse and remembers the path, so
+      // _flush will not overwrite it with the empty index this constructor falls back to.
+      const d = readJson(this.filePath, null);
+      if (!d) return;
       this.documents = d.documents || [];
 
       if (d.format === FORMAT && typeof d.embeddings === 'string') {
@@ -143,6 +146,11 @@ class VectorStore {
   }
 
   _flush() {
+    if (isCorrupt(this.filePath)) {
+      logger.error('VectorStore: not saving, the index file is damaged (a .bad copy was kept)', { file: this.filePath });
+      this._dirty = false;
+      return;
+    }
     this._saving = true;
     this._dirty = false;
     let payload;
@@ -162,10 +170,21 @@ class VectorStore {
       logger.error('VectorStore: save failed', { file: this.filePath, error: e.message });
       return;
     }
-    fs.writeFile(this.filePath, payload, (err) => {
+    // Temp file in the same folder, then rename: a crash mid-write leaves the old index, never
+    // half of a new one.
+    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    const fail = (err) => {
       this._saving = false;
-      if (err) { logger.error('VectorStore: save failed', { file: this.filePath, error: err.message }); return; }
-      if (this._dirty) this._flush();
+      fs.unlink(tmp, () => {});
+      logger.error('VectorStore: save failed', { file: this.filePath, error: err.message });
+    };
+    fs.writeFile(tmp, payload, { mode: 0o600 }, (err) => {
+      if (err) { fail(err); return; }
+      fs.rename(tmp, this.filePath, (err2) => {
+        if (err2) { fail(err2); return; }
+        this._saving = false;
+        if (this._dirty) this._flush();
+      });
     });
   }
 
@@ -205,6 +224,9 @@ class VectorStore {
   async search(query, topK = 5) {
     if (this._count === 0) return [];
     const qv = await embedder.embed(query);
+    // Hash "mock" vectors are noise: every query would return K unrelated chunks that the
+    // prompt then presents as retrieved context. No embeddings model means no semantic hits.
+    if (embedder.mode === 'mock') return [];
 
     // Normalize the query once, then every row comparison is a bare dot product.
     const q = new Float32Array(this.dim);
@@ -212,7 +234,7 @@ class VectorStore {
     for (let k = 0; k < Math.min(this.dim, qv.length); k++) { q[k] = qv[k]; qs += qv[k] * qv[k]; }
     if (qs > 0) { const inv = 1 / Math.sqrt(qs); for (let k = 0; k < this.dim; k++) q[k] *= inv; }
 
-    const threshold = embedder.mode === 'mock' ? 0.0 : 0.15;
+    const threshold = 0.15;
     const K = Math.max(1, Math.min(topK, this._count));
 
     // Bounded top-K by insertion. Allocates two small arrays for the whole scan instead
