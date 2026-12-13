@@ -26,7 +26,7 @@ const gateway = require('../../server/llm/gateway');
 const { callLLM } = require('../../server/moa/llm-call');
 
 // Bugs whose fix has landed run as normal tests; the rest stay todo until their turn.
-const DONE_IDS = new Set(["C-01"]);
+const DONE_IDS = new Set(["C-01", "C-03", "C-04"]);
 const t = (id, title, fn) => (DONE_IDS.has(id) ? fixed : bug)(id, title, fn);
 
 const MESSAGES = [{ role: 'user', content: 'hello' }];
@@ -86,12 +86,18 @@ t('C-02', 'ten 400 answers do not mark a key dead', () => {
 
 t('C-03', 'a stream cut before [DONE] or finish_reason fails over instead of returning a full answer', async () => {
   const cut = (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(content('hel')); };
+  const cutEarly = (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(frame({ choices: [{ delta: { role: 'assistant' } }] })); };
   await withFakes({ fakeA: cut, fakeB: (req, res) => ok(res) }, async () => {
-    const a = registry.nextKey('fakeA');
     await assert.rejects(
-      streamChat({ provider: 'fakeA', account: a, model: 'm1', messages: MESSAGES, ttftBudgetMs: 3000 }),
-      (e) => e.statusCode === 502 && /ended|incomplete|cut/i.test(e.message),
+      streamChat({ provider: 'fakeA', account: registry.nextKey('fakeA'), model: 'm1', messages: MESSAGES, ttftBudgetMs: 3000 }),
+      (e) => e.statusCode === 502 && /before \[DONE\]|incomplete/i.test(e.message),
     );
+    // Text already went to the client, so the gateway cannot restart: it hands back what
+    // arrived, flagged partial, and never as a complete answer.
+    const res = await gateway.complete({ messages: MESSAGES, message: 'hello' });
+    assert.equal(res.partial, true);
+  });
+  await withFakes({ fakeA: cutEarly, fakeB: (req, res) => ok(res) }, async () => {
     const res = await gateway.complete({ messages: MESSAGES, message: 'hello' });
     assert.equal(res.text, 'ok text');
     assert.equal(res.provider, 'fakeB');

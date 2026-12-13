@@ -108,8 +108,9 @@ function streamChat(opts) {
 function attempt(opts, ep, withUsage) {
   const {
     provider, account, model, messages, temperature = 0.2, maxTokens = 4096,
-    signal, ttftBudgetMs = 9000, idleTimeoutMs, onToken, onReasoning,
+    signal, ttftBudgetMs = 9000, idleTimeoutMs, totalTimeoutMs, onToken, onReasoning,
   } = opts;
+  const totalMs = totalTimeoutMs || (ep.local ? 600000 : 300000);
 
   const body = {
     model: endpoints.wireModel(provider, model),
@@ -137,11 +138,17 @@ function attempt(opts, ep, withUsage) {
     let usage = null;
     let settled = false;
     let firstTokenTimer = null;
+    let totalTimer = null;
+    // A body that just stops is a cut stream, not an answer: it only counts as finished when
+    // the provider said so, with [DONE] or a finish_reason on a choice.
+    let sawDone = false;
+    let finishReason = null;
 
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(firstTokenTimer);
+      clearTimeout(totalTimer);
       if (signal) signal.removeEventListener('abort', onAbort);
       fn(value);
     };
@@ -176,6 +183,7 @@ function attempt(opts, ep, withUsage) {
             usageOptOut.add(provider);
             settled = true;
             clearTimeout(firstTokenTimer);
+            clearTimeout(totalTimer);
             if (signal) signal.removeEventListener('abort', onAbort);
             attempt(opts, ep, false).then(resolve, reject);
             return;
@@ -192,38 +200,50 @@ function attempt(opts, ep, withUsage) {
 
       let buf = '';
       res.setEncoding('utf8');
+      const handleLine = (line) => {
+        const t = line.trim();
+        if (!t.startsWith('data:')) return;
+        const data = t.slice(5).trim();
+        if (data === '[DONE]') { sawDone = true; return; }
+        if (!data) return;
+        let parsed;
+        try { parsed = JSON.parse(data); } catch (e) { return; }
+        if (parsed.error) {
+          finish(reject, makeError(`${ep.name} stream error: ${JSON.stringify(parsed.error).slice(0, 300)}`, {
+            statusCode: parsed.error.code && Number(parsed.error.code) >= 400 ? Number(parsed.error.code) : 502,
+            latencyMs: Date.now() - start,
+          }));
+          req.destroy();
+          return;
+        }
+        const choice = parsed.choices?.[0];
+        const delta = choice?.delta || {};
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        const r = delta.reasoning_content || delta.reasoning || '';
+        if (r) { markFirst(); reasoning += r; if (onReasoning) onReasoning(r); }
+        if (delta.content) splitter.push(delta.content);
+        const u = parsed.usage || parsed.x_groq?.usage || choice?.usage;
+        if (u) usage = normalizeUsage(u);
+      };
       res.on('data', (chunk) => {
         if (settled) return;
         buf += chunk;
         const lines = buf.split('\n');
         buf = lines.pop();
-        for (const line of lines) {
-          const t = line.trim();
-          if (!t.startsWith('data:')) continue;
-          const data = t.slice(5).trim();
-          if (!data || data === '[DONE]') continue;
-          let parsed;
-          try { parsed = JSON.parse(data); } catch (e) { continue; }
-          if (parsed.error) {
-            finish(reject, makeError(`${ep.name} stream error: ${JSON.stringify(parsed.error).slice(0, 300)}`, {
-              statusCode: parsed.error.code && Number(parsed.error.code) >= 400 ? Number(parsed.error.code) : 502,
-              latencyMs: Date.now() - start,
-            }));
-            req.destroy();
-            return;
-          }
-          const choice = parsed.choices?.[0];
-          const delta = choice?.delta || {};
-          const r = delta.reasoning_content || delta.reasoning || '';
-          if (r) { markFirst(); reasoning += r; if (onReasoning) onReasoning(r); }
-          if (delta.content) splitter.push(delta.content);
-          const u = parsed.usage || parsed.x_groq?.usage || choice?.usage;
-          if (u) usage = normalizeUsage(u);
-        }
+        for (const line of lines) handleLine(line);
       });
       res.on('end', () => {
+        if (settled) return;
+        if (buf) handleLine(buf);
+        if (settled) return;
         splitter.flush();
         const durationMs = Date.now() - start;
+        if (!sawDone && !finishReason) {
+          finish(reject, makeError(`${ep.name} stream ended before [DONE] or a finish_reason: the answer is incomplete`, {
+            statusCode: 502, latencyMs: durationMs,
+          }));
+          return;
+        }
         if (!usage) {
           usage = {
             promptTokens: estimateTokens(JSON.stringify(messages)),
@@ -236,11 +256,14 @@ function attempt(opts, ep, withUsage) {
         usage.totalTokens = usage.promptTokens + usage.completionTokens;
         const genSec = Math.max(0.05, (durationMs - (ttftMs || durationMs)) / 1000);
         finish(resolve, {
-          text, reasoning, usage, ttftMs: ttftMs || durationMs, durationMs,
+          text, reasoning, usage, ttftMs: ttftMs || durationMs, durationMs, finishReason,
           tps: Math.round(usage.completionTokens / genSec), model,
         });
       });
       res.on('error', (e) => finish(reject, makeError(e.message, { statusCode: 502, latencyMs: Date.now() - start })));
+      res.on('close', () => {
+        if (!res.complete) finish(reject, makeError(`${ep.name} closed the stream early`, { statusCode: 502, latencyMs: Date.now() - start }));
+      });
     });
 
     // First-token budget, scaled per provider by the caller from observed latency.
@@ -255,6 +278,13 @@ function attempt(opts, ep, withUsage) {
       req.destroy();
       finish(reject, makeError(`${ep.name} stream went idle`, { statusCode: 408, latencyMs: Date.now() - start }));
     });
+
+    // Whole-call limit, so a provider that keeps sending a byte now and then cannot hold a
+    // request open for ever (the idle timer above never fires for it).
+    totalTimer = setTimeout(() => {
+      req.destroy();
+      finish(reject, makeError(`${ep.name} did not finish within ${Math.round(totalMs / 1000)}s`, { statusCode: 408, latencyMs: Date.now() - start }));
+    }, totalMs);
 
     req.on('error', (e) => finish(reject, makeError(e.message, {
       statusCode: e.code === 'ECONNREFUSED' ? 503 : 502, latencyMs: Date.now() - start,
