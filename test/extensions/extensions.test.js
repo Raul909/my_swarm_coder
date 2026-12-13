@@ -16,8 +16,81 @@ const DATA = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'swarm-s5-')
 process.env.SWARM_DATA_DIR = DATA;
 after(() => fs.rmSync(DATA, { recursive: true, force: true }));
 
-bug('V-03', 'a tar that unpacks beyond the size cap is refused before extraction', () => {
-  pending('build a small tar whose entries sum past the cap, install it, expect refusal (extensions/index.js:290-309)');
+// ── V-03: what an archive unpacks to, and how big a clone may grow ──────────────
+const zlib = require('node:zlib');
+const MB = 1024 * 1024;
+
+/** A zip built in memory. `declared` makes an entry claim a size other than its real one. */
+function makeZip(entries) {
+  const locals = []; const centrals = []; let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name);
+    const comp = e.stored ? e.data : zlib.deflateRawSync(e.data);
+    const size = e.declared === undefined ? e.data.length : e.declared;
+    const crc = typeof zlib.crc32 === 'function' ? zlib.crc32(e.data) : 0;
+    const method = e.stored ? 0 : 8;
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(method, 8); lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(size, 22); lh.writeUInt16LE(name.length, 26);
+    locals.push(lh, name, comp);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(method, 10); ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(size, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(offset, 42);
+    centrals.push(ch, name);
+    offset += 30 + name.length + comp.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, end]);
+}
+
+const leftovers = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('swarm-ext-'));
+
+fixed('V-03', 'an archive that unpacks beyond the size cap is refused before extraction, and a clone is cut off at the cap', async () => {
+  const ext = require('../../server/extensions');
+  const refused = (buf, re) => assert.rejects(ext.installVsix(buf), (e) => e.status === 400 && re.test(e.message));
+
+  // a few KB of deflated zeros that unpack to 60 MB: the file itself is far under 50 MB
+  const bomb = makeZip([{ name: 'extension/big.bin', data: Buffer.alloc(60 * MB) }]);
+  assert.ok(bomb.length < MB, `the bomb should be tiny, is ${bomb.length}`);
+  await refused(bomb, /unpacks to more than 50 MB/);
+  // an entry that claims 10 bytes and holds 60 MB
+  await refused(makeZip([{ name: 'extension/big.bin', data: Buffer.alloc(60 * MB), declared: 10 }]), /larger than it says|does not match/);
+  // too many entries
+  const many = makeZip(Array.from({ length: 5001 }, (_, i) => ({ name: `extension/f${i}`, data: Buffer.alloc(0), stored: true })));
+  await refused(many, /5,000 files/);
+  // something that starts like a zip but is not one (a tar whose first name begins "PK\3\4")
+  const tar = Buffer.alloc(1024); tar.write('PK\x03\x04-not-a-zip', 0, 'latin1');
+  await refused(tar, /not a usable \.vsix/);
+  assert.deepEqual(leftovers(), [], 'nothing may be written before a refusal');
+
+  // a normal small extension still installs
+  const manifest = { id: 'acme.small', name: 'Small', contributes: { themes: [{ id: 'dusk', label: 'Dusk', colors: { bg: '#101010', text: '#eeeeee', accent: '#3366ff' } }] } };
+  const good = makeZip([{ name: 'extension/swarm-extension.json', data: Buffer.from(JSON.stringify(manifest)) }]);
+  assert.equal((await ext.installVsix(good)).id, 'acme.small');
+  ext.uninstall('acme.small');
+
+  // git clone: a fake `git` that keeps writing 8 MB files must be stopped at the cap
+  const bin = fs.mkdtempSync(path.join(DATA, 'fakebin-'));
+  fs.writeFileSync(path.join(bin, 'git'), `#!${process.execPath}
+const fs = require('fs'); const path = require('path');
+const dest = process.argv[process.argv.length - 1];
+fs.mkdirSync(dest, { recursive: true });
+const chunk = Buffer.alloc(8 * 1024 * 1024, 1);
+let i = 0;
+setInterval(() => { if (i < 60) fs.writeFileSync(path.join(dest, 'f' + i++), chunk); }, 50);
+`, { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
+  const started = Date.now();
+  try {
+    await assert.rejects(ext.installGit('https://example.invalid/big/repo'), (e) => e.status === 400 && /larger than 50 MB/.test(e.message));
+  } finally { process.env.PATH = oldPath; }
+  assert.ok(Date.now() - started < 20000, 'the clone should be stopped within seconds');
+  assert.deepEqual(leftovers(), [], 'the clone folder must be removed');
+  assert.equal(ext.list().some((x) => x.installed), false);
 });
 
 bug('V-09-custom', 'corrupt custom-agent and tools files are kept as .bad and not overwritten', () => {

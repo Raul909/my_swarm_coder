@@ -31,6 +31,7 @@ const paths = require('../paths');
 const logger = require('../logger');
 const vscode = require('./vscode');
 const { isShellInterpreter } = require('./safe-command');
+const { inspectZip } = require('./archive');
 
 const CATALOG_DIR = path.join(__dirname, 'catalog');
 const MANIFEST = 'swarm-extension.json';
@@ -281,6 +282,41 @@ function run(cmd, args, opts = {}) {
   });
 }
 
+/** Bytes under a folder (links not followed), counting stops once past `limit`. */
+function folderBytes(dir, limit) {
+  let bytes = 0;
+  const walk = (d) => {
+    let ents;
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of ents) {
+      if (bytes > limit) return;
+      const full = path.join(d, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else { try { bytes += fs.lstatSync(full).size; } catch (e) { /* removed meanwhile */ } }
+    }
+  };
+  walk(dir);
+  return bytes;
+}
+
+/** Like run(), but kills the command when `dir` grows past the limit (V-03: a clone has no size cap of its own). */
+function runCapped(cmd, args, dir, opts = {}, limit = MAX_BYTES) {
+  return new Promise((resolve, reject) => {
+    let tooBig = false;
+    const child = execFile(cmd, args, { timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, detached: process.platform !== 'win32', ...opts }, (err, stdout, stderr) => {
+      clearInterval(timer);
+      if (tooBig) reject(bad(`That repository is larger than ${Math.round(limit / 1048576)} MB, so it was not cloned.`));
+      else if (err) reject(Object.assign(err, { stderr: String(stderr || '') }));
+      else resolve(stdout);
+    });
+    const timer = setInterval(() => {
+      if (tooBig || folderBytes(dir, limit) <= limit) return;
+      tooBig = true;
+      try { if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch (e) { child.kill('SIGKILL'); }
+    }, 200);
+  });
+}
+
 const tmpDir = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), `swarm-ext-${prefix}-`));
 
 /** Install from a Git repository (https). Needs git on this computer. */
@@ -289,7 +325,8 @@ async function installGit(repo) {
   if (!/^https:\/\/[^\s]+$/i.test(u)) throw bad('Give the repository\'s https address, e.g. https://github.com/you/swarm-theme.');
   const tmp = tmpDir('git');
   try {
-    try { await run('git', ['clone', '--depth', '1', '--', u, path.join(tmp, 'repo')], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }); } catch (e) {
+    try { await runCapped('git', ['clone', '--depth', '1', '--', u, path.join(tmp, 'repo')], tmp, { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }); } catch (e) {
+      if (e.status) throw e;
       if (e.code === 'ENOENT') throw bad('Git is not installed on this computer. Install Git, or download the repository and install it from its folder.');
       throw bad(`Could not clone the repository: ${(e.stderr || e.message).trim().split('\n').pop()}`);
     }
@@ -301,6 +338,7 @@ async function installGit(repo) {
 async function installVsix(buffer, { source = 'vsix', from = null } = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 4 || buffer.readUInt32LE(0) !== 0x04034b50) throw bad('That is not a .vsix file (a .vsix is a zip archive).');
   if (buffer.length > MAX_BYTES) throw bad('That file is too large for an extension (over 50 MB).');
+  inspectZip(buffer, { maxBytes: MAX_BYTES, maxFiles: MAX_FILES }); // what it unpacks to, before anything is written
   const tmp = tmpDir('vsix');
   try {
     const file = path.join(tmp, 'ext.vsix');
@@ -396,5 +434,5 @@ module.exports = {
   list: () => list().map(describe), get: (id) => { const e = get(id); return e ? describe(e) : null; }, readme,
   themes, agents, skillDirs, tools,
   installCatalog, installFolder, installGit, installVsix, installOpenVsx, searchOpenVsx, setEnabled, uninstall,
-  validate, MANIFEST, _reset: () => { cache = null; catalogCache = null; },
+  validate, MANIFEST, _runCapped: runCapped, _reset: () => { cache = null; catalogCache = null; },
 };
