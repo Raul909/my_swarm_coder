@@ -1,3 +1,5 @@
+// @ts-nocheck
+// (untyped fake-server callbacks; the server modules this file loads are not typed yet)
 'use strict';
 
 // Slice S7: routing and providers. One test per confirmed bug id (todo until fixed).
@@ -11,18 +13,21 @@ const path = require('node:path');
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 's7-routing-'));
 process.env.SWARM_DATA_DIR = DATA;
 
+// Computed path on purpose: tsc follows literal require() calls into server/**, which is not typed yet.
+const load = (p) => require(require('node:path').join(__dirname, '..', '..', p));
+
 const assert = require('node:assert/strict');
 const { fixed } = require('../helpers/bug');
 const { startFake, register, ok, fail, frame, content, reasoning, DONE, after } = require('./fake-provider');
 
-const registry = require('../../server/providers/provider-registry');
-const breaker = require('../../server/routing/circuit-breaker');
-const lockout = require('../../server/routing/model-lockout');
-const engine = require('../../server/routing/engine');
-const router = require('../../server/provider-router');
-const { streamChat } = require('../../server/llm/stream');
-const gateway = require('../../server/llm/gateway');
-const { callLLM } = require('../../server/moa/llm-call');
+const registry = load('server/providers/provider-registry');
+const breaker = load('server/routing/circuit-breaker');
+const lockout = load('server/routing/model-lockout');
+const engine = load('server/routing/engine');
+const router = load('server/provider-router');
+const { streamChat } = load('server/llm/stream');
+const gateway = load('server/llm/gateway');
+const { callLLM } = load('server/moa/llm-call');
 
 const MESSAGES = [{ role: 'user', content: 'hello' }];
 const KEY = 'test-key-1';
@@ -138,7 +143,7 @@ fixed('C-05', 'the circuit breaker is consulted before an attempt', async () => 
 });
 
 fixed('C-06', 'tokens are not spent before the per-key refusal', () => {
-  const limiter = new (require('../../server/rate-limiter').constructor)();
+  const limiter = new (load('server/rate-limiter').constructor)();
   limiter.perKeyTokens.set('groq:test-key-1', { tokens: 0, lastRefill: Date.now() });
   const before = { global: limiter.buckets.global.tokens, groq: limiter.buckets.groq.tokens };
   for (let i = 0; i < 5; i++) assert.equal(limiter.canProceed('groq', 'test-key-1'), false);
@@ -195,8 +200,8 @@ fixed('C-09', 'there is one LLM transport, not two', () => {
 });
 
 fixed('C-11', 'the mock embedder returns no vector hits', async () => {
-  const embedder = require('../../server/vector/embedder');
-  const VectorStore = require('../../server/vector/store');
+  const embedder = load('server/vector/embedder');
+  const VectorStore = load('server/vector/store');
   const saved = { mode: embedder.mode, ready: embedder._ready };
   embedder.mode = 'mock'; embedder._ready = true;
   try {
@@ -209,7 +214,7 @@ fixed('C-11', 'the mock embedder returns no vector hits', async () => {
 });
 
 fixed('C-15', 'a fake OpenRouter key is not reported healthy', async () => {
-  const keyHealth = require('../../server/providers/key-health');
+  const keyHealth = load('server/providers/key-health');
   // Like OpenRouter: the model listing is public, only the key endpoint checks the key.
   const fake = await startFake((req, res) => {
     if (req.url === '/v1/models') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":[]}'); return; }
@@ -245,8 +250,8 @@ fixed('C-15', 'a fake OpenRouter key is not reported healthy', async () => {
 });
 
 fixed('V-09-vector', 'a corrupt vector store file is kept as .bad and not overwritten', async () => {
-  const embedder = require('../../server/vector/embedder');
-  const VectorStore = require('../../server/vector/store');
+  const embedder = load('server/vector/embedder');
+  const VectorStore = load('server/vector/store');
   const saved = { mode: embedder.mode, ready: embedder._ready };
   embedder.mode = 'mock'; embedder._ready = true;
   const file = path.join(DATA, 'vectors.json');
@@ -261,8 +266,8 @@ fixed('V-09-vector', 'a corrupt vector store file is kept as .bad and not overwr
 });
 
 fixed('V-09-vector-atomic', 'a healthy vector store is written through a temp file and rename', async () => {
-  const embedder = require('../../server/vector/embedder');
-  const VectorStore = require('../../server/vector/store');
+  const embedder = load('server/vector/embedder');
+  const VectorStore = load('server/vector/store');
   const saved = { mode: embedder.mode, ready: embedder._ready };
   embedder.mode = 'mock'; embedder._ready = true;
   const file = path.join(DATA, 'good-vectors.json');

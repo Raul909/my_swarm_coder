@@ -6,7 +6,11 @@
 // "test-key-1"; nothing here ever talks to a real provider.
 
 const http = require('node:http');
-const endpoints = require('../../server/providers/endpoints');
+// Computed path on purpose: tsc follows literal require() calls into server/**, which is not typed yet.
+/** @param {string} p @returns {any} */
+const load = (p) => require(require('node:path').join(__dirname, '..', '..', p));
+
+const endpoints = load('server/providers/endpoints');
 
 /** One SSE frame. @param {unknown} obj */
 const frame = (obj) => `data: ${JSON.stringify(obj)}\n\n`;
@@ -69,7 +73,7 @@ function register(name, port, extra = {}) {
     models: [{ id: 'm1', role: 'general', tier: 1, ctx: 32768 }, { id: 'm2', role: 'general', tier: 1, ctx: 32768 }],
     ...extra,
   };
-  const router = require('../../server/provider-router');
+  const router = load('server/provider-router');
   router.providers[name] = { name: `Fake ${name}`, capabilities: { vision: false }, status: 'healthy', latencyMs: 0, lastError: null, consecutiveFailures: 0 };
   return () => { delete endpoints.ENDPOINTS[name]; delete router.providers[name]; };
 }
