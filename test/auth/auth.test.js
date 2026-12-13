@@ -151,7 +151,8 @@ fixed('V-36', 'two parallel registers of one name: exactly one succeeds', () => 
 
 test('the failed-login table stays bounded and forgets old entries', () => {
   const os = require('node:os');
-  const { Accounts } = require('../../server/auth/accounts');
+  // Computed path on purpose: a literal require would make tsc follow it into server/**.
+  const { Accounts } = require(path.join(__dirname, '..', '..', 'server', 'auth', 'accounts'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-acc-'));
   try {
     const acc = new Accounts({ dir });
