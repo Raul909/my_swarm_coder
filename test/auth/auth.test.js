@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const WebSocket = require('ws');
-const { bug, pending } = require('../helpers/bug');
+const { bug, fixed, pending } = require('../helpers/bug');
 const { withServer } = require('../helpers/server');
 const { src, modeOf, walk, sleep } = require('../helpers/files');
 
@@ -24,7 +24,7 @@ async function register(srv, username) {
   return r.json.token;
 }
 
-bug('V-02', 'a broken cookie on a WebSocket handshake does not crash the server', () => withServer(async (srv) => {
+fixed('V-02', 'a broken cookie on a WebSocket handshake does not crash the server', () => withServer(async (srv) => {
   const id = 'a'.repeat(36);
   await new Promise((resolve) => {
     const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/terminal/${id}`, { headers: { Cookie: 'swarm_sid=%E0' } });
