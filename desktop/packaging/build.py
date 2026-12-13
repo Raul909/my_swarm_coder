@@ -208,7 +208,7 @@ def stage_model(node: Path, server: Path) -> None:
     cached = CACHE / "models"           # survives rebuilds; the server copy is staged fresh
     models = server / "models"
     script = (
-        "import('@xenova/transformers').then(async ({ env, pipeline }) => {"
+        "import('@huggingface/transformers').then(async ({ env, pipeline }) => {"
         "  env.cacheDir = process.argv[1];"
         f"  const embed = await pipeline('feature-extraction', '{MODEL}');"
         "  const out = await embed('hello world', { pooling: 'mean', normalize: true });"

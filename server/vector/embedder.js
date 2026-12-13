@@ -29,7 +29,7 @@ function embedThreads() {
 // Shared BGE embedder (Xenova/bge-small-en-v1.5, 384-dim). Loaded ONCE and reused by
 // every vector store — the global knowledge base AND each per-project codebase index —
 // so we never pay for the model twice. Falls back to a deterministic mock embedding when
-// @xenova/transformers is unavailable, keeping RAG functional (lower quality) offline.
+// @huggingface/transformers is unavailable, keeping RAG functional (lower quality) offline.
 // A single request embeds the SAME query text more than once: the project RAG search,
 // the knowledge-base search and the semantic response cache all call embed() with the
 // last user message. Measured at ~3ms each, serially, on the critical path before the
@@ -73,7 +73,10 @@ class Embedder {
       // on a 4P+6E Mac. Read when the model loads.
       this.threads = embedThreads();
       try {
-        const ort = require('onnxruntime-node');
+        // npm nests onnxruntime-node under @huggingface/transformers, so resolve the copy
+        // transformers.js itself loads: a top-level require would not find it.
+        const tjs = require('path').dirname(require.resolve('@huggingface/transformers'));
+        const ort = require(require.resolve('onnxruntime-node', { paths: [tjs] }));
         if (!ort.InferenceSession.__swarmThreads) {
           const create = ort.InferenceSession.create.bind(ort.InferenceSession);
           const threads = this.threads;
@@ -89,13 +92,15 @@ class Embedder {
           ort.InferenceSession.__swarmThreads = true;
         }
       } catch (e) { /* no native runtime: transformers falls back to wasm */ }
-      const { pipeline, env } = await import('@xenova/transformers');
+      const { pipeline, env } = await import('@huggingface/transformers');
       // In an installed app node_modules is read-only, so the model cache lives with the
       // rest of the user's data. A bundled copy (SWARM_MODEL_DIR) is read first, which
       // spares the ~33MB first-run download.
       if (process.env.SWARM_DATA_DIR) env.cacheDir = require('../paths').state('models');
       if (process.env.SWARM_MODEL_DIR) { env.localModelPath = process.env.SWARM_MODEL_DIR; env.allowLocalModels = true; }
-      this._pipe = await pipeline('feature-extraction', 'Xenova/bge-small-en-v1.5');
+      // q8 = onnx/model_quantized.onnx, the file @xenova/transformers loaded by default
+      // (quantized: true) and the one desktop builds bundle; v3+ defaults to fp32 on CPU.
+      this._pipe = await pipeline('feature-extraction', 'Xenova/bge-small-en-v1.5', { dtype: 'q8' });
       this.dim = 384;
       this.mode = 'bge';
       this._ready = true;
