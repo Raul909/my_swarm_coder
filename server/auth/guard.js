@@ -78,7 +78,7 @@ function isSecure(req) {
 
 /** decodeURIComponent throws on a stray `%`; a cookie header is untrusted, so keep it raw then. */
 function safeDecode(s) {
-  try { return decodeURIComponent(s); } catch (e) { return s; }
+  try { return decodeURIComponent(s); } catch { return s; }
 }
 
 function parseCookies(header) {
@@ -130,7 +130,7 @@ function inspect(req) {
 function swapLaunchSecret(req, res, info) {
   if (req.method !== 'GET' || !info.loopback || !req.url.includes(`${launch.PARAM}=`)) return false;
   let u;
-  try { u = new URL(req.url, 'http://local'); } catch (e) { return false; }
+  try { u = new URL(req.url, 'http://local'); } catch { return false; }
   const given = u.searchParams.get(launch.PARAM);
   if (given === null || !launch.matches(given)) return false;
   u.searchParams.delete(launch.PARAM);
@@ -179,14 +179,16 @@ function upgradeDenied(req, { allowRemote = false } = {}) {
   return null;
 }
 
-function cookieFor(token, maxAgeMs) {
+/** Session cookie. Pass `req` so it carries Secure when the browser reached us over TLS (V-24). */
+function cookieFor(token, maxAgeMs, req) {
   const parts = [`${COOKIE}=${encodeURIComponent(token)}`, 'Path=/', 'HttpOnly', 'SameSite=Strict'];
+  if (req && isSecure(req)) parts.push('Secure');
   if (maxAgeMs) parts.push(`Max-Age=${Math.floor(maxAgeMs / 1000)}`);
   return parts.join('; ');
 }
 
-function clearCookie() {
-  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+function clearCookie(req) {
+  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${req && isSecure(req) ? '; Secure' : ''}`;
 }
 
 module.exports = { middleware, upgradeDenied, inspect, hostOk, originOk, isLoopback, tokenFrom, cookieFor, clearCookie, allowedHosts, requireLogin, requireLocalAuth, COOKIE };

@@ -1,15 +1,15 @@
 'use strict';
 
-// Slice S3: sign-in and local trust. One test per confirmed bug id (todo until fixed).
+// Slice S3: sign-in and local trust. One test per confirmed bug id; all are fixed, so all must pass.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const WebSocket = require('ws');
 const { test } = require('node:test');
-const { bug, fixed, pending } = require('../helpers/bug');
+const { fixed } = require('../helpers/bug');
 const { withServer } = require('../helpers/server');
-const { src, modeOf, walk, sleep } = require('../helpers/files');
+const { modeOf, walk, sleep } = require('../helpers/files');
 
 const PASSWORD = 'correct horse battery staple';
 
@@ -98,11 +98,17 @@ test('default mode: a plain local request still works until strict becomes the d
   assert.equal(r.status, 200, r.text);
 }));
 
-bug('V-24', 'the session cookie carries Secure when the connection is TLS', () => {
-  assert.match(src('server/auth/guard.js'), /Secure/, 'cookieFor never adds Secure');
-});
+fixed('V-24', 'the session cookie carries Secure when the connection is TLS', () => withServer(async (srv) => {
+  // The server itself speaks plain HTTP; TLS is what a proxy on this machine reports with X-Forwarded-Proto.
+  const tls = await srv.request('POST', '/api/auth/register', { body: { username: 'dora', password: PASSWORD }, headers: { 'X-Forwarded-Proto': 'https' } });
+  assert.equal(tls.status, 200, tls.text);
+  assert.match(String(tls.headers.get('set-cookie')), /; Secure/);
+  const plain = await srv.request('POST', '/api/auth/login', { body: { username: 'dora', password: PASSWORD } });
+  assert.equal(plain.status, 200, plain.text);
+  assert.doesNotMatch(String(plain.headers.get('set-cookie')), /Secure/, 'plain http must not get a cookie the browser would drop');
+}));
 
-bug('V-25', 'repeated failed logins are rate limited before the password hash is computed', () => withServer(async (srv) => {
+fixed('V-25', 'repeated failed logins are rate limited before the password hash is computed', () => withServer(async (srv) => {
   const seen = [];
   for (let i = 0; i < 12; i++) {
     const r = await srv.request('POST', '/api/auth/login', { body: { username: 'nobody' + i, password: 'x'.repeat(12) } });
@@ -111,7 +117,7 @@ bug('V-25', 'repeated failed logins are rate limited before the password hash is
   assert.ok(seen.includes(429), 'no 429 in ' + seen.join(','));
 }));
 
-bug('V-27-account', 'account files stay mode 600 after they are rewritten', () => withServer(async (srv) => {
+fixed('V-27-account', 'account files stay mode 600 after they are rewritten', () => withServer(async (srv) => {
   await register(srv, 'alice');
   const files = walk(path.join(srv.dataDir, '.swarm', 'accounts'));
   assert.ok(files.length > 0, 'no account files written');
@@ -121,20 +127,20 @@ bug('V-27-account', 'account files stay mode 600 after they are rewritten', () =
   for (const f of walk(path.join(srv.dataDir, '.swarm', 'accounts'))) assert.equal(modeOf(f), '600', f);
 }));
 
-bug('V-32', 'changing a password is throttled like signing in', () => withServer(async (srv) => {
+fixed('V-32', 'changing a password is throttled like signing in', () => withServer(async (srv) => {
   const token = await register(srv, 'bob');
   const seen = [];
   for (let i = 0; i < 12; i++) {
     const r = await srv.request('POST', '/api/auth/password', {
       headers: { Cookie: 'swarm_sid=' + encodeURIComponent(token) },
-      body: { oldPassword: 'wrong-' + i, currentPassword: 'wrong-' + i, newPassword: 'another long passphrase 1' },
+      body: { current: 'wrong-' + i, next: 'another long passphrase 1' },   // the field names routes/account.js and public/js/auth.js use
     });
     seen.push(r.status);
   }
   assert.ok(seen.includes(429), 'no 429 in ' + seen.join(','));
 }));
 
-bug('V-36', 'two parallel registers of one name: exactly one succeeds', () => withServer(async (srv) => {
+fixed('V-36', 'two parallel registers of one name: exactly one succeeds', () => withServer(async (srv) => {
   const body = { username: 'carol', password: PASSWORD };
   const [a, b] = await Promise.all([
     srv.request('POST', '/api/auth/register', { body }),
@@ -143,5 +149,16 @@ bug('V-36', 'two parallel registers of one name: exactly one succeeds', () => wi
   assert.equal([a.status, b.status].filter((s) => s === 200).length, 1, `statuses ${a.status},${b.status}`);
 }));
 
-// Placeholder reference so the unused helper import stays meaningful for later slices.
-void pending;
+test('the failed-login table stays bounded and forgets old entries', () => {
+  const os = require('node:os');
+  const { Accounts } = require('../../server/auth/accounts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-acc-'));
+  try {
+    const acc = new Accounts({ dir });
+    for (let i = 0; i < 6000; i++) acc._fail(`1.2.3.4|name${i}`);
+    assert.ok(acc._failures.size <= 5000, 'size ' + acc._failures.size);
+    for (const f of acc._failures.values()) f.at -= 16 * 60000;   // everything is now older than the window
+    acc._fail('fresh');
+    assert.equal(acc._failures.size, 1, 'expired entries should have been dropped');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
