@@ -29,23 +29,26 @@ class SessionManager {
     return resolveInside(SESSIONS_DIR, `${id}.json`);
   }
 
-  getOrCreate(id, mode, model) {
+  // `owner` is the signed-in user's id, or null for the local user. A new session records it
+  // (bug V-26); who may open an existing one is decided by the caller (server.js).
+  getOrCreate(id, mode, model, owner) {
     if (id && this.sessions.has(id)) {
       const session = this.sessions.get(id);
       if (Date.now() - session.updatedAt > SESSION_TTL_MS) {
         this.delete(id);
-        return this._create(mode, model);
+        return this._create(mode, model, owner);
       }
       session.updatedAt = Date.now();
       return session;
     }
-    return this._create(mode, model);
+    return this._create(mode, model, owner);
   }
 
-  _create(mode, model) {
+  _create(mode, model, owner) {
     const id = crypto.randomUUID();
     const session = {
       id,
+      ...(owner ? { owner } : {}),
       createdAt: Date.now(),
       updatedAt: Date.now(),
       mode: mode || 'plan',
@@ -147,6 +150,7 @@ class SessionManager {
     st.dirty = false;
     const data = {
       id: session.id,
+      ...(session.owner ? { owner: session.owner } : {}),
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
       mode: session.mode,
@@ -171,6 +175,24 @@ class SessionManager {
         finish(renameErr);
       });
     });
+  }
+
+  /**
+   * Resolve when no session write is in flight or queued, or after `timeoutMs`. The shutdown
+   * path calls this so a quit right after a message does not lose it (bug V-10).
+   * @param {number} [timeoutMs]
+   * @returns {Promise<boolean>} true when everything reached the disk
+   */
+  async flush(timeoutMs = 2000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      for (const [id, st] of this._saveState) if (st.dirty && !st.saving) this._flushSession(id);
+      let busy = false;
+      for (const st of this._saveState.values()) if (st.saving || st.dirty) busy = true;
+      if (!busy) return true;
+      if (Date.now() > deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
   }
 
   _loadFromDisk() {

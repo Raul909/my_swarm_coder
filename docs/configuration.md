@@ -46,6 +46,7 @@ only.
 | `BIND_HOST` / `PORT` | `127.0.0.1` / `3000` | Where the server listens (`npm run dev:lan` sets `0.0.0.0`) |
 | `SWARM_DATA_DIR` | the checkout | Where state, accounts, `.env` and the usage ledger live |
 | `SWARM_REQUIRE_LOGIN` | off | `1` requires sign-in on this computer too |
+| `SWARM_REQUIRE_LOCAL_AUTH` | off | `1`: a request from this computer with no session (and no launch-link cookie) answers 401. The desktop app turns it on; it stays off for `npm start` so scripts like `bin/opencode-cli.js` keep working |
 | `SWARM_REMOTE_TERMINAL` | off | `1` allows signed-in LAN devices to open terminals |
 | `ROUTING_STRATEGY` | `auto` | Default strategy (see table above) |
 | `ROUTING_PRIORITY` | built-in order | Comma-separated provider order for `priority` |
