@@ -118,8 +118,67 @@ test('V-20-custom, extension manifest: an extension agent whose command is a she
   assert.equal(ext.validate(manifest('aider'), DATA).contributes.agents[0].command, 'aider');
 });
 
-bug('V-31', 'the scraper follows at most 5 redirects and never to a private or loopback host', () => {
-  pending('serve a 302 chain on 127.0.0.1 and call the fetcher, expect a refusal (moa/lead-scraper.js:145, agents/tools.js:60-67)');
+// ── V-31: redirects ──────────────────────────────────────────────────────────
+const http = require('node:http');
+
+/** Start a server on a free 127.0.0.1 port; `seen.connections` counts the sockets it accepted. */
+function listen(handler) {
+  return new Promise((resolve) => {
+    const seen = { connections: 0 };
+    const server = http.createServer(handler);
+    server.on('connection', () => { seen.connections++; });
+    server.listen(0, '127.0.0.1', () => {
+      const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+      resolve({ server, seen, port, base: `http://127.0.0.1:${port}`, origin: `127.0.0.1:${port}`, close: () => { server.closeAllConnections(); server.close(); } });
+    });
+  });
+}
+
+fixed('V-31', 'the scraper follows at most 5 redirects and never to a private or loopback host', async () => {
+  const scraper = require('../../server/moa/lead-scraper');
+  // site: a redirect chain /chain/N -> /chain/N-1 -> ... -> /chain/0 (200), and /go?to=X redirects to X.
+  const site = await listen((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const m = /^\/chain\/(\d+)$/.exec(u.pathname);
+    if (m && Number(m[1]) > 0) { res.writeHead(302, { Location: `/chain/${Number(m[1]) - 1}` }); return res.end(); }
+    if (m) { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<title>end of chain</title><p>arrived</p>'); }
+    if (u.pathname === '/go') { res.writeHead(302, { Location: u.searchParams.get('to') }); return res.end(); }
+    res.writeHead(404); return res.end();
+  });
+  // inside: a second loopback server the scraper has not been told to trust. Nothing may connect to it.
+  const inside = await listen((req, res) => { res.writeHead(200); res.end('secret'); });
+  const opts = { forceHttp: true, timeout: 3000, trustedOrigins: [site.origin] };
+  try {
+    const five = await scraper.scrape(`${site.base}/chain/5`, opts);
+    assert.equal(five.success, true, 'five redirects are allowed');
+    assert.match(five.text, /arrived/);
+
+    const six = await scraper.scrape(`${site.base}/chain/6`, opts);
+    assert.equal(six.success, false);
+    assert.match(six.error, /too many redirects/);
+
+    // a redirect into a private, loopback or link-local address is refused, before any connection
+    const targets = [
+      `${inside.base}/secret`, `http://localhost:${inside.port}/secret`, `http://[::1]:${inside.port}/secret`,
+      'http://169.254.169.254/latest/meta-data/', 'http://10.0.0.5/', 'http://192.168.1.1/', 'http://[::ffff:127.0.0.1]/', 'file:///etc/passwd',
+    ];
+    for (const to of targets) {
+      const r = await scraper.scrape(`${site.base}/go?to=${encodeURIComponent(to)}`, opts);
+      assert.equal(r.success, false, `${to} was followed`);
+      assert.match(r.error, /blocked/, `${to}: ${r.error}`);
+    }
+    assert.equal(inside.seen.connections, 0, 'nothing may connect to the private server');
+
+    // the first address is checked as well
+    const first = await scraper.scrape(`${inside.base}/secret`, { forceHttp: true, timeout: 3000 });
+    assert.equal(first.success, false);
+    assert.match(first.error, /blocked/);
+    assert.equal(inside.seen.connections, 0);
+
+    // a name that resolves to a private address is refused when it is looked up
+    const lookup = (name) => new Promise((resolve) => scraper._guardedLookup(name, {}, (err) => resolve(err)));
+    assert.equal((await lookup('localhost')).code, 'EBLOCKED');
+  } finally { site.close(); inside.close(); }
 });
 
 bug('V-37-aider', 'the aider catalog entry does not pass --yes-always in read-only mode', () => {

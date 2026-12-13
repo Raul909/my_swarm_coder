@@ -1,10 +1,52 @@
 const https = require('https');
 const http = require('http');
 const zlib = require('zlib');
+const dns = require('dns');
+const net = require('net');
 const logger = require('../logger');
 
 const CACHE_TTL = 5 * 60 * 1000;
 const BROWSER_IDLE_MS = 3 * 60 * 1000;
+const MAX_REDIRECTS = 5;
+
+// ── Where the scraper may go (V-31) ──────────────────────────────────────────
+// The address comes from a model or a search result, and a page can redirect anywhere, so every
+// hop is checked: only http(s), and never this computer, a private network or a link-local
+// address (cloud metadata lives at 169.254.169.254). Names are checked again when they are
+// resolved, so a name that points inside is refused before any connection is made.
+const PRIVATE = new net.BlockList();
+for (const [net4, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+  ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) PRIVATE.addSubnet(net4, bits, 'ipv4');
+for (const [net6, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96]]) PRIVATE.addSubnet(net6, bits, 'ipv6');
+
+/** @param {string} address an IP address, as text */
+function isPrivateAddress(address) {
+  const a = String(address).replace(/^\[|\]$/g, '').split('%')[0];
+  const family = net.isIP(a);
+  if (!family) return false;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(a); // an IPv4 address written as IPv6
+  if (mapped) return PRIVATE.check(mapped[1], 'ipv4');
+  return PRIVATE.check(a, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+/** @param {string} hostname as URL.hostname gives it (IPv6 in brackets) */
+function isPrivateHost(hostname) {
+  const h = String(hostname).toLowerCase().replace(/\.$/, '');
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  return isPrivateAddress(h);
+}
+
+/** dns.lookup that refuses an answer inside a private range, for http(s).get({ lookup }). */
+function guardedLookup(hostname, options, callback) {
+  dns.lookup(hostname, options, (err, address, family) => {
+    if (err) return callback(err);
+    const answers = Array.isArray(address) ? address : [{ address, family }];
+    if (answers.some((x) => isPrivateAddress(x.address))) {
+      return callback(Object.assign(new Error(`blocked: ${hostname} points to a private address`), { code: 'EBLOCKED' }));
+    }
+    return callback(null, address, family);
+  });
+}
 
 const STEALTH_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -75,7 +117,10 @@ class LeadScraper {
   }
 
   async scrape(url, options = {}) {
-    const { timeout = 15000, forceHttp = false } = options;
+    // trustedOrigins ('host:port') may be private: for tests that serve pages from 127.0.0.1. No caller passes it.
+    const { timeout = 15000, forceHttp = false, trustedOrigins = [] } = options;
+    const problem = this._hopProblem(url, trustedOrigins);
+    if (problem) return { success: false, error: problem, url };
     const cached = this._getCached(url);
     if (cached) return cached;
 
@@ -83,16 +128,27 @@ class LeadScraper {
     if (!forceHttp) await this._init();
     if (this._pwReady && !forceHttp) {
       this._touch();
-      result = await this._scrapeWithPlaywright(url, timeout);
+      result = await this._scrapeWithPlaywright(url, timeout, trustedOrigins);
     } else {
-      result = await this._scrapeWithHttp(url, timeout);
+      result = await this._scrapeWithHttp(url, timeout, { trustedOrigins });
     }
 
     if (result.success) this._setCache(url, result);
     return result;
   }
 
-  async _scrapeWithPlaywright(url, timeout) {
+  /** Why this address may not be fetched, or null. @param {string | URL} url @param {string[]} trusted */
+  _hopProblem(url, trusted = []) {
+    let u;
+    try { u = url instanceof URL ? url : new URL(url); } catch (e) { return 'invalid address'; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return `blocked: ${u.protocol} addresses are not fetched`;
+    const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+    if (trusted.includes(`${u.hostname}:${port}`)) return null;
+    if (isPrivateHost(u.hostname)) return `blocked: ${u.hostname} is a private or local address`;
+    return null;
+  }
+
+  async _scrapeWithPlaywright(url, timeout, trusted = []) {
     const context = await this._browser.newContext({
       userAgent: STEALTH_HEADERS['User-Agent'],
       viewport: { width: 1920, height: 1080 },
@@ -101,6 +157,24 @@ class LeadScraper {
     await context.addInitScript(() => {
       Object.defineProperty(navigator, 'webdriver', { get: () => false });
       Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+    });
+
+    // Chromium follows redirects by itself: check each request it makes, and refuse private ones.
+    const resolved = new Map();
+    await context.route('**/*', async (route) => {
+      const target = route.request().url();
+      let blocked = !!this._hopProblem(target, trusted);
+      if (!blocked) {
+        try {
+          const u = new URL(target);
+          if (!net.isIP(u.hostname.replace(/^\[|\]$/g, '')) && !trusted.includes(`${u.hostname}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`)) {
+            if (!resolved.has(u.hostname)) resolved.set(u.hostname, dns.promises.lookup(u.hostname, { all: true }).then((a) => a.some((x) => isPrivateAddress(x.address)), () => false));
+            blocked = await resolved.get(u.hostname);
+          }
+        } catch (e) { blocked = true; }
+      }
+      if (blocked) return route.abort('blockedbyclient');
+      return route.continue();
     });
 
     const page = await context.newPage();
@@ -133,17 +207,25 @@ class LeadScraper {
     } catch (e) {
       await context.close();
       logger.warn('Playwright scrape failed, HTTP fallback', { url, error: e.message });
-      return this._scrapeWithHttp(url, timeout);
+      return this._scrapeWithHttp(url, timeout, { trustedOrigins: trusted });
     }
   }
 
-  _scrapeWithHttp(url, timeout) {
+  _scrapeWithHttp(url, timeout, { hops = 0, trustedOrigins = [] } = {}) {
     return new Promise(resolve => {
-      const mod = url.startsWith('https') ? https : http;
-      const req = mod.get(url, { timeout, headers: STEALTH_HEADERS }, res => {
+      const problem = this._hopProblem(url, trustedOrigins);
+      if (problem) return resolve({ success: false, error: problem, url });
+      const u = new URL(url);
+      const mod = u.protocol === 'https:' ? https : http;
+      const trusted = trustedOrigins.includes(`${u.hostname}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`);
+      const req = mod.get(u, { timeout, headers: STEALTH_HEADERS, ...(trusted ? {} : { lookup: guardedLookup }) }, res => {
         const redirect = res.headers['location'];
         if (redirect && [301, 302, 303, 307, 308].includes(res.statusCode)) {
-          resolve(this.scrape(new URL(redirect, url).href, { timeout, forceHttp: true }));
+          res.resume();
+          if (hops >= MAX_REDIRECTS) return resolve({ success: false, error: `too many redirects (more than ${MAX_REDIRECTS})`, url });
+          let next;
+          try { next = new URL(redirect, u).href; } catch (e) { return resolve({ success: false, error: 'invalid redirect address', url }); }
+          resolve(this._scrapeWithHttp(next, timeout, { hops: hops + 1, trustedOrigins }));
           return;
         }
 
@@ -272,3 +354,6 @@ class LeadScraper {
 }
 
 module.exports = new LeadScraper();
+module.exports.isPrivateAddress = isPrivateAddress;
+module.exports.isPrivateHost = isPrivateHost;
+module.exports._guardedLookup = guardedLookup;
