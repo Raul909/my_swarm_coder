@@ -22,6 +22,7 @@ const path = require('path');
 const os = require('os');
 const { execFile } = require('child_process');
 const cli = require('../claude/cli');
+const { launch, commandNames } = require('../utils/launch');
 
 const PERMISSIONS = {
   plan: 'Plan only: read and propose, change nothing',
@@ -195,7 +196,7 @@ function which(name) {
   let found = null;
   if (path.isAbsolute(name)) found = fs.existsSync(name) ? name : null;
   else {
-    const names = process.platform === 'win32' ? [`${name}.cmd`, `${name}.exe`, name] : [name];
+    const names = commandNames(name);
     outer: for (const d of SEARCH_DIRS()) {
       for (const n of names) {
         const p = path.join(d, n);
@@ -209,7 +210,9 @@ function which(name) {
 
 function run(bin, args, timeout = 8000, allow = []) {
   return new Promise((resolve) => {
-    execFile(bin, args, { encoding: 'utf8', timeout, env: cli.cleanEnv(undefined, allow), windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+    let cmd;
+    try { cmd = launch(bin, args); } catch (e) { resolve(null); return; }
+    execFile(cmd.file, cmd.args, { encoding: 'utf8', timeout, env: cli.cleanEnv(undefined, allow), windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout) => resolve(err ? null : String(stdout || '')));
   });
 }

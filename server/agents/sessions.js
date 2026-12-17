@@ -23,6 +23,7 @@ const ledger = require('../usage/ledger');
 const registry = require('../providers/provider-registry');
 const { readJson, writeJsonAtomic } = require('../utils/atomic-json');
 const cli = require('../claude/cli');
+const { launch } = require('../utils/launch');
 const claudeAgents = require('../claude/agent');
 const defs = require('./cli-agents');
 const custom = require('./custom-store');
@@ -448,7 +449,9 @@ class AgentSessions {
       sessionId: def.resume === 'native' && s.lastAgent === s.agent ? s.native[s.agent] : null,
     });
     const env = { ...cli.cleanEnv(undefined, def.envAllow || []), ...(def.env ? def.env({ keyFor }) : {}) };
-    const proc = spawn(bin, args, {
+    let cmd;
+    try { cmd = launch(bin, args); } catch (e) { return Promise.reject(e); }
+    const proc = spawn(cmd.file, cmd.args, {
       cwd: s.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
     });
     const run = { proc, stopped: false };

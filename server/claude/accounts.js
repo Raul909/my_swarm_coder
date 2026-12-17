@@ -22,6 +22,7 @@ const { execFile } = require('child_process');
 const paths = require('../paths');
 const logger = require('../logger');
 const cli = require('./cli');
+const { launch } = require('../utils/launch');
 
 const STORE = () => paths.state('claude', 'accounts.json');
 const STATUS_TTL_MS = 60000;
@@ -82,7 +83,9 @@ class ClaudeAccounts {
     const bin = cli.claudeBin();
     if (!bin) return Promise.resolve({ loggedIn: false, error: 'Claude Code is not installed' });
     const pending = new Promise((resolve) => {
-      execFile(bin, ['auth', 'status', '--json'], { env: cli.cleanEnv(dir), timeout: 20000, maxBuffer: 1 << 20 }, (err, stdout) => {
+      let cmd;
+      try { cmd = launch(bin, ['auth', 'status', '--json']); } catch (e) { resolve({ loggedIn: false, error: e.message }); return; }
+      execFile(cmd.file, cmd.args, { env: cli.cleanEnv(dir), timeout: 20000, maxBuffer: 1 << 20 }, (err, stdout) => {
         let value;
         try {
           const j = JSON.parse(stdout);

@@ -15,6 +15,7 @@ const paths = require('../paths');
 const logger = require('../logger');
 const { readJson, writeJsonAtomic } = require('../utils/atomic-json');
 const cli = require('../claude/cli');
+const { launch } = require('../utils/launch');
 const defs = require('./cli-agents');
 
 const FILE = () => paths.state('tools.json');
@@ -116,10 +117,10 @@ async function start(id) {
   if (!t.command) throw Object.assign(new Error(`${t.name} is not running, and no start command is set. Start it yourself, then refresh.`), { status: 400 });
   const running = procs.get(id);
   if (running && running.exitCode === null) return { up: false, starting: true };
-  const bin = defs.which(t.command) || t.command;
+  const cmd = launch(defs.which(t.command) || t.command, t.args || []);
   paths.ensureDir(LOG_DIR(), 0o700);
   const log = fs.openSync(path.join(LOG_DIR(), `${id}.log`), 'a', 0o600);
-  const proc = spawn(bin, t.args || [], {
+  const proc = spawn(cmd.file, cmd.args, {
     cwd: t.cwd || undefined, env: cli.cleanEnv(), stdio: ['ignore', log, log],
     detached: process.platform !== 'win32', windowsHide: true,
   });

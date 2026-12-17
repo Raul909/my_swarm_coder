@@ -12,9 +12,11 @@
 // (exact usage, modelUsage, total_cost_usd, permission_denials).
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const logger = require('../logger');
+const { launch, commandNames } = require('../utils/launch');
 
 // Variables that tie a process to a parent Claude Code session. They are only present
 // when the IDE server itself was launched from inside Claude Code; passing them through
@@ -30,15 +32,15 @@ function claudeBin() {
   if (_bin !== undefined) return _bin;
   const candidates = [
     process.env.CLAUDE_BIN,
-    path.join(__dirname, '..', '..', 'node_modules', '.bin', 'claude'),
+    ...commandNames('claude').map((n) => path.join(__dirname, '..', '..', 'node_modules', '.bin', n)),
   ].filter(Boolean);
   for (const c of candidates) if (fs.existsSync(c)) return (_bin = c);
   // Resolve from PATH plus the usual install locations, which a GUI-launched app (the
   // desktop build) does not inherit from the user's shell profile.
-  const extra = ['/opt/homebrew/bin', '/usr/local/bin', path.join(process.env.HOME || '', '.local', 'bin'),
-    path.join(process.env.HOME || '', '.claude', 'local'), path.join(process.env.APPDATA || '', 'npm')];
+  const extra = ['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local', 'bin'),
+    path.join(os.homedir(), '.claude', 'local'), path.join(process.env.APPDATA || '', 'npm')];
   const dirs = [...(process.env.PATH || '').split(path.delimiter), ...extra].filter(Boolean);
-  const names = process.platform === 'win32' ? ['claude.cmd', 'claude.exe', 'claude'] : ['claude'];
+  const names = commandNames('claude');
   for (const d of dirs) {
     for (const n of names) {
       const p = path.join(d, n);
@@ -54,7 +56,8 @@ function version() {
   const bin = claudeBin();
   if (!bin) return (_version = null);
   try {
-    const out = execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 8000, env: cleanEnv(undefined, CLAUDE_ENV) });
+    const cmd = launch(bin, ['--version']);
+    const out = execFileSync(cmd.file, cmd.args, { encoding: 'utf8', timeout: 8000, env: cleanEnv(undefined, CLAUDE_ENV) });
     _version = (out.match(/\d+\.\d+\.\d+/) || [out.trim()])[0];
   } catch (e) {
     _version = null;
@@ -234,7 +237,9 @@ function run(args, { cwd, configDir, onEvent = () => {}, onRaw } = {}) {
     err.code = 'CLAUDE_MISSING';
     return { proc: null, done: Promise.reject(err) };
   }
-  const proc = spawn(bin, args, {
+  let cmd;
+  try { cmd = launch(bin, args); } catch (e) { return { proc: null, done: Promise.reject(e) }; }
+  const proc = spawn(cmd.file, cmd.args, {
     cwd: cwd || process.cwd(),
     env: cleanEnv(configDir, CLAUDE_ENV),
     stdio: ['ignore', 'pipe', 'pipe'],
