@@ -117,8 +117,8 @@ def prune(nm: Path, plat: str, arch: str) -> None:
                 shutil.rmtree(d)
         for helper in pty.rglob("spawn-helper"):
             helper.chmod(0o755)        # npm does not always keep the execute bit
-    ort = nm / "onnxruntime-node" / "bin" / "napi-v3"
-    if ort.is_dir():
+    # npm may nest these under the package that needs them, so look for them anywhere.
+    for ort in list(nm.rglob("onnxruntime-node/bin/napi-v*")):
         for d in ort.iterdir():
             if d.name != plat:
                 shutil.rmtree(d)
@@ -126,13 +126,11 @@ def prune(nm: Path, plat: str, arch: str) -> None:
                 for a in d.iterdir():
                     if a.name != arch:
                         shutil.rmtree(a)
-    # Browser-only builds: under Node, transformers.js runs from src/ on onnxruntime-node, and
-    # onnxruntime-web is imported (never run) through its ort-web.node.js entry.
-    shutil.rmtree(nm / "@xenova" / "transformers" / "dist", ignore_errors=True)
-    web = nm / "onnxruntime-web" / "dist"
-    if web.is_dir():
+    # Browser-only builds: under Node the search model runs on onnxruntime-node, and
+    # onnxruntime-web is imported (never run) through its ort.node entry.
+    for web in list(nm.rglob("onnxruntime-web/dist")):
         for p in web.iterdir():
-            if p.name != "ort-web.node.js":
+            if not p.name.startswith("ort.node."):
                 p.unlink() if p.is_file() else shutil.rmtree(p)
     removed = 0
     for p in list(nm.rglob("*")):
@@ -207,10 +205,11 @@ def stage_node(plat: str, arch: str, want: str | None) -> Path:
 def stage_model(node: Path, server: Path) -> None:
     cached = CACHE / "models"           # survives rebuilds; the server copy is staged fresh
     models = server / "models"
+    # q8 is the file the server loads (server/vector/embedder.js); the default is four times the size.
     script = (
         "import('@huggingface/transformers').then(async ({ env, pipeline }) => {"
         "  env.cacheDir = process.argv[1];"
-        f"  const embed = await pipeline('feature-extraction', '{MODEL}');"
+        f"  const embed = await pipeline('feature-extraction', '{MODEL}', {{ dtype: 'q8' }});"
         "  const out = await embed('hello world', { pooling: 'mean', normalize: true });"
         "  console.log('embedding dim', out.data.length);"
         "}).catch((e) => { console.error(e); process.exit(1); });"
