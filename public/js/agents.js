@@ -13,7 +13,10 @@ import { $, $$, h, icon, toast, menu, dialog, confirmDialog, renderMarkdown, dec
 import { setRouteStatus, setPage } from './layout.js';
 import { claudeAccounts, acctLabel, addAccount, noteRateLimit, onClaudeAccounts, loadAccounts } from './claude.js';
 
-const MODEL_CHOICES = { auto: { name: 'Auto', icon: 'zap' }, moa: { name: 'Multi-agent', icon: 'layers' } };
+const MODEL_CHOICES = {
+  auto: { name: 'Auto', icon: 'zap', hint: 'Swarm chooses an AI model for each message. Right for most questions.' },
+  moa: { name: 'Multi-agent', icon: 'layers', hint: 'Several models work on one request: one plans, others do the parts, one checks. Slower, for bigger tasks.' },
+};
 const PERMISSIONS = [['plan', 'Plan only'], ['edit', 'Edit files'], ['full', 'Full access']];
 
 let catalog = [];
@@ -60,6 +63,7 @@ export function selectAgent(id, { quiet = false } = {}) {
 function paintPicker() {
   const id = state.agent || 'auto';
   $('#agent-label').textContent = agentName(id);
+  $('#agent-picker').title = MODEL_CHOICES[id] ? `${agentName(id)}: ${MODEL_CHOICES[id].hint}` : `${agentName(id)} reads and edits files in your project folder.`;
   $('#agent-icon').replaceChildren();
   $('#agent-icon').innerHTML = `<use href="#i-${MODEL_CHOICES[id] ? MODEL_CHOICES[id].icon : 'bot'}"/>`;
   const agent = isAgent(id);
@@ -75,6 +79,7 @@ function paintPicker() {
 function paintAgentModels(id) {
   const a = agentInfo(id) || {};
   const sel = $('#model-select');
+  sel.title = `The model ${agentName(id)} uses`;
   const keep = storage.get(`agentModel.${id}`, null);
   const models = (a.models || []).filter((m) => m !== 'default');
   sel.replaceChildren(
@@ -97,8 +102,8 @@ function chosenModel(id) {
 function openPicker(anchor) {
   const items = [
     { header: 'Models' },
-    { label: 'Auto: the best model for each request', icon: 'zap', onclick: () => selectAgent('auto') },
-    { label: 'Multi-agent: plan, specialists, review', icon: 'layers', onclick: () => selectAgent('moa') },
+    { label: 'Auto: the best model for each request', icon: 'zap', hint: MODEL_CHOICES.auto.hint, onclick: () => selectAgent('auto') },
+    { label: 'Multi-agent: plan, specialists, review', icon: 'layers', hint: MODEL_CHOICES.moa.hint, onclick: () => selectAgent('moa') },
     'sep',
     { header: 'Coding agents (work in your project folder)' },
     ...catalog.map((a) => ({
@@ -264,7 +269,7 @@ let lastSpeaker = null;
 let turnUsage = null;
 let turnStart = 0;
 
-const short = (p) => (current && p && String(p).startsWith(`${current.cwd}/`) ? String(p).slice(current.cwd.length + 1) : p);
+const short = (p) => (current && p && [`${current.cwd}/`, `${current.cwd}\\`].some((d) => String(p).startsWith(d)) ? String(p).slice(current.cwd.length + 1) : p);
 
 function renderTranscript(events) {
   box().replaceChildren();

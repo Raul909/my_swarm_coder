@@ -12,6 +12,13 @@ let health = {};    // provider:id → { status, message, latencyMs }
 let skipped = {};   // provider → why the last check did not look at it (no key, Ollama not set up)
 
 let actionsHost = null;
+let wanted = null;  // { provider, value }: the box to open next (openKeyBox)
+
+/** Settings → API keys with one provider's box ready to paste into, and where to get a key. */
+export function openKeyBox(provider = 'groq', value = '') {
+  wanted = { provider, value };
+  emit('open-view', 'keys');
+}
 
 /** Settings → API keys: paints into #view-keys, with the "check all" button in the page header. */
 export function paintKeys(actions) {
@@ -108,6 +115,9 @@ function addForm(p) {
   return h('div', {}, form, msg);
 }
 
+// Providers with a free plan that needs no card.
+const FREE = new Set(['groq', 'gemini']);
+
 function providerCard(p, rows) {
   const ready = rows.filter((r) => r.status === 'ready').length;
   const body = [];
@@ -128,13 +138,15 @@ function providerCard(p, rows) {
       h('span', { class: 'grow meta' }, r.calls ? `${fmtInt(r.calls)} call${r.calls === 1 ? '' : 's'}${r.tokensUsed ? ` · ${fmtNum(r.tokensUsed)} tokens` : ''}` : r.label || ''),
       statusBadge({ ...r, provider: p.id }), rm));
   }
-  return h('div', { class: 'card prov-card' },
+  const open = wanted && wanted.provider === p.id;
+  return h('div', { class: `card prov-card${open ? ' wanted' : ''}` },
     h('div', { class: 'head' },
       h('span', { class: `dot ${rows.length ? (ready ? 'good' : 'crit') : ''}` }),
       h('span', { class: 'name' }, p.name),
       h('span', { class: 'grow muted', title: skipped[p.id] || null }, rows.length ? `${ready}/${rows.length} ready${rows.length > 1 ? ' · rotating' : ''}` : `no keys${skipped[p.id] ? ' · not checked' : ''}`),
       p.keyUrl ? h('a', { class: 'btn sm ghost', href: p.keyUrl, target: '_blank', rel: 'noopener' }, 'Get a key', icon('external', 'sm')) : null),
     body,
+    open && !rows.length && p.keyUrl ? h('p', { class: 'sub' }, '1. ', h('a', { href: p.keyUrl, target: '_blank', rel: 'noopener' }, `Get a ${FREE.has(p.id) ? 'free ' : ''}${p.name} key`), ' (sign in, then create a key). 2. Paste it here. 3. Press Save.') : null,
     addForm(p));
 }
 
@@ -167,6 +179,13 @@ function paint() {
     withKeys.length ? h('div', { class: 'provider-grid', style: { marginBottom: '16px' } }, withKeys.map((p) => providerCard(p, doc.accounts[p.id]))) : null,
     without.length ? h('h3', { class: 'section-sub' }, withKeys.length ? 'More providers' : 'Add a provider') : null,
     without.length ? h('div', { class: 'provider-grid' }, without.map((p) => providerCard(p, []))) : null].filter(Boolean));
+  const box = wanted && root.querySelector('.prov-card.wanted .add-key input');
+  if (box) {
+    box.value = wanted.value;
+    box.closest('.prov-card').scrollIntoView({ block: 'center' });
+    box.focus();
+    wanted = null;
+  }
 }
 
 export function initKeys() {

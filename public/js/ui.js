@@ -212,13 +212,13 @@ export async function promptDialog(title, { label = '', value = '', placeholder 
 }
 
 let openMenu = null;
-/** Context menu anchored to an element. items: [{ label, icon, onclick, danger } | 'sep' | { header }] */
+/** Context menu anchored to an element. items: [{ label, icon, onclick, danger, hint } | 'sep' | { header }] */
 export function menu(anchor, items) {
   if (openMenu) openMenu();
   const el = h('div', { class: 'menu', role: 'menu' }, items.map((it) => {
     if (it === 'sep') return h('div', { class: 'sep' });
     if (it.header) return h('div', { class: 'mh' }, it.header);
-    return h('button', { class: `mi ${it.danger ? 'danger' : ''}`, role: 'menuitem', onclick: () => { close(); it.onclick(); } },
+    return h('button', { class: `mi ${it.danger ? 'danger' : ''}`, role: 'menuitem', title: it.hint, onclick: () => { close(); it.onclick(); } },
       it.icon ? icon(it.icon, 'sm') : null, it.label);
   }));
   document.body.append(el);

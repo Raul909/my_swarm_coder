@@ -1,8 +1,9 @@
 // ─── Chat (Simple and Multi-agent) ───────────────────────────────────────────
 
 import { api, stream, state, emit, on, convoHeaders, activeProject } from './api.js';
-import { $, $$, h, icon, toast, renderMarkdown, decorateCode, fmtNum, fmtInt, fmtMs, fmtUsd, autosize, stickToBottom, storage } from './ui.js';
+import { $, $$, h, icon, toast, dialog, renderMarkdown, decorateCode, fmtNum, fmtInt, fmtMs, fmtUsd, autosize, stickToBottom, storage } from './ui.js';
 import { setRouteStatus, setSpeedStatus, setPage } from './layout.js';
+import { openKeyBox } from './keys.js';
 import { ensureChat, loadChats, showPreview, openFolder, newChat } from './workspace.js';
 import { isAgent, sendToAgent, stopAgent, agentBusy, agentContext, closeAgentSession, newAgentConversation, activeSkills, selectAgent } from './agents.js';
 
@@ -31,6 +32,7 @@ export async function loadModels() {
 export function fillModelSelect() {
   const sel = $('#model-select');
   const keep = storage.get('model', 'auto');
+  sel.title = 'Best model for the task: a quick model for easy questions, a stronger one for hard ones. Or choose one model to always use.';
   sel.replaceChildren(h('option', { value: 'auto' }, 'Best model for the task'));
   for (const p of state.models || []) {
     if (p.agent) continue;   // agents are in the picker, not here
@@ -48,21 +50,26 @@ function welcome() {
   const hasKeys = state.models.some((p) => p.id !== 'claude' && p.id !== 'ollama');
   const proj = activeProject();
   const cards = [];
-  if (!hasKeys) cards.push(card('key', 'Add an API key', 'Groq, Gemini, NVIDIA NIM and more. Stored on this computer, encrypted if you sign in.', () => emit('open-view', 'keys')));
+  if (!hasKeys) cards.push(card('key', 'Add an API key', 'Start here: a Groq key is free. It is stored on this computer, encrypted if you sign in.', () => openKeyBox('groq')));
   if (!proj) cards.push(card('folder-open', 'Open a project folder', 'Answers use your code, and coding agents can work in it.', openFolder));
   cards.push(card('bot', 'Hand it to a coding agent', 'Claude Code, OpenCode, Gemini CLI and others, in one conversation.', () => document.querySelector('#agent-picker').click()));
   if (cards.length < 3) cards.push(card('terminal', 'Open a terminal', 'A real shell in your project folder.', () => emit('toggle-terminal', true)));
-  const prompts = [
+  // Whole sentences that show what a good request looks like, and only ones that can work now.
+  const prompts = proj ? [
+    'What does this project do? Explain it in plain words.',
     'Explain how this project is structured and where to start reading.',
-    'Write a production-ready Express SSE endpoint with rate limiting.',
-    'Find likely bugs in the most recently changed file.',
+    'Find likely bugs in this project and show me how to fix the worst one.',
+  ] : [
+    'Explain what an API is, in plain words, with a small example.',
+    'Write a Python script that renames the photos in a folder by the date they were taken.',
+    'I get this error. What does it mean, and how do I fix it?\n\n(paste the error here)',
   ];
   return h('div', { class: 'column welcome', style: { marginTop: '6vh' } },
     h('h1', {}, proj ? `What should we build in ${proj.name}?` : 'What should we build?'),
     h('p', {}, 'Auto picks the model that fits each request: a fast one for quick questions, the strongest one you have for hard problems. If one is down, it moves to the next.'),
     h('div', { class: 'welcome-actions' }, cards),
     h('div', { class: 'prompt-list' },
-      prompts.map((p) => h('button', { class: 'btn ghost prompt', onclick: () => { $('#chat-input').value = p; $('#chat-input').dispatchEvent(new Event('input')); $('#chat-input').focus(); } }, icon('chat', 'sm'), p))));
+      prompts.map((p) => h('button', { class: 'btn ghost prompt', onclick: () => { $('#chat-input').value = p; $('#chat-input').dispatchEvent(new Event('input')); $('#chat-input').focus(); } }, icon('chat', 'sm'), p.split('\n')[0]))));
 }
 
 function card(ic, title, text, onclick) {
@@ -173,11 +180,43 @@ function setBusy(b) {
   paintSend(b);
 }
 
+/** A failed request, with the button that helps: get a key, or look at the ones there are. */
+function failed(ev) {
+  const action = ev.code === 'NO_PROVIDER' ? ['Add API key', () => openKeyBox('groq')]
+    : ev.code === 'KEYS_STOPPED' || ev.code === 'COOLING' ? ['Open API keys', () => emit('open-view', 'keys')] : null;
+  notice(ev.error, 'crit', action && h('button', { class: 'btn sm', onclick: action[1] }, icon('key', 'sm'), action[0]));
+}
+
+/**
+ * A key pasted into the message box never leaves this computer: nothing is sent or stored, and
+ * the key goes to the box it belongs in. True when the message was stopped.
+ */
+async function stopPastedKey(text) {
+  if (!/[\w-]{20}/.test(text)) return false;
+  // If this check fails the send does too, and the server looks again.
+  const d = await api('/api/keys/detect', { method: 'POST', body: { text } }).catch(() => ({}));
+  if (!d.found) return false;
+  const what = d.name ? `${d.name} API key` : 'API key';
+  const add = await dialog({
+    title: 'This looks like an API key',
+    body: `Your message contains what looks like ${/^[AO]/.test(what) ? 'an' : 'a'} ${what}, so it was not sent. Add it under Settings instead: there it stays on this computer, and no model gets to read it.`,
+    actions: [{ label: 'Edit message', value: false }, { label: 'Add it under Settings', value: true, primary: true }],
+  });
+  if (!add) { $('#chat-input').focus(); return true; }
+  const input = $('#chat-input');
+  input.value = text.replaceAll(d.key, '').trim();
+  input.dispatchEvent(new Event('input'));
+  if (d.provider) openKeyBox(d.provider, d.key); else emit('open-view', 'keys');
+  return true;
+}
+
 /** One composer for everything: the picker decides who gets the message. */
 async function send() {
   const input = $('#chat-input');
   const text = input.value.trim();
   if (!text || busy || agentBusy()) return;
+  if (await stopPastedKey(text)) return;
+  if (busy || agentBusy()) return;   // a second Enter while that was looked at
 
   if (isAgent(state.agent)) {
     // Reading a chat and picking an agent: the agent conversation starts with that chat.
@@ -270,8 +309,7 @@ async function runSimple(text) {
         if (ev.stats && ev.stats.promptTokens) updateContextMeter(ev.provider || route.provider, ev.model || route.model, ev.stats.promptTokens);
       } else if (ev.type === 'error' || ev.error) {
         a.el.remove();
-        const missing = ev.code === 'NO_PROVIDER';
-        notice(ev.error, 'crit', missing ? h('button', { class: 'btn sm', onclick: () => emit('open-view', 'keys') }, icon('key', 'sm'), 'Add API key') : null);
+        failed(ev);
         setRouteStatus({ text: 'Request failed', state: 'err' });
       }
     }, { signal: controller.signal, headers: convoHeaders() });
@@ -318,7 +356,7 @@ async function runMoa(text) {
         setRouteStatus({ provider: 'multi-agent', model: `${ev.taskCount || 0} tasks` });
       } else if (ev.type === 'moa_error') {
         status.remove();
-        notice(`Pipeline error: ${ev.error}`, 'crit');
+        failed(ev);
       }
     }, { signal: controller.signal, headers: convoHeaders() });
   } catch (e) {
