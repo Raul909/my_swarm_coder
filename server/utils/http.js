@@ -90,11 +90,11 @@ function terminalGate(req, res, next) {
 }
 
 /**
- * Write a text file through a temp file in the same folder, then rename. A crash leaves the
+ * Write a file through a temp file in the same folder, then rename. A crash leaves the
  * old text or the new, never half. A link is written through (the real file is replaced);
  * the old mode is kept.
  * @param {string} file
- * @param {string} text
+ * @param {string | Buffer} text  a Buffer when the text is not UTF-8 (server/utils/text-file.js)
  */
 function writeTextAtomic(file, text) {
   let target = file;

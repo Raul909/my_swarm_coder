@@ -76,6 +76,9 @@ const terminals = require('./server/terminal/manager');
 const claudeAgents = require('./server/claude/agent');
 const { isSafeId, isInsideReal } = require('./server/utils/safe-id');
 const { asyncRoute, jsonErrorHandler, requireString, bodyObject, terminalGate, writeTextAtomic } = require('./server/utils/http');
+const { resolveFolder, realFolder, folderError } = require('./server/utils/folder-path');
+const { decodeText, detectEncoding, encodeText } = require('./server/utils/text-file');
+const projectFiles = require('./server/files');
 
 const app = express();
 const PORT = parseInt(process.env.PORT, 10) || 3000;
@@ -221,6 +224,8 @@ function resolveConvo(req, mode, rawModel) {
   };
 }
 
+const RETRIEVAL_WAIT_MS = 3000;
+
 // RAG: retrieve relevant context from a project's indexed codebase + the global knowledge
 // base for a given message. Returns a self-labeled block ready to drop into a system prompt.
 async function gatherRetrievedContext(projectId, message, { code = 6, kb = 3 } = {}) {
@@ -236,7 +241,15 @@ async function gatherRetrievedContext(projectId, message, { code = 6, kb = 3 } =
     .then(() => moa.knowledge.search(message, kb))
     .catch(() => []);
 
-  const [hits, kbHits] = await Promise.all([codeSearch, kbSearch]);
+  // The embedding model loads in the background, and the first start downloads it. The answer
+  // does not wait for that: it goes out without search results, and the next one has them.
+  let timer;
+  const found = await Promise.race([
+    Promise.all([codeSearch, kbSearch]),
+    new Promise((resolve) => { timer = setTimeout(() => resolve([[], []]), RETRIEVAL_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+  const [hits, kbHits] = found;
 
   const parts = [];
   for (const h of hits) parts.push(`[code:${h.metadata?.file || 'code'}]\n${String(h.text).slice(0, 700)}`);
@@ -359,42 +372,41 @@ app.post('/api/chat/session/clear', (req, res) => {
 
 // ─── Native System Folder Picker & Browsing ──────────────────────────────────
 app.post('/api/system/pick-folder', (req, res) => {
-  // Uses macOS native osascript to open real Finder folder dialog
+  // Uses macOS native osascript to open real Finder folder dialog. Elsewhere the page shows its
+  // own folder list (GET /api/system/folders).
+  if (process.platform !== 'darwin') return res.status(501).json({ success: false, error: 'No system folder dialog here', code: 'UNSUPPORTED' });
   const cmd = `osascript -e 'POSIX path of (choose folder with prompt "Select a project folder for Swarm AI IDE")'`;
-  exec(cmd, (err, stdout) => {
-    if (err) {
-      return res.status(400).json({ success: false, error: 'Folder selection cancelled or unsupported' });
-    }
-    const cleanPath = (stdout || '').trim();
-    if (!cleanPath) {
-      return res.status(400).json({ success: false, error: 'No folder selected' });
-    }
-    res.json({ success: true, folderPath: cleanPath });
+  exec(cmd, (err, stdout, stderr) => {
+    // -128 is the Cancel button: an answer, not a failure.
+    if (err && /-128/.test(String(stderr))) return res.json({ success: true, cancelled: true, folderPath: null });
+    const folderPath = String(stdout || '').trim();
+    if (err || !folderPath) return res.status(400).json({ success: false, error: 'Could not open the folder dialog' });
+    res.json({ success: true, folderPath });
   });
 });
 
 app.get('/api/system/folders', (req, res) => {
   try {
-    const rawDir = req.query.dir || process.cwd();
-    const targetDir = path.resolve(rawDir.replace(/^~(?=$|\/)/, process.env.HOME || '~'));
-    if (!fs.existsSync(targetDir)) return res.status(404).json({ success: false, error: 'Directory not found' });
-
-    const entries = fs.readdirSync(targetDir, { withFileTypes: true });
-    const folders = entries
-      .filter(e => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules')
+    const home = require('os').homedir();
+    const targetDir = resolveFolder(req.query.dir || home);
+    const folders = fs.readdirSync(targetDir, { withFileTypes: true })
+      .filter(e => !e.name.startsWith('.') && e.name !== 'node_modules' && projectFiles.entryType(path.join(targetDir, e.name), e) === 'directory')
       .map(e => ({ name: e.name, path: path.join(targetDir, e.name) }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 
     res.json({
       success: true,
       cwd: process.cwd(),
-      home: process.env.HOME || '~',
+      home,
       currentDir: targetDir,
       parentDir: path.dirname(targetDir),
       folders,
+      // Windows has no folder above the drives, so the other drives are listed here.
+      drives: process.platform === 'win32' ? 'CDEFGHIJKLMNOPQRSTUVWXYZAB'.split('').map(d => `${d}:\\`).filter(d => fs.existsSync(d)) : [],
     });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    const status = e.code === 'NO_DIR' ? 404 : e.status || 500;
+    res.status(status).json({ success: false, error: e.status ? e.message : folderError(e), code: e.code });
   }
 });
 
@@ -509,7 +521,8 @@ app.post('/api/chat/stream', async (req, res) => {
 
   const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.simple;
   const memOwner = memoryOwner(req);
-  const globalContext = memoryPipeline.getContextHeader(mode, memOwner);
+  const project = convo.projectId ? projectManager.outline(convo.projectId) : '';
+  const globalContext = memoryPipeline.getContextHeader(mode, memOwner, { project });
   const cachedPlan = convo.getCachedPlan();
   const sessionContext = cachedPlan && mode === 'build'
     ? `\n- SESSION CACHED PLAN:\n${String(cachedPlan.planText || cachedPlan).substring(0, 1500)}` : '';
@@ -527,7 +540,7 @@ app.post('/api/chat/stream', async (req, res) => {
   const systemContent = `${sysPrompt}\n\n${globalContext}${sessionContext}${skillsBlock}${ragBlock}`;
   // The same prompt without the last-tasks line, for the cache key only. That line changes after
   // every reply, so a key that held it could never match a repeat (bug C-10).
-  const keyContent = `${sysPrompt}\n\n${memoryPipeline.getContextHeader(mode, memOwner, { recent: false })}${sessionContext}${skillsBlock}${ragBlock}`;
+  const keyContent = `${sysPrompt}\n\n${memoryPipeline.getContextHeader(mode, memOwner, { recent: false, project })}${sessionContext}${skillsBlock}${ragBlock}`;
 
   const convoHistory = convo.kind === 'none' ? (Array.isArray(history) ? history : []) : convo.getHistory();
   let cleanHistory = convoHistory.filter((h) => (h.role === 'user' || h.role === 'assistant') && (!h.mode || h.mode === mode));
@@ -654,7 +667,7 @@ app.post('/api/moa/stream', async (req, res) => {
   const convoHistory = convo.kind === 'project'
     ? convo.getHistory().filter(h => h.role === 'user' || h.role === 'assistant').slice(-8, -1)
     : history;
-  const memoryContext = memoryPipeline.getContextHeader('simple', memoryOwner(req));
+  const memoryContext = memoryPipeline.getContextHeader('simple', memoryOwner(req), { project: convo.projectId ? projectManager.outline(convo.projectId) : '' });
 
   // User model preference — lets MoA run on a chosen model (incl. a local Ollama model).
   // Always carries the speed flag ('quality' | 'fast') so agents route accordingly.
@@ -877,10 +890,10 @@ app.post('/api/projects', (req, res) => {
   const { name, folderPath } = bodyObject(req);
   if (name !== undefined && name !== null && typeof name !== 'string') return res.status(400).json({ success: false, error: 'name must be a string', code: 'BAD_FIELD' });
   try {
-    const project = projectManager.create({ name, folderPath, owner: ownerOf(req) });
+    const project = projectManager.create({ name, folderPath, owner: ownerOf(req), canReuse: (p) => canSee(p, req) });
     res.json({ success: true, project });
   } catch (e) {
-    const status = ['BAD_PATH', 'NO_DIR', 'NOT_DIR'].includes(e.code) ? 400 : 500;
+    const status = e.status || 500;
     logger.warn('Project create failed', { error: e.message });
     res.status(status).json({ success: false, error: e.message, code: e.code });
   }
@@ -892,11 +905,11 @@ app.get('/api/projects/:id', (req, res) => {
   res.json({ success: true, project: projectManager._public(project) });
 });
 
-app.post('/api/projects/:id/reindex', asyncRoute(async (req, res) => {
-  const project = await projectManager.reindex(req.params.id);
+app.post('/api/projects/:id/reindex', (req, res) => {
+  const project = projectManager.reindex(req.params.id);
   if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
   res.json({ success: true, project });
-}));
+});
 
 app.delete('/api/projects/:id', (req, res) => {
   if (!projectManager.remove(req.params.id)) return res.status(404).json({ success: false, error: 'Project not found' });
@@ -909,7 +922,6 @@ app.get('/api/projects/:id/tree', (req, res) => {
 });
 
 // The explorer: one folder at a time, with details (server/files.js).
-const projectFiles = require('./server/files');
 function withProject(handler) {
   return async (req, res) => {
     const project = projectManager.get(req.params.id);
@@ -928,11 +940,12 @@ app.get('/api/projects/:id/find', withProject((root, req) => projectFiles.find(r
 // window on the machine running Swarm.
 app.post('/api/projects/:id/reveal', withProject(async (root, req) => {
   if (!req.loopback) throw Object.assign(new Error('Only available on the computer running Swarm.'), { status: 403 });
-  const full = projectFiles.resolveInside(root, requireString(bodyObject(req).path, 'path', { optional: true }));
+  const full = projectFiles.resolveInside(root, requireString(bodyObject(req).path, 'path', { optional: true, allowEmpty: true }));
   if (!full || !fs.existsSync(full)) throw Object.assign(new Error('Not found.'), { status: 404 });
   const { execFile } = require('child_process');
   if (process.platform === 'darwin') execFile('open', ['-R', full]);
-  else if (process.platform === 'win32') execFile('explorer.exe', [`/select,${full}`]);
+  // Explorer reads its own command line and wants the quotes around the path only.
+  else if (process.platform === 'win32') execFile('explorer.exe', [`/select,"${full}"`], { windowsVerbatimArguments: true });
   else execFile('xdg-open', [fs.statSync(full).isDirectory() ? full : path.dirname(full)]);
   return {};
 }));
@@ -956,17 +969,36 @@ function fileTarget(req, res, source) {
   const relPath = requireString(source.path, 'path');
   const fullPath = resolveProjectPath(project, relPath);
   if (!fullPath) { res.status(403).json({ success: false, error: 'Access denied' }); return null; }
-  return { project, relPath, fullPath };
+  // `relPath` is the name every other route uses for this file ("./a//b.js" is "a/b.js").
+  return { project, relPath: projectFiles.toRel(project.folderPath, fullPath), fullPath };
 }
+
+// Windows takes "notes: today.txt" as a hidden stream of a file called "notes", and cannot open
+// names like "con" or "a." again. Refuse them before anything is written.
+function badFileName(relPath) {
+  if (process.platform !== 'win32') return null;
+  const bad = relPath.split('/').find((n) => /[<>:"|?*]|[. ]$/.test(n) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(n));
+  return bad ? `Windows does not allow the name "${bad}"` : null;
+}
+
+const MAX_EDIT_BYTES = 5 * 1024 * 1024;
 
 app.get('/api/projects/:id/file', (req, res) => {
   const t = fileTarget(req, res, req.query);
   if (!t) return;
   try {
-    const content = fs.readFileSync(t.fullPath, 'utf8');
-    res.json({ success: true, path: t.relPath, content, mtime: mtimeOf(fs.statSync(t.fullPath)) });
+    const st = fs.statSync(t.fullPath);
+    if (st.isDirectory()) return res.status(400).json({ success: false, error: 'That is a folder, not a file', code: 'IS_DIR' });
+    if (st.size > MAX_EDIT_BYTES) {
+      return res.status(413).json({ success: false, error: `This file is too large for the editor (${Math.round(st.size / 1048576)} MB, the limit is 5 MB)`, code: 'TOO_LARGE' });
+    }
+    const file = decodeText(fs.readFileSync(t.fullPath));
+    if (!file) return res.status(415).json({ success: false, error: 'This file is not text, so the editor cannot show it', code: 'BINARY' });
+    res.json({ success: true, path: t.relPath, content: file.text, encoding: file.encoding, mtime: mtimeOf(st) });
   } catch (e) {
-    res.status(e.code === 'ENOENT' ? 404 : 500).json({ success: false, error: e.code === 'ENOENT' ? 'File not found' : 'Could not read the file' });
+    const denied = e.code === 'EACCES' || e.code === 'EPERM';
+    res.status(e.code === 'ENOENT' ? 404 : denied ? 403 : 500)
+      .json({ success: false, error: e.code === 'ENOENT' ? 'File not found' : denied ? 'No permission to read this file' : 'Could not read the file' });
   }
 });
 
@@ -982,11 +1014,15 @@ app.put('/api/projects/:id/file', (req, res) => {
   }
   try {
     let current = null;
-    try { current = mtimeOf(fs.statSync(t.fullPath)); } catch (e) { /* a new file */ }
+    let encoding = null;
+    try {
+      current = mtimeOf(fs.statSync(t.fullPath));
+      encoding = detectEncoding(fs.readFileSync(t.fullPath));   // the file keeps the encoding it has
+    } catch (e) { /* a new file */ }
     if (body.baseMtime != null && current !== null && current !== Math.round(body.baseMtime)) {
       return res.status(409).json({ success: false, error: 'The file changed on disk since you opened it', code: 'CONFLICT', mtime: current });
     }
-    writeTextAtomic(t.fullPath, body.content);
+    writeTextAtomic(t.fullPath, encodeText(body.content, encoding || 'utf8'));
     res.json({ success: true, mtime: mtimeOf(fs.statSync(t.fullPath)) });
   } catch (e) {
     res.status(e.code === 'ENOENT' ? 404 : 500).json({ success: false, error: e.code === 'ENOENT' ? 'Folder not found' : 'Could not save the file' });
@@ -999,6 +1035,8 @@ app.post('/api/projects/:id/file', (req, res) => {
   const t = fileTarget(req, res, body);
   if (!t) return;
   if (body.content !== undefined && typeof body.content !== 'string') return res.status(400).json({ success: false, error: 'content must be a string', code: 'BAD_FIELD' });
+  const badName = badFileName(t.relPath);
+  if (badName) return res.status(400).json({ success: false, error: badName, code: 'BAD_NAME' });
   if (fs.existsSync(t.fullPath)) return res.status(409).json({ success: false, error: 'Already exists' });
   try {
     if (body.isDir) {
@@ -1018,10 +1056,14 @@ app.patch('/api/projects/:id/file', (req, res) => {
   const body = bodyObject(req);
   const t = fileTarget(req, res, body);
   if (!t) return;
-  const newRelPath = requireString(body.newPath, 'newPath');
-  const newFullPath = resolveProjectPath(t.project, newRelPath);
+  const newFullPath = resolveProjectPath(t.project, requireString(body.newPath, 'newPath'));
   if (!newFullPath) return res.status(403).json({ success: false, error: 'Access denied' });
-  if (fs.existsSync(newFullPath)) return res.status(409).json({ success: false, error: 'Target already exists' });
+  const newRelPath = projectFiles.toRel(t.project.folderPath, newFullPath);
+  const badName = badFileName(newRelPath);
+  if (badName) return res.status(400).json({ success: false, error: badName, code: 'BAD_NAME' });
+  // Where the disk ignores letter case, readme.md "exists" when README.md is renamed to it.
+  const caseOnly = t.fullPath !== newFullPath && t.fullPath.toLowerCase() === newFullPath.toLowerCase() && realFolder(t.fullPath) === realFolder(newFullPath);
+  if (fs.existsSync(newFullPath) && !caseOnly) return res.status(409).json({ success: false, error: 'Target already exists' });
   try {
     fs.mkdirSync(path.dirname(newFullPath), { recursive: true });
     fs.renameSync(t.fullPath, newFullPath);

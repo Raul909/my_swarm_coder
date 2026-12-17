@@ -20,6 +20,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const { isInsideReal } = require('./utils/safe-id');
+const { folderError } = require('./utils/folder-path');
 
 const IGNORED = new Set([
   'node_modules', 'bower_components', 'jspm_packages', 'vendor', 'Pods', 'dist', 'build', 'out',
@@ -80,13 +81,24 @@ function resolveInside(root, rel = '') {
 }
 
 const toRel = (root, full) => path.relative(path.resolve(root), full).split(path.sep).join('/');
+
+/**
+ * 'directory', 'file', 'link' or 'other'. On Windows a folder kept in OneDrive can be listed as
+ * a link although it is a plain folder or file, so a "link" is checked before it is left out.
+ */
+function entryType(full, ent) {
+  let e = ent;
+  if (ent.isSymbolicLink()) { try { e = fs.lstatSync(full); } catch (err) { return 'other'; } }
+  return e.isSymbolicLink() ? 'link' : e.isDirectory() ? 'directory' : e.isFile() ? 'file' : 'other';
+}
+
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
 function describe(root, dir, ent, { countChildren }) {
   const full = path.join(dir, ent.name);
   let st = null;
   try { st = fs.statSync(full); } catch (e) { /* a broken link */ }
-  const link = ent.isSymbolicLink();
+  const link = entryType(full, ent) === 'link';
   const isDir = st ? st.isDirectory() : ent.isDirectory();
   const out = {
     name: ent.name,
@@ -116,8 +128,7 @@ function listDir(root, rel = '') {
   if (!dir) throw bad('That path is outside the project.', 403);
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) {
-    throw bad(e.code === 'ENOENT' ? 'That folder no longer exists.' : e.code === 'ENOTDIR' ? 'That is a file, not a folder.' : e.message,
-      e.code === 'ENOENT' ? 404 : 400);
+    throw bad(folderError(e, dir), e.code === 'ENOENT' ? 404 : 400);
   }
   ents = ents.filter((e) => !EXCLUDED.has(e.name));
   const total = ents.length;
@@ -172,9 +183,9 @@ async function stat(root, rel) {
 
 /**
  * Walk a folder (breadth first, skipping ignored and excluded folders) within a time and
- * entry budget. `visit(full, dirent, rel)` is called for every entry; return false to stop.
+ * entry budget. `visit(full, type, rel, name)` is called for every entry; return false to stop.
  */
-async function walk(root, start, visit, { budgetMs = 1500, maxEntries = 30000, skip = () => false } = {}) {
+async function walk(root, start, visit, { budgetMs = 1500, maxEntries = 30000 } = {}) {
   const t0 = Date.now();
   const queue = [start];
   let seen = 0;
@@ -189,9 +200,10 @@ async function walk(root, start, visit, { budgetMs = 1500, maxEntries = 30000, s
       seen++;
       const full = path.join(dir, ent.name);
       const rel = toRel(root, full);
-      if (ent.isDirectory() && (IGNORED.has(ent.name) || skip(ent, rel))) { skipped.push(rel); continue; }
-      if (visit(full, ent, rel) === false) return { partial: true, skipped };
-      if (ent.isDirectory()) queue.push(full);
+      const type = entryType(full, ent);
+      if (type === 'directory' && IGNORED.has(ent.name)) { skipped.push(rel); continue; }
+      if (visit(full, type, rel, ent.name) === false) return { partial: true, skipped };
+      if (type === 'directory') queue.push(full);
     }
   }
   return { partial: false, skipped };
@@ -210,13 +222,13 @@ async function summary(root, rel = '') {
   let newest = null;
   const largest = [];
   const pending = [];
-  const res = await walk(root, start, (full, ent, r) => {
-    if (ent.isDirectory()) { folders++; return true; }
-    if (!ent.isFile()) return true;
+  const res = await walk(root, start, (full, type, r, name) => {
+    if (type === 'directory') { folders++; return true; }
+    if (type !== 'file') return true;
     files++;
     pending.push(fsp.stat(full).then((st) => {
       bytes += st.size;
-      const k = kindOf(ent.name, false);
+      const k = kindOf(name, false);
       const cur = kinds.get(k) || { kind: k, files: 0, bytes: 0 };
       cur.files++; cur.bytes += st.size;
       kinds.set(k, cur);
@@ -238,14 +250,16 @@ async function summary(root, rel = '') {
 
 /** Files and folders whose name contains the query (or whose path does, if it has a "/"). */
 async function find(root, query, { limit = 200 } = {}) {
-  const q = String(query || '').trim().toLowerCase();
+  // Paths are listed with "/"; on Windows people type "\\".
+  const q = String(query || '').trim().toLowerCase().replace(/\\/g, '/');
   if (!q) return { results: [], partial: false };
   const byPath = q.includes('/');
   const results = [];
-  const res = await walk(root, path.resolve(root), (full, ent, rel) => {
-    const hay = (byPath ? rel : ent.name).toLowerCase();
+  const res = await walk(root, path.resolve(root), (full, type, rel, name) => {
+    const hay = (byPath ? rel : name).toLowerCase();
     if (hay.includes(q)) {
-      results.push({ name: ent.name, path: rel, type: ent.isDirectory() ? 'directory' : 'file', kind: kindOf(ent.name, ent.isDirectory()) });
+      const isDir = type === 'directory';
+      results.push({ name, path: rel, type: isDir ? 'directory' : 'file', kind: kindOf(name, isDir) });
       if (results.length >= limit) return false;
     }
     return true;
@@ -256,4 +270,4 @@ async function find(root, query, { limit = 200 } = {}) {
   return { results, partial: res.partial };
 }
 
-module.exports = { listDir, stat, summary, find, resolveInside, kindOf, IGNORED, EXCLUDED };
+module.exports = { listDir, stat, summary, find, resolveInside, kindOf, entryType, toRel, IGNORED, EXCLUDED };

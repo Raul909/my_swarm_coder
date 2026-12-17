@@ -2,7 +2,11 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const VectorStore = require('./vector/store');
+const embedder = require('./vector/embedder');
 const logger = require('./logger');
+const { IGNORED, EXCLUDED, entryType, toRel } = require('./files');
+const { resolveFolder, realFolder, folderError } = require('./utils/folder-path');
+const { decodeText } = require('./utils/text-file');
 const { readJson, writeJsonAtomic, isCorrupt, acknowledgeCorrupt } = require('./utils/atomic-json');
 const { isSafeId, assertSafeId, resolveInside } = require('./utils/safe-id');
 
@@ -11,6 +15,9 @@ const { isSafeId, assertSafeId, resolveInside } = require('./utils/safe-id');
 // index its code/text files into a per-project vector store (BGE embeddings), giving the
 // MoA pipeline and Simple mode real codebase context. Each project holds many chats; each
 // chat keeps its own conversation history + cached plan, while sharing the project index.
+//
+// The index follows the folder: before each search the files that changed on disk are read
+// again and the ones that went away are dropped. One run at a time per project.
 
 const ROOT = require('./paths').state('projects');
 const INDEX_FILE = path.join(ROOT, 'projects.json');
@@ -19,35 +26,53 @@ const CODE_EXT = new Set([
   '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.go', '.rs', '.java', '.kt',
   '.c', '.h', '.cpp', '.hpp', '.cc', '.cs', '.php', '.swift', '.m', '.mm', '.scala', '.sh',
   '.bash', '.zsh', '.sql', '.html', '.htm', '.css', '.scss', '.sass', '.less', '.vue',
-  '.svelte', '.json', '.jsonc', '.yaml', '.yml', '.toml', '.ini', '.env', '.md', '.mdx',
+  '.svelte', '.json', '.jsonc', '.yaml', '.yml', '.toml', '.ini', '.md', '.mdx',
   '.txt', '.rst', '.xml', '.gradle', '.tf', '.lua', '.r', '.dart', '.ex', '.exs', '.clj',
-  '.astro', '.proto', '.graphql', '.prisma',
+  '.astro', '.proto', '.graphql', '.prisma', '.mts', '.cts', '.pyi', '.kts', '.cxx', '.hh', '.gql',
+  '.ps1', '.psm1', '.bat', '.cmd', '.vb', '.fs', '.csproj', '.sln', '.razor', '.cshtml',
 ]);
 const BASENAME_ALLOW = new Set([
-  'Dockerfile', 'Makefile', 'README', 'LICENSE', '.gitignore', '.env', '.env.local', '.env.example',
+  'Dockerfile', 'Makefile', 'README', 'LICENSE', '.gitignore',
   'package.json', 'package-lock.json', 'tsconfig.json', 'jsconfig.json', 'Cargo.toml', 'pyproject.toml',
   'go.mod', 'go.sum', 'Gemfile', 'requirements.txt', 'docker-compose.yml', 'docker-compose.yaml',
 ]);
 
-const IGNORE_DIRS = new Set([
-  'node_modules', '.git', '.svn', '.hg', 'dist', 'build', 'out', '.next', '.nuxt', '.cache',
-  'coverage', '.venv', 'venv', 'env', '__pycache__', '.pytest_cache', 'vendor', 'target',
-  '.idea', '.vscode', '.gradle', '.swarm', '.terraform', 'bower_components', '.parcel-cache',
-  '.turbo', 'tmp', 'logs', '.DS_Store', '.mypy_cache', '.expo', 'Pods',
-]);
+// What the explorer shows dimmed, plus folders of scratch files. A Python virtual environment
+// is recognised by its pyvenv.cfg, whatever it is called: a plain `env/` folder is code.
+const IGNORE_DIRS = new Set([...IGNORED, ...EXCLUDED, 'tmp', 'logs']);
+// The dot folders that hold project code; the others are tool state.
+const DOT_DIRS = new Set(['.github', '.gitlab', '.circleci', '.husky', '.storybook', '.devcontainer']);
+
+// Files that hold keys and passwords. What is indexed is sent to model providers with a
+// question, so these are never read. A template (.env.example) is fine.
+const SECRET_FILE = /^\.env(\.|$)|\.env$|^(credentials|secrets?|service[-_]?account[\w-]*)\.(json|ya?ml|toml|ini|txt)$/i;
+const TEMPLATE_FILE = /\.(example|sample|template|dist)$/i;
+const isSecretFile = (name) => SECRET_FILE.test(name) && !TEMPLATE_FILE.test(name);
+
+// When a folder has more files than fit, code is read first, then docs and settings, then data.
+const DOC_EXT = new Set(['.md', '.mdx', '.rst', '.yaml', '.yml', '.toml', '.css', '.scss', '.sass', '.less']);
+const DATA_EXT = new Set(['.json', '.jsonc', '.txt', '.xml', '.ini']);
+const MANIFESTS = new Set(['package.json', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'Gemfile', 'pubspec.yaml', 'README.md', 'README']);
 
 const MAX_FILE_BYTES = 220 * 1024;   // skip large/generated files
-const MAX_FILES = 800;               // cap files walked/indexed per project
+const MAX_FILES = 800;               // cap files indexed per project
+const MAX_SCAN = 60000;              // cap entries looked at per project
 const MAX_CHUNKS = 5000;             // cap chunks embedded per project
+const MAX_MEMORIES = 500;            // room for remembered answers next to the code
+const RECHECK_MS = 250;              // searches of one request share one look at the folder
 const CHUNK_SIZE = 1400;
 const CHUNK_OVERLAP = 200;
 const MAX_CHATS_PER_PROJECT = 100;
 const MAX_CHAT_HISTORY = 100;
 
+const isCode = (doc) => !!doc.metadata && doc.metadata.source === 'codebase';
+
 class ProjectManager {
   constructor() {
     this.projects = new Map(); // id -> meta
     this.stores = new Map();   // id -> VectorStore
+    this.runs = new Map();     // id -> the index run in progress
+    this.checked = new Map();  // id -> when the folder was last compared with the index
     this._ensureRoot();
     this._loadIndex();
   }
@@ -73,8 +98,12 @@ class ProjectManager {
       }
       for (const p of Array.isArray(arr) ? arr : []) {
         if (!p || !isSafeId(p.id)) continue;
-        if (p.index && p.index.status === 'indexing') p.index.status = 'ready';
         this.projects.set(p.id, p);
+        // Swarm was closed while reading this folder: read it again.
+        if (p.index && ['indexing', 'pending'].includes(p.index.status)) {
+          delete p.files;
+          setImmediate(() => this._index(p.id));
+        }
       }
       if (this.projects.size) logger.info('Projects: loaded index', { count: this.projects.size });
     } catch (e) {
@@ -93,7 +122,10 @@ class ProjectManager {
 
   _store(id) {
     if (!this.stores.has(id)) {
-      this.stores.set(id, new VectorStore(this._vectorsFile(id), { maxDocs: MAX_CHUNKS }));
+      const store = new VectorStore(this._vectorsFile(id), { maxDocs: MAX_CHUNKS + MAX_MEMORIES });
+      // An index made by an older version can hold the text of .env files.
+      if (store.removeWhere((d) => isCode(d) && isSecretFile(String(d.metadata.file).split(/[\\/]/).pop()))) store.save();
+      this.stores.set(id, store);
     }
     return this.stores.get(id);
   }
@@ -115,61 +147,46 @@ class ProjectManager {
 
   get(id) { return this.projects.get(id) || null; }
 
-  _sanitizePath(rawPath) {
-    if (!rawPath || typeof rawPath !== 'string') return '';
-    let cleaned = rawPath.trim().replace(/^['"]|['"]$/g, '');
-    cleaned = cleaned.replace(/^~(?=$|\/)/, process.env.HOME || '~');
-    return path.resolve(cleaned);
-  }
-
-  // `owner` is the signed-in user's id, or null for the local user (bug V-26).
-  create({ name, folderPath, owner }) {
-    if (!folderPath || typeof folderPath !== 'string') {
-      const err = new Error('folderPath is required'); err.code = 'BAD_PATH'; throw err;
-    }
-    const abs = this._sanitizePath(folderPath);
-    let stat;
-    try { stat = fs.statSync(abs); } catch (e) {
-      const err = new Error(`Folder not found: ${abs}`); err.code = 'NO_DIR'; throw err;
-    }
-    if (!stat.isDirectory()) {
-      const err = new Error(`Not a directory: ${abs}`); err.code = 'NOT_DIR'; throw err;
+  /**
+   * Open a folder as a project. A folder that is already open (by any spelling of its path) gives
+   * the project it has, with `existing: true`, so its conversations are still there.
+   * `owner` is the signed-in user's id, or null for the local user (bug V-26); `canReuse` says
+   * which existing projects this caller may see.
+   */
+  create({ name, folderPath, owner, canReuse = (p) => (p.owner || null) === (owner || null) }) {
+    const abs = resolveFolder(folderPath);
+    const now = Date.now();
+    const real = realFolder(abs);
+    const open = Array.from(this.projects.values()).find((p) => canReuse(p) && (p.folderPath === abs || (real && realFolder(p.folderPath) === real)));
+    if (open) {
+      open.updatedAt = now;
+      this._saveIndex();
+      this._index(open.id);
+      return { ...this._public(open), existing: true };
     }
 
     const id = crypto.randomUUID();
-    const now = Date.now();
     const meta = {
       id,
       ...(owner ? { owner } : {}),
-      name: (name && name.trim()) || path.basename(abs) || 'Project',
+      name: (name && name.trim()) || path.basename(abs) || abs,
       folderPath: abs,
       createdAt: now,
       updatedAt: now,
-      fileHashes: {},
       index: { status: 'pending', files: 0, chunks: 0, skipped: 0, startedAt: null, finishedAt: null },
     };
     fs.mkdirSync(this._chatsDir(id), { recursive: true });
     this.projects.set(id, meta);
     this._saveIndex();
-
-    setImmediate(() => this._indexFolder(id).catch(e => {
-      logger.error('Index error', { id, error: e.message });
-      if (meta) { meta.index.status = 'error'; meta.index.error = e.message; this._saveIndex(); }
-    }));
+    this._index(id);
     return this._public(meta);
   }
 
-  async reindex(id) {
+  /** Read the whole folder again. Returns at once; `index.status` says when it is done. */
+  reindex(id) {
     const meta = this.get(id);
     if (!meta) return null;
-    this._store(id).clear();
-    meta.fileHashes = {};
-    meta.index = { status: 'pending', files: 0, chunks: 0, skipped: 0, startedAt: null, finishedAt: null };
-    this._saveIndex();
-    setImmediate(() => this._indexFolder(id).catch(e => {
-      logger.error('Reindex error', { id, error: e.message });
-      if (meta) { meta.index.status = 'error'; meta.index.error = e.message; this._saveIndex(); }
-    }));
+    this._index(id, { full: true });
     return this._public(meta);
   }
 
@@ -178,36 +195,54 @@ class ProjectManager {
     if (!isSafeId(id) || !this.projects.has(id)) return false;
     this.projects.delete(id);
     this.stores.delete(id);
+    this.checked.delete(id);
     try { fs.rmSync(this._projectDir(id), { recursive: true, force: true }); } catch (e) {}
     this._saveIndex();
     return true;
   }
 
-  _walk(dir, out, skipped) {
-    if (out.length >= MAX_FILES) return;
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
-    for (const ent of entries) {
-      if (out.length >= MAX_FILES) return;
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        if (IGNORE_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
-        this._walk(full, out, skipped);
-      } else if (ent.isFile()) {
-        const ext = path.extname(ent.name).toLowerCase();
-        const base = ent.name;
-        const allowed = CODE_EXT.has(ext) || BASENAME_ALLOW.has(base) || base.startsWith('Dockerfile') || base.startsWith('.env');
-        if (!allowed) { skipped.count++; continue; }
-        let st;
-        try { st = fs.statSync(full); } catch (e) { continue; }
-        if (st.size > MAX_FILE_BYTES || st.size === 0) { skipped.count++; continue; }
-        out.push({ full, size: st.size });
+  /**
+   * The files worth indexing, best first, from the whole tree (breadth first, so one large
+   * folder cannot hide the others). Throws when the folder itself cannot be read.
+   * @param {string} root
+   */
+  async _scan(root) {
+    /** @type {{ full: string, rel: string, size: number, mtimeMs: number, rank: number, depth: number }[]} */
+    const files = [];
+    let skipped = 0;
+    let seen = 0;
+    const queue = [{ dir: root, depth: 0 }];
+    for (let q = 0; q < queue.length && seen < MAX_SCAN; q++) {
+      const { dir, depth } = queue[q];
+      let ents;
+      try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (e) {
+        if (depth === 0) throw new Error(folderError(e, root));
+        skipped++;
+        continue;
       }
+      if (depth > 0 && ents.some((e) => e.name === 'pyvenv.cfg')) continue;
+      seen += ents.length;
+      await Promise.all(ents.map(async (ent) => {
+        const full = path.join(dir, ent.name);
+        const type = entryType(full, ent);
+        if (type === 'directory') {
+          if (!IGNORE_DIRS.has(ent.name) && (!ent.name.startsWith('.') || DOT_DIRS.has(ent.name))) queue.push({ dir: full, depth: depth + 1 });
+          return;
+        }
+        if (type !== 'file' || EXCLUDED.has(ent.name)) return;
+        const ext = path.extname(ent.name).toLowerCase();
+        const template = /^\.env\./i.test(ent.name) && TEMPLATE_FILE.test(ent.name);
+        const allowed = CODE_EXT.has(ext) || BASENAME_ALLOW.has(ent.name) || ent.name.startsWith('Dockerfile') || template;
+        if (!allowed || isSecretFile(ent.name)) { skipped++; return; }
+        let st;
+        try { st = await fs.promises.stat(full); } catch (e) { return; }
+        if (st.size > MAX_FILE_BYTES || st.size === 0) { skipped++; return; }
+        const rank = MANIFESTS.has(ent.name) && depth < 2 ? 0 : DATA_EXT.has(ext) ? 3 : DOC_EXT.has(ext) ? 2 : 1;
+        files.push({ full, rel: toRel(root, full), size: st.size, mtimeMs: st.mtimeMs, rank, depth });
+      }));
     }
-  }
-
-  _hashText(str) {
-    return crypto.createHash('sha256').update(str).digest('hex').slice(0, 16);
+    files.sort((a, b) => a.rank - b.rank || a.depth - b.depth || (a.rel < b.rel ? -1 : 1));
+    return { files, skipped };
   }
 
   _chunk(text, relPath) {
@@ -226,72 +261,133 @@ class ProjectManager {
     }));
   }
 
-  async _indexFolder(id) {
+  /**
+   * Bring the index up to date with the folder. A second call while one runs gets the same run,
+   * except that a full read asked for during a partial one follows it. Never rejects: a failure
+   * is in `index.status` and `index.error`.
+   */
+  _index(id, { full = false } = {}) {
+    const running = this.runs.get(id);
+    if (running && (running.full || !full)) return running.done;
+    const run = { full, done: Promise.resolve() };
+    run.done = (running ? running.done : Promise.resolve())
+      .then(() => this._indexFolder(id, full))
+      .catch((e) => {
+        const meta = this.get(id);
+        logger.warn('Projects: could not index the folder', { id, error: e.message });
+        if (meta) { meta.index = { ...meta.index, status: 'error', error: e.message }; this._saveIndex(); }
+      })
+      .then(() => {
+        this.checked.set(id, Date.now());
+        if (this.runs.get(id) === run) this.runs.delete(id);
+      });
+    this.runs.set(id, run);
+    const meta = this.get(id);
+    if (meta && (full || !meta.files)) { meta.index = { ...meta.index, status: 'indexing', startedAt: Date.now() }; this._saveIndex(); }
+    return run.done;
+  }
+
+  async _indexFolder(id, full) {
     const meta = this.get(id);
     if (!meta) return;
-    meta.index.status = 'indexing';
-    meta.index.startedAt = Date.now();
-    this._saveIndex();
+    // Nothing is dropped before the folder has been read: a folder that is unplugged or was
+    // moved keeps the index it had.
+    const { files: found, skipped } = await this._scan(meta.folderPath);
+    await embedder.init();
+    // An index made while the embedding model could not load is noise to the real model.
+    if (!meta.files || (embedder.mode === 'bge' && meta.index.model !== 'bge')) full = true;
+    const before = full ? {} : meta.files;
+    const chosen = found.slice(0, MAX_FILES);
+    const gone = () => this.get(id) !== meta;   // removed while we were reading
+    if (gone()) return;
 
-    try {
-      const files = [];
-      const skipped = { count: 0 };
-      this._walk(meta.folderPath, files, skipped);
+    const store = this._store(id);
+    /** @type {Record<string, { sig: string, n: number }>} */
+    const files = {};
+    const index = { ...meta.index, files: 0, chunks: 0, skipped, total: found.length };
+    let changed = full;
+    /** @type {{ rel: string, pieces: { text: string, metadata: object }[] }[]} */
+    let batch = [];
+    let queued = 0;
+    const flush = async () => {
+      const names = new Set(batch.map((b) => b.rel));
+      const old = new Set(store.documents.filter((d) => isCode(d) && names.has(d.metadata.file)));
+      const pieces = batch.flatMap((b) => b.pieces);
+      batch = [];
+      queued = 0;
+      await store.addMany(pieces, { save: false });
+      store.removeWhere((d) => old.has(d));   // after the add, so a search never finds a gap
+      if (meta.index.status === 'indexing') { meta.index = { ...index, status: 'indexing' }; this._saveIndex(); }
+    };
 
-      const store = this._store(id);
-      store.clear();
-
-      meta.fileHashes = meta.fileHashes || {};
-      const newHashes = {};
-
-      let chunkCount = 0;
-      let fileCount = 0;
-      let batch = [];
-      for (const f of files) {
-        if (chunkCount >= MAX_CHUNKS) break;
-        let content;
-        try { content = fs.readFileSync(f.full, 'utf8'); } catch (e) { continue; }
-        if (!content || !content.trim()) continue;
-        if (content.includes('\u0000')) { skipped.count++; continue; }
-        
-        const rel = path.relative(meta.folderPath, f.full);
-        const hash = this._hashText(content);
-        newHashes[rel] = hash;
-
-        const pieces = this._chunk(content, rel);
-        for (const p of pieces) {
-          if (chunkCount >= MAX_CHUNKS) break;
-          batch.push(p);
-          chunkCount++;
-        }
-        fileCount++;
-
-        if (batch.length >= 64) {
-          await store.addMany(batch, { save: false });
-          batch = [];
-          meta.index.files = fileCount;
-          meta.index.chunks = chunkCount;
-          this._saveIndex();
-        }
+    for (const f of chosen) {
+      if (index.chunks >= MAX_CHUNKS) break;
+      const sig = `${f.size}:${Math.round(f.mtimeMs)}`;
+      let entry = before[f.rel];
+      if (!entry || entry.sig !== sig) {
+        let buf;
+        try { buf = await fs.promises.readFile(f.full); } catch (e) { continue; }
+        const decoded = decodeText(buf);
+        const pieces = decoded && decoded.text.trim() ? this._chunk(decoded.text, f.rel).slice(0, MAX_CHUNKS - index.chunks) : [];
+        entry = { sig, n: pieces.length };
+        batch.push({ rel: f.rel, pieces });
+        queued += pieces.length;
+        changed = true;
       }
-      if (batch.length) await store.addMany(batch, { save: false });
-      store.save();
-
-      meta.fileHashes = newHashes;
-      meta.index.status = 'ready';
-      meta.index.files = fileCount;
-      meta.index.chunks = chunkCount;
-      meta.index.skipped = skipped.count;
-      meta.index.finishedAt = Date.now();
-      meta.updatedAt = Date.now();
-      this._saveIndex();
-      logger.info('Projects: indexed with hash caching', { id, files: fileCount, chunks: chunkCount, skipped: skipped.count });
-    } catch (err) {
-      meta.index.status = 'error';
-      meta.index.error = err.message;
-      this._saveIndex();
-      throw err;
+      files[f.rel] = entry;
+      index.chunks += entry.n;
+      if (entry.n) index.files++; else index.skipped++;
+      if (queued >= 64) { await flush(); if (gone()) return; }
     }
+    if (batch.length) await flush();
+    if (gone()) return;
+    if (store.removeWhere((d) => isCode(d) && !files[d.metadata.file])) changed = true;
+    if (!changed && meta.index.status === 'ready') return;
+
+    store.save();
+    meta.files = files;
+    delete meta.fileHashes;
+    const { error, ...rest } = index;
+    meta.index = {
+      ...rest, status: 'ready', finishedAt: Date.now(),
+      model: full || meta.index.model === embedder.mode ? embedder.mode : 'mixed',
+    };
+    this._saveIndex();
+    logger.info('Projects: indexed', { id, files: index.files, of: index.total, chunks: index.chunks, skipped: index.skipped, full });
+  }
+
+  /** Look at the folder again before a search, waiting only a moment for a long read. */
+  async refresh(id, waitMs = 1500) {
+    const busy = this.runs.get(id);
+    if (!busy && Date.now() - (this.checked.get(id) || 0) < RECHECK_MS) return;
+    let timer;
+    await Promise.race([this._index(id), new Promise((resolve) => { timer = setTimeout(resolve, waitMs); })]);
+    clearTimeout(timer);
+  }
+
+  /**
+   * What a model is told about the open folder: its name, place and main files. Without it a
+   * question like "what is this project?" depends on which snippets the search happens to find.
+   */
+  outline(id) {
+    const meta = this.get(id);
+    if (!meta) return '';
+    let names = Object.keys(meta.files || {});
+    if (!names.length) {
+      try {
+        names = fs.readdirSync(meta.folderPath, { withFileTypes: true })
+          .filter((e) => !IGNORE_DIRS.has(e.name) && !isSecretFile(e.name)).map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+      } catch (e) { /* the index status says why */ }
+    }
+    let list = '';
+    let shown = 0;
+    for (const n of names) {
+      if (list.length + n.length > 1600) break;
+      list += `${shown ? ', ' : ''}${n}`;
+      shown++;
+    }
+    const more = (meta.index.total || names.length) - shown;
+    return `${meta.name} (${meta.folderPath})${shown ? `\n- Project Files: ${list}${more > 0 ? `, and ${more} more` : ''}` : ''}`;
   }
 
   /**
@@ -325,7 +421,7 @@ class ProjectManager {
       for (const ent of entries) {
         if (IGNORE_DIRS.has(ent.name) || (ent.name.startsWith('.') && !ent.name.startsWith('.env') && ent.name !== '.gitignore')) continue;
         const full = path.join(dir, ent.name);
-        const rel = path.relative(meta.folderPath, full);
+        const rel = toRel(meta.folderPath, full);
         if (ent.isDirectory()) {
           items.push({ name: ent.name, path: rel, type: 'directory', children: buildTree(full, depth + 1) });
         } else if (ent.isFile()) {
@@ -342,6 +438,7 @@ class ProjectManager {
     const meta = this.get(id);
     if (!meta) return [];
     try {
+      await this.refresh(id);
       return await this._store(id).search(query, topK);
     } catch (e) {
       logger.warn('Projects: search failed', { id, error: e.message });

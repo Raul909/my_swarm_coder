@@ -221,6 +221,27 @@ class VectorStore {
     return items.length;
   }
 
+  /** Drop every document `match` says yes to, keeping the order of the rest. Returns how many went. */
+  removeWhere(match) {
+    let kept = 0;
+    for (let i = 0; i < this._count; i++) {
+      const doc = this.documents[i];
+      if (match(doc)) continue;
+      if (kept !== i) {
+        this._matrix.copyWithin(kept * this.dim, i * this.dim, (i + 1) * this.dim);
+        this.documents[kept] = doc;
+      }
+      kept++;
+    }
+    const removed = this._count - kept;
+    if (removed) {
+      this._count = kept;
+      this.documents.length = kept;
+      this._dirty = true;
+    }
+    return removed;
+  }
+
   async search(query, topK = 5) {
     if (this._count === 0) return [];
     const qv = await embedder.embed(query);

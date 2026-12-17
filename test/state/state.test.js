@@ -42,11 +42,12 @@ fixed('V-10', 'SIGTERM flushes projects, sessions and vectors before exit', () =
 }));
 
 test('V-10 a kill -9 right after writes leaves only whole JSON files', () => withServer(async (srv) => {
-  const folder = path.join(srv.root, 'p');
-  fs.mkdirSync(folder);
-  for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(folder, `f${i}.js`), `const v${i} = ${i};\n`.repeat(200));
   const made = [];
   for (let i = 0; i < 5; i++) {
+    // One folder each: the same folder twice is the same project.
+    const folder = path.join(srv.root, `p${i}`);
+    fs.mkdirSync(folder);
+    for (let j = 0; j < 5; j++) fs.writeFileSync(path.join(folder, `f${j}.js`), `const v${j} = ${j};\n`.repeat(200));
     const r = await srv.request('POST', '/api/projects', { body: { folderPath: folder } });
     assert.equal(r.status, 200, r.text);
     made.push(r.json.project.id);

@@ -132,8 +132,9 @@ class MemoryPipeline {
    * The memory block for a system prompt.
    * `recent: false` leaves out the last tasks. Those change after every reply, so a prompt that
    * carries them can never match the reply cache; the cache key is built without them (bug C-10).
+   * `project` describes the open folder (projects.outline); empty when none is open.
    */
-  getContextHeader(mode = 'plan', owner, { recent = true } = {}) {
+  getContextHeader(mode = 'plan', owner, { recent = true, project = '' } = {}) {
     const b = this._bucket(owner);
     const rules = b.learnedRules.length > 0
       ? `\n- Learned Conventions:\n  ${b.learnedRules.join('\n  ')}`
@@ -147,7 +148,7 @@ class MemoryPipeline {
     }
 
     return `[SESSION MEMORY & CONTEXT PIPELINE]
-- Project Root: ${this.memory.projectContext.workspace}
+- Open Project: ${project || 'none. The user has not opened a folder, so do not claim to see their files.'}
 - Conventions: ${this.memory.projectContext.conventions.join('; ')}${rules}${historyContext}${cachedPlanContext}
 `;
   }
