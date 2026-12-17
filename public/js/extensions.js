@@ -127,12 +127,8 @@ function summary(e) {
 }
 
 async function chooseFolder() {
-  const { pickFolderNative } = await import('./desktop.js');
-  const native = await pickFolderNative();
-  if (native) return native;
-  if (native === null) return null;
-  try { const d = await api('/api/system/pick-folder', { method: 'POST', body: {} }); if (d.folderPath) return d.folderPath; } catch (e) { /* not a Mac, or cancelled */ }
-  return promptDialog('Install from a folder', { label: 'Folder', placeholder: '/Users/you/code/my-swarm-theme', confirm: 'Install',
+  const folders = await import('./folders.js');
+  return folders.chooseFolder({ title: 'Install from a folder', confirm: 'Install',
     hint: 'A folder with a swarm-extension.json, or a VS Code color theme extension (a folder with package.json and its theme files).' });
 }
 

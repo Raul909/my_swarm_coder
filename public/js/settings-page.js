@@ -5,9 +5,10 @@
 // account menu. The search box above the sections finds a setting by what it is called.
 
 import { api, state, on } from './api.js';
-import { $, h, icon, toast, confirmDialog, promptDialog, storage } from './ui.js';
+import { $, h, icon, toast, confirmDialog, storage } from './ui.js';
 import { openToolView, setPage } from './layout.js';
 import { paintKeys } from './keys.js';
+import { chooseFolder } from './folders.js';
 import { renderAccounts, loadAccounts } from './claude.js';
 import { loadAgents } from './agents.js';
 import { openSettings } from './settings.js';
@@ -302,9 +303,7 @@ async function renderSkills(host, actions) {
   try { d = await api(`/api/skills${q}`); } catch (e) { toast(e.message, 'crit'); }
   const addFolder = h('button', { class: 'btn sm' }, icon('folder-plus', 'sm'), 'Add a folder');
   addFolder.addEventListener('click', async () => {
-    let folder = null;
-    try { folder = (await api('/api/system/pick-folder', { method: 'POST', body: {} })).folderPath; } catch (e) { /* not a Mac, or cancelled */ }
-    if (!folder) folder = await promptDialog('Add a folder of skills', { label: 'Folder', placeholder: '/Users/you/skills', confirm: 'Add', hint: 'A folder with SKILL.md files, or subfolders that each have one (a cloned skills repo works).' });
+    const folder = await chooseFolder({ title: 'Add a folder of skills', confirm: 'Add', hint: 'A folder with SKILL.md files, or subfolders that each have one (a cloned skills repo works).' });
     if (!folder) return;
     try {
       const r = await api('/api/skills/folders', { method: 'POST', body: { folder } });

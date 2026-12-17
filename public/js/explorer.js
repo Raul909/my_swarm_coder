@@ -8,7 +8,7 @@
 // its kind, size and date (sortable), and totals for everything inside it. Any file or
 // folder's Properties shows its full details.
 
-import { api, state, on, activeProject } from './api.js';
+import { api, state, emit, on, activeProject } from './api.js';
 import { $, $$, h, icon, toast, menu, dialog, fmtAgo, storage, debounce } from './ui.js';
 import { openTab, closeTab, renameTab, allTabs, currentPage } from './layout.js';
 import { openFile, createEntry, renameEntry, deleteEntry } from './workspace.js';
@@ -16,6 +16,7 @@ import { getPrefs, setPrefs } from './prefs.js';
 
 const openDirs = new Set(storage.get('openDirs', []));
 const dirs = new Map();   // folder path → listing, for the current project
+let rootFailed = false;   // the project folder itself could not be read
 let treeGen = 0;          // bumped on every reload, so a slow listing never lands in a newer tree
 
 // ── Formatting ───────────────────────────────────────────────────────────────
@@ -62,6 +63,41 @@ async function fetchDir(rel) {
   return d;
 }
 
+/**
+ * Files also come and go outside Swarm: a terminal, another editor, git. Read the folders on
+ * screen again and repaint only when something is different.
+ */
+let checking = false;
+async function checkForChanges() {
+  if (checking || !state.projectId || document.hidden || currentPage() !== 'files') return;
+  checking = true;
+  const projectId = state.projectId;
+  const gen = treeGen;
+  try {
+    if (rootFailed) { await loadTree(); return; }
+    emit('files-check');
+    let changed = false;
+    for (const rel of [...dirs.keys()].slice(0, 40)) {
+      let d = null;
+      try { d = await api(`/api/projects/${projectId}/dir?path=${encodeURIComponent(rel)}`); } catch (e) { /* the folder went away */ }
+      if (state.projectId !== projectId || gen !== treeGen) return;
+      if (JSON.stringify(d) === JSON.stringify(dirs.get(rel))) continue;
+      changed = true;
+      if (d) dirs.set(rel, d); else dirs.delete(rel);
+    }
+    if (changed) {
+      const tree = $('#file-tree');
+      const { scrollTop } = tree.parentElement;
+      const focused = tree.contains(document.activeElement) ? document.activeElement.dataset.path : null;
+      await loadTree({ keepListings: true });
+      requestAnimationFrame(() => {
+        tree.parentElement.scrollTop = scrollTop;
+        if (focused) [...tree.querySelectorAll('.tree-row')].find((r) => r.dataset.path === focused)?.focus({ preventScroll: true });
+      });
+    }
+  } finally { checking = false; }
+}
+
 // ── Tree ─────────────────────────────────────────────────────────────────────
 export async function loadTree({ keepListings = false } = {}) {
   const host = $('#file-tree');
@@ -76,11 +112,16 @@ export async function loadTree({ keepListings = false } = {}) {
   try {
     const d = await fetchDir('');
     if (gen !== treeGen) return;
+    rootFailed = false;
     const shown = d.entries.filter(visible);
     host.replaceChildren(...shown.map((e) => treeNode(e, 0, gen)),
       ...(d.truncated ? [h('p', { class: 'sp-empty' }, `Showing the first ${d.entries.length.toLocaleString()} of ${d.total.toLocaleString()} entries.`)] : []),
       ...(shown.length ? [] : [h('p', { class: 'sp-empty' }, d.entries.length ? 'Everything here is hidden by the explorer settings.' : 'This folder is empty.')]));
-  } catch (e) { if (gen === treeGen) host.replaceChildren(h('p', { class: 'sp-empty' }, `Could not read the folder: ${e.message}`)); }
+  } catch (e) {
+    if (gen !== treeGen) return;
+    rootFailed = true;
+    host.replaceChildren(h('p', { class: 'sp-empty' }, e.message));
+  }
   if (gen === treeGen) refreshFolderView();
 }
 
@@ -221,7 +262,9 @@ function clearFilter() {
 // ── Menus and properties ─────────────────────────────────────────────────────
 function entryMenu(anchor, e) {
   const isDir = e.type === 'directory';
-  const full = `${activeProject().folderPath}/${e.path}`;
+  const root = activeProject().folderPath;
+  const win = /^([a-z]:|\\\\)/i.test(root);
+  const full = `${root.replace(/[\\/]$/, '')}${win ? '\\' : '/'}${win ? e.path.replace(/\//g, '\\') : e.path}`;
   menu(anchor, [
     ...(isDir ? [
       { label: 'Show folder details', icon: 'list', onclick: () => openFolderView(e.path) },
@@ -434,6 +477,9 @@ export function initExplorer() {
     if (e.key === 'ArrowDown') { e.preventDefault(); $('#file-results .tree-row')?.focus(); }
   });
   on('files-changed', () => loadTree());
+  window.addEventListener('focus', checkForChanges);
+  document.addEventListener('visibilitychange', checkForChanges);
+  setInterval(checkForChanges, 4000);
   on('project-changed', () => {
     clearFilter();
     if (allTabs().some((t) => t.id === FOLDER_TAB)) closeTab(FOLDER_TAB);

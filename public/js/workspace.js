@@ -4,6 +4,7 @@ import { api, state, emit, on, activeProject } from './api.js';
 import { $, $$, h, icon, toast, menu, dialog, confirmDialog, promptDialog, fmtAgo, storage, escapeHtml } from './ui.js';
 import { openTab, closeTab, setTabDirty, tabExists, renameTab, allTabs } from './layout.js';
 import { getPrefs } from './prefs.js';
+import { chooseFolder } from './folders.js';
 
 // ── Projects ─────────────────────────────────────────────────────────────────
 export async function loadProjects() {
@@ -47,28 +48,37 @@ export async function selectProject(id) {
 
 export async function addProject(folderPath) {
   try {
-    const d = await api('/api/projects', { method: 'POST', body: { folderPath, name: folderPath.split(/[\\/]/).filter(Boolean).pop() } });
+    const d = await api('/api/projects', { method: 'POST', body: { folderPath } });
     await loadProjects();
     await selectProject(d.project.id);
+    // Opened before: the server looks for changes by itself.
+    if (d.project.existing && d.project.index.status === 'ready') return;
     toast(`Reading ${d.project.name} so answers can use its code…`);
-    api(`/api/projects/${d.project.id}/reindex`, { method: 'POST', body: {} })
-      .then(() => toast(`${d.project.name} is ready`, 'good')).catch(() => {});
+    watchIndex(d.project.id);
   } catch (e) { toast(e.message, 'crit'); }
 }
 
+/** Say when the server has finished reading a folder, and how much of it. */
+async function watchIndex(id) {
+  for (;;) {
+    let p;
+    try { p = (await api(`/api/projects/${id}`)).project; } catch (e) { return; }   // removed, or the server stopped
+    const { status, files, total, error } = p.index;
+    if (status === 'error') { toast(`${p.name}: ${error}`, 'crit', 9000); return; }
+    if (status === 'ready') {
+      const n = (x) => `${x.toLocaleString()} file${x === 1 ? '' : 's'}`;
+      toast(!files ? `${p.name} is open. It has no code or text files to read yet.`
+        : total > files ? `${p.name} is ready: read the ${n(files)} that matter most, of ${total.toLocaleString()}`
+          : `${p.name} is ready: ${n(files)} read`, 'good');
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
 export async function openFolder() {
-  // The desktop app's own folder chooser (macOS and Windows).
-  const { pickFolderNative } = await import('./desktop.js');
-  const native = await pickFolderNative();
-  if (native) return addProject(native);
-  if (native === null) return undefined;   // the chooser was cancelled
-  // In a browser: the server's Finder dialog on macOS; a typed path everywhere else.
-  try {
-    const d = await api('/api/system/pick-folder', { method: 'POST', body: {} });
-    if (d.folderPath) return addProject(d.folderPath);
-  } catch (e) { /* not macOS, cancelled, or remote */ }
-  const p = await promptDialog('Open folder', { label: 'Folder path', placeholder: '/Users/you/code/my-app', confirm: 'Open', hint: 'The folder becomes a project: its files are indexed so answers can use your codebase.' });
-  if (p) addProject(p);
+  const p = await chooseFolder({ hint: 'The folder becomes a project: its files are read so answers can use your code.' });
+  return p ? addProject(p) : undefined;
 }
 
 export function projectMenu(anchor) {
@@ -80,7 +90,11 @@ export function projectMenu(anchor) {
     'sep',
     { label: 'Open folder…', icon: 'folder-open', onclick: openFolder },
     ...(state.projectId ? [
-      { label: 'Read the code again', icon: 'refresh', onclick: async () => { toast(`Reading ${activeProject().name} again…`); await api(`/api/projects/${state.projectId}/reindex`, { method: 'POST', body: {} }).catch((e) => toast(e.message, 'crit')); toast('Up to date', 'good'); } },
+      { label: 'Read the code again', icon: 'refresh', onclick: async () => {
+        const { id, name } = activeProject();
+        toast(`Reading ${name} again…`);
+        try { await api(`/api/projects/${id}/reindex`, { method: 'POST', body: {} }); watchIndex(id); } catch (e) { toast(e.message, 'crit'); }
+      } },
       { label: 'Close folder', icon: 'x', onclick: () => selectProject(null) },
       { label: 'Remove from recent', icon: 'trash', danger: true, onclick: async () => {
         if (!(await confirmDialog('Remove from recent folders?', `"${activeProject().name}" and its conversations leave Swarm. Files on disk are not touched.`, { confirm: 'Remove', danger: true }))) return;
@@ -228,17 +242,17 @@ export async function createEntry(isDir, prefix = '') {
   const rel = await promptDialog(isDir ? 'New folder' : 'New file', { value: prefix, placeholder: isDir ? 'src/components' : 'src/utils/helper.js', confirm: 'Create' });
   if (!rel) return;
   try {
-    await api(`/api/projects/${state.projectId}/file`, { method: 'POST', body: { path: rel, isDir } });
+    const d = await api(`/api/projects/${state.projectId}/file`, { method: 'POST', body: { path: rel, isDir } });
     emit('files-changed');
-    if (!isDir) openFile(rel);
+    if (!isDir) openFile(d.path);
   } catch (e) { toast(e.message, 'crit'); }
 }
 
 export async function renameEntry(rel) {
-  const next = await promptDialog('Rename / move', { value: rel, confirm: 'Rename' });
-  if (!next || next === rel) return;
+  const typed = await promptDialog('Rename / move', { value: rel, confirm: 'Rename' });
+  if (!typed || typed === rel) return;
   try {
-    await api(`/api/projects/${state.projectId}/file`, { method: 'PATCH', body: { path: rel, newPath: next } });
+    const next = (await api(`/api/projects/${state.projectId}/file`, { method: 'PATCH', body: { path: rel, newPath: typed } })).path;
     for (const [p, d] of [...docs]) {
       if (p === rel || p.startsWith(`${rel}/`)) {
         const np = next + p.slice(rel.length);
@@ -329,6 +343,31 @@ function languageOf(rel) {
   }[name] || 'Plain text';
 }
 
+// The editor works with \n; a save puts back the line endings the file came with.
+const eolOf = (text) => ((text.match(/\r\n/g) || []).length * 2 > (text.match(/\n/g) || []).length ? '\r\n' : '\n');
+
+/** Open files without unsaved changes follow the file on disk: an agent or another program may have written it. */
+async function syncOpenDocs() {
+  const projectId = state.projectId;
+  for (const [rel, e] of [...docs]) {
+    if (e.saving || !e.doc.isClean(e.gen)) continue;
+    try {
+      const { entry } = await api(`/api/projects/${projectId}/stat?path=${encodeURIComponent(rel)}`);
+      if (entry.mtime === e.mtime) continue;
+      const file = await api(`/api/projects/${projectId}/file?path=${encodeURIComponent(rel)}`);
+      if (docs.get(rel) !== e || e.saving || !e.doc.isClean(e.gen)) continue;   // typed into, or closed, meanwhile
+      const cursor = e.doc.getCursor();
+      const scroll = rel === currentPath ? cm.getScrollInfo() : null;
+      e.doc.setValue(file.content);
+      e.doc.setCursor(cursor);
+      if (scroll) cm.scrollTo(scroll.left, scroll.top);
+      Object.assign(e, { gen: e.doc.changeGeneration(), mtime: file.mtime, eol: eolOf(file.content) });
+      clearTimeout(e.timer);
+      setTabDirty(`file:${rel}`, false);
+    } catch (err) { /* deleted or unreadable: the text stays, and a save says what is wrong */ }
+  }
+}
+
 export async function openFile(rel) {
   if (!state.projectId) return;
   const id = `file:${rel}`;
@@ -338,7 +377,7 @@ export async function openFile(rel) {
     if (!ensureEditor()) return toast('Editor failed to load', 'crit');
     const doc = window.CodeMirror.Doc(file.content || '', modeFor(rel));
     // mtime is what the file looked like when loaded: a save sends it back as baseMtime so the server can refuse to overwrite a newer file.
-    const entry = { doc, gen: doc.changeGeneration(), timer: null, mtime: file.mtime ?? null, saving: false, resave: false, conflicted: false };
+    const entry = { doc, gen: doc.changeGeneration(), timer: null, mtime: file.mtime ?? null, eol: eolOf(file.content || ''), saving: false, resave: false, conflicted: false };
     doc.on('change', () => {
       setTabDirty(id, !doc.isClean(entry.gen));
       if (getPrefs().editor.autoSave === 'afterDelay') {
@@ -389,7 +428,7 @@ async function saveDoc(rel, { quiet = false } = {}) {
   // while the request is in flight is newer than what was saved and must stay unsaved.
   const projectId = state.projectId;
   const gen = e.doc.changeGeneration();
-  const content = e.doc.getValue();
+  const content = e.doc.getValue(e.eol);
   const body = { path: rel, content };
   if (e.mtime != null) body.baseMtime = e.mtime;
   e.saving = true;
@@ -424,6 +463,7 @@ async function resolveConflict(rel, e, projectId, diskMtime) {
     try {
       const d = await api(`/api/projects/${projectId}/file?path=${encodeURIComponent(rel)}`);
       e.doc.setValue(d.content || '');
+      e.eol = eolOf(d.content || '');
       e.doc.markClean();
       e.gen = e.doc.changeGeneration();
       e.mtime = d.mtime ?? diskMtime;
@@ -494,6 +534,8 @@ function setPreviewTab(tab) {
 export function initWorkspace() {
   $('#btn-project').addEventListener('click', (e) => projectMenu(e.currentTarget));
   on('open-folder', () => openFolder());
+  on('files-changed', syncOpenDocs);
+  on('files-check', syncOpenDocs);
   on('conversations-changed', () => loadChats());
   $('#btn-save-file').addEventListener('click', saveCurrent);
   $('#btn-run-file').addEventListener('click', runCurrent);
