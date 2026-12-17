@@ -58,7 +58,10 @@
     "ws": "^8.22.0"
   },
   "allowScripts": {
-    "node-pty@1.1.0": true
+    "node-pty@1.1.0": true,
+    "fsevents": false,
+    "onnxruntime-node": false,
+    "protobufjs": false
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
