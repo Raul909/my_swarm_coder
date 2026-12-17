@@ -14,6 +14,7 @@ const skills = require('../agents/skills');
 const tools = require('../agents/tools');
 const { visibleProject } = require('../auth/visibility');
 const SSEWriter = require('../sse-writer');
+const { refuseKeyIn } = require('../utils/key-in-message');
 
 const router = express.Router();
 const fail = (res, err) => res.status(err.status || 500).json({ success: false, error: err.message });
@@ -94,7 +95,7 @@ router.post('/agents/sessions/:id/stop', (req, res) => {
 });
 
 /** Run one turn on the conversation's current agent and stream its events as SSE. */
-router.post('/agents/sessions/:id/messages', async (req, res) => {
+router.post('/agents/sessions/:id/messages', refuseKeyIn('prompt'), async (req, res) => {
   if (!allowed(req, res)) return;
   const sse = new SSEWriter(res, { frameMs: 16 });
   res.setHeader('Content-Type', 'text/event-stream');

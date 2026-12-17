@@ -14,6 +14,7 @@ const modelCatalog = require('../providers/model-catalog');
 const lockout = require('../routing/model-lockout');
 const { visibleProject } = require('../auth/visibility');
 const SSEWriter = require('../sse-writer');
+const { refuseKeyIn } = require('../utils/key-in-message');
 const context = require('../context');
 
 const router = express.Router();
@@ -198,7 +199,7 @@ router.post('/claude/sessions/:id/stop', (req, res) => {
 });
 
 /** Run one turn and stream its events as SSE. */
-router.post('/claude/sessions/:id/messages', async (req, res) => {
+router.post('/claude/sessions/:id/messages', refuseKeyIn('prompt'), async (req, res) => {
   if (!claudeAllowed(req, res)) return;
   const sse = new SSEWriter(res, { frameMs: 16 });
   res.setHeader('Content-Type', 'text/event-stream');

@@ -79,6 +79,7 @@ const { asyncRoute, jsonErrorHandler, requireString, bodyObject, terminalGate, w
 const { resolveFolder, realFolder, folderError } = require('./server/utils/folder-path');
 const { decodeText, detectEncoding, encodeText } = require('./server/utils/text-file');
 const projectFiles = require('./server/files');
+const { findKey, hideKeys, refuseKeyIn } = require('./server/utils/key-in-message');
 const { hasAnyProvider, unavailableError } = require('./server/providers/availability');
 
 const app = express();
@@ -158,6 +159,7 @@ First, output a concise 3-line [EXECUTION PLAN], then immediately output the com
 Behave like a senior pair-programmer:
 - For coding requests: give complete, correct, production-ready code in Markdown code blocks, with just enough explanation to be useful. Include a one-line "Preview" hint when you output a self-contained HTML page.
 - For questions: answer directly and concisely, no filler.
+- When a message is only a word or two, or it is unclear what the person wants: say in one line what it usually means, then ask one short question and give two example requests they could send. Use plain words.
 - Think first: briefly reason about the approach before large solutions, then deliver.
 - Prefer the simplest solution that fully works. No TODOs or placeholders.
 - Use the conversation memory/context provided to stay consistent across turns.`
@@ -490,7 +492,14 @@ app.get('/api/metrics', (req, res) => {
 // repeats from the response cache, and otherwise hands the request to the gateway, which
 // routes, streams, fails over and records usage. This handler only translates gateway
 // events into the SSE protocol the clients speak.
-app.post('/api/chat/stream', async (req, res) => {
+// Does this text hold an API key? The page asks before it sends, so a pasted key is not even
+// kept as a conversation title. The message routes refuse one as well.
+app.post('/api/keys/detect', (req, res) => {
+  const found = findKey(bodyObject(req).text);
+  res.json({ success: true, found: !!found, provider: found ? found.provider : null, name: found ? found.name : null, key: found ? found.key : null });
+});
+
+app.post('/api/chat/stream', refuseKeyIn('message'), async (req, res) => {
   const { message, mode = 'simple', model: rawModel = 'auto', history = [], skills: skillIds = [] } = req.body || {};
   if (!message || typeof message !== 'string') {
     return res.status(400).json({ error: 'Message is required' });
@@ -549,7 +558,7 @@ app.post('/api/chat/stream', async (req, res) => {
   if (cleanHistory.length && cleanHistory[cleanHistory.length - 1].content === message) cleanHistory = cleanHistory.slice(0, -1);
   const rawMessages = [
     { role: 'system', content: systemContent },
-    ...cleanHistory.slice(-6).map((h) => ({ role: h.role, content: h.content })),
+    ...cleanHistory.slice(-6).map((h) => ({ role: h.role, content: hideKeys(h.content) })),
     { role: 'user', content: message },
   ];
 
@@ -655,7 +664,7 @@ app.post('/api/chat/stream', async (req, res) => {
 });
 
 // ─── MoA Pipeline Streaming Endpoint ─────────────────────────────────────────
-app.post('/api/moa/stream', async (req, res) => {
+app.post('/api/moa/stream', refuseKeyIn('message'), async (req, res) => {
   const { message, history = [], model, provider, speed = 'quality' } = req.body;
 
   if (!message) {
@@ -1304,7 +1313,7 @@ app.post('/api/ollama/evict', asyncRoute(async (req, res) => {
 // ─── Dispatch (Mobile Remote Task Queue) ─────────────────────────────────────
 const dispatchQueue = [];   // in-memory for simplicity; persists across requests, not restarts
 
-app.post('/api/dispatch', async (req, res) => {
+app.post('/api/dispatch', refuseKeyIn('message'), async (req, res) => {
   const { message, mode = 'simple', model = 'auto' } = req.body || {};
   if (!message) return res.status(400).json({ success: false, error: 'Message required' });
 
