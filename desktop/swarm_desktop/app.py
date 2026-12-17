@@ -72,6 +72,40 @@ def _reveal(path: Path) -> None:
         subprocess.Popen(["xdg-open", str(path)])
 
 
+# What pywebview's own _createApi does, without `new Function`.
+CREATE_API = """
+window.pywebview._createApi = (functions) => {
+  const p = window.pywebview;
+  for (const { func } of functions) {
+    p._returnValuesCallbacks[func] = {};
+    p.api[func] = (...args) => new Promise((resolve, reject) => {
+      const id = String(Math.random()).substring(2);
+      p._checkValue(func, resolve, reject, id);
+      p._jsApiCallback(func, args, id);
+    });
+  }
+};
+"""
+
+
+def bridge_without_eval(window) -> None:
+    """Let the page and the app talk under the page's Content-Security-Policy.
+
+    pywebview builds the page's functions with `new Function` and returns their results through
+    `eval`. The policy refuses both, and then the folder chooser, the menus and phone access do
+    nothing. The web view runs a script as it is (run_js) whatever the policy says, so both
+    directions use that. Relies on pywebview's internals: the version is pinned in
+    requirements.txt, and the self-test calls a function through the bridge.
+    """
+    run = window.run_js
+
+    def run_js(script: str, _callback=None):
+        return run(CREATE_API + script if script.lstrip().startswith("window.pywebview._createApi(") else script)
+
+    window.run_js = run_js
+    window.evaluate_js = run_js
+
+
 class Api:
     """Methods the page can call as `await window.pywebview.api.<name>(…)`."""
 
@@ -209,7 +243,14 @@ class DesktopApp:
                         break
                 check(f"{page} page drew", got, str(got))
             self.js("document.querySelector('.sb-nav .nav-item[data-page=\"chat\"]').click()")
-            check("desktop bridge reachable from the page", self.js("!!(window.pywebview && window.pywebview.api)") is True)
+            self.js("window.pywebview.api.version().then((v) => { window.__selfTestBridge = v.version; }); true")
+            answer = None
+            for _ in range(20):
+                time.sleep(0.2)
+                answer = self.js("window.__selfTestBridge || null")
+                if answer:
+                    break
+            check("the page can call the app and gets an answer", answer == __version__, str(answer))
             errs = self.js("JSON.stringify(window.__selfTestErrors || [])") or "[]"
             check("no page errors", errs == "[]", errs)
         check("server running", self.server.running() or self.server.external)
@@ -229,6 +270,7 @@ class DesktopApp:
             width=1360, height=860, min_size=(900, 560),
             background_color=BG, text_select=True,
         )
+        bridge_without_eval(self.window)
         try:
             webview.start(self.boot, private_mode=False, storage_path=str(data_dir() / ".swarm" / "webview"),
                           menu=self.menus(), debug=bool(os.environ.get("SWARM_WEBVIEW_DEBUG")))
