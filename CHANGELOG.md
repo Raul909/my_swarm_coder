@@ -10,6 +10,8 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-17
+
 ### Added
 
 - **A pasted API key stays on your computer.** Sending a message that holds a key used to
@@ -281,7 +283,8 @@ The first release, and the first with desktop apps to download.
 - There is no build for Intel Macs.
 - Accounts live on one computer; they do not sync.
 
-[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.0.0...v1.1.0
