@@ -11,6 +11,7 @@ const https = require('https');
 const registry = require('./provider-registry');
 const endpoints = require('./endpoints');
 const pool = require('../net/pool');
+const { isOffline } = require('./availability');
 
 function probe(provider, acct) {
   const ep = endpoints.get(provider);
@@ -51,7 +52,7 @@ function probe(provider, acct) {
         });
       });
     });
-    req.on('error', (e) => resolve({ ok: false, code: 0, message: e.message, latencyMs: Date.now() - t0 }));
+    req.on('error', (e) => resolve({ ok: false, code: 0, message: isOffline(e) ? `No internet connection: ${ep.name} could not be reached` : e.message, latencyMs: Date.now() - t0 }));
     req.on('timeout', () => req.destroy(new Error('timed out')));
     req.end();
   });

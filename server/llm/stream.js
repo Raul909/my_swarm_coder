@@ -15,6 +15,7 @@ const http = require('http');
 const https = require('https');
 const endpoints = require('../providers/endpoints');
 const { httpsAgent, httpAgent } = require('../net/pool');
+const { isOffline } = require('../providers/availability');
 
 const usageOptOut = new Set();
 // Providers whose native JSON mode (`response_format`) is reliable enough to ask for.
@@ -290,7 +291,7 @@ function attempt(opts, ep, withUsage) {
     }, totalMs);
 
     req.on('error', (e) => finish(reject, makeError(e.message, {
-      statusCode: e.code === 'ECONNREFUSED' ? 503 : 502, latencyMs: Date.now() - start,
+      statusCode: e.code === 'ECONNREFUSED' ? 503 : 502, latencyMs: Date.now() - start, offline: !ep.local && isOffline(e),
     })));
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     req.end(payload);

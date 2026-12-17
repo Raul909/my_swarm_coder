@@ -13,7 +13,9 @@
 
 const router = require('../provider-router');
 const registry = require('../providers/provider-registry');
+const { offlineError, unavailableError } = require('../providers/availability');
 const engine = require('../routing/engine');
+const breaker = require('../routing/circuit-breaker');
 const { ModelLockout } = require('../routing/model-lockout');
 const rateLimiter = require('../rate-limiter');
 const ledger = require('../usage/ledger');
@@ -37,7 +39,8 @@ function scopeOf(err, provider) {
  *   model      'auto' or a chosen model ("groq::openai/gpt-oss-120b")
  *   onEvent    { type: 'route' | 'token' | 'reasoning' | 'info', ... }
  * Resolves { text, reasoning, usage, ttftMs, durationMs, tps, provider, model, decision,
- * failovers, partial }. Rejects with err.code = 'NO_PROVIDER' when nothing can serve, or an
+ * failovers, partial }. Rejects with err.code = 'NO_PROVIDER', 'KEYS_STOPPED', 'COOLING' or
+ * 'OFFLINE' when nothing can serve (providers/availability.js), 'ALL_FAILED' otherwise, or an
  * AbortError when `signal` fires.
  */
 async function complete({
@@ -50,14 +53,13 @@ async function complete({
   const fit = { promptTokens, maxTokens };
   let route = router.selectProvider(mode, message, model, { strategy, ...fit });
   if (!route) {
-    const err = new Error('No provider is available. Add an API key under Keys, or start Ollama for local models.');
-    err.code = 'NO_PROVIDER';
-    throw err;
+    throw unavailableError();
   }
   const task = route.task;
   const tried = { providers: new Set(), models: new Set(), keys: new Set() };
   let failovers = 0;
   let lastErr = null;
+  let onlyOffline = true;
 
   for (;;) {
     // Spend from the provider's token bucket (this is what the router's rate-headroom
@@ -103,18 +105,23 @@ async function complete({
       return { ...res, provider, model: route.model, decision: route.decision || null, failovers, task };
     } catch (err) {
       if (err.name === 'AbortError') {
+        breaker.release(provider);
         if (text) ledger.record({ kind, provider, model: route.model, mode, owner: context.owner(), ok: true, partial: true, exact: false, completionTokens: Math.ceil(text.length / 4), chatId });
         throw err;
       }
       lastErr = err;
       const status = err.statusCode || 0;
-      registry.report(provider, acct.id, false, status, err.latencyMs || 0, 0, err.retryAfterMs || 0);
       const scope = scopeOf(err, provider);
-      router.recordResult(provider, route.model, {
-        ok: false, statusCode: status, retryAfterMs: err.retryAfterMs || 0, latencyMs: err.latencyMs || 0,
-        error: err.message, taskLabel: task.label, scope,
-      });
-      rateLimiter.recordFailure(provider, acct.id);
+      if (err.offline) breaker.release(provider);
+      else {
+        onlyOffline = false;
+        registry.report(provider, acct.id, false, status, err.latencyMs || 0, 0, err.retryAfterMs || 0);
+        router.recordResult(provider, route.model, {
+          ok: false, statusCode: status, retryAfterMs: err.retryAfterMs || 0, latencyMs: err.latencyMs || 0,
+          error: err.message, taskLabel: task.label, scope,
+        });
+        rateLimiter.recordFailure(provider, acct.id);
+      }
       ledger.record({
         kind, provider, model: route.model, mode, owner: context.owner(), ok: false, status,
         error: err.message, ttftMs: err.latencyMs || 0, account: acct.id, chatId, failover: failovers > 0,
@@ -141,13 +148,19 @@ async function complete({
         });
       }
       if (!next) break;
-      const why = status ? `HTTP ${status}` : (err.message || 'error').slice(0, 60);
+      const why = err.offline ? 'could not be reached' : status ? `HTTP ${status}` : (err.message || 'error').slice(0, 60);
       logger.warn('Failover', { from: `${provider}:${route.model}`, to: `${next.providerName}:${next.model}`, why, attempt: failovers });
       onEvent({ type: 'info', message: `${provider} · ${route.model} failed (${why}) — trying ${next.providerName} · ${next.model}` });
       route = next;
     }
   }
 
+  if (lastErr && onlyOffline) throw Object.assign(offlineError(), { cause: lastErr });
+  // A refused key or a spent limit is better said in words than as the provider's raw answer.
+  if (lastErr && [401, 403, 429].includes(lastErr.statusCode)) {
+    const why = unavailableError();
+    if (why.code !== 'NO_PROVIDER') throw Object.assign(why, { cause: lastErr });
+  }
   const err = new Error(`All providers failed after ${failovers} attempt(s). Last error: ${lastErr ? lastErr.message.slice(0, 300) : 'unknown'}`);
   err.code = 'ALL_FAILED';
   err.cause = lastErr;

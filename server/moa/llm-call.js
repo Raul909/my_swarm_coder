@@ -6,6 +6,7 @@ const endpoints = require('../providers/endpoints');
 const modelCatalog = require('../providers/model-catalog');
 const registry = require('../providers/provider-registry');
 const { streamChat } = require('../llm/stream');
+const { offlineError, unavailableError } = require('../providers/availability');
 
 // Worth a second attempt: timeouts and server / network trouble. Never auth, 429 or other 4xx.
 const isRetryable = (status) => status === 408 || status >= 500;
@@ -93,6 +94,8 @@ async function callLLM({
   if (signal?.aborted) throw new Error('Aborted');
 
   const errors = [];
+  let asked = 0;            // calls that were made, and how many of them found no internet
+  let offline = 0;
   const tried = new Set();
   const providerOrder = [provider, ...FALLBACK_ORDER].filter(Boolean);
 
@@ -109,6 +112,7 @@ async function callLLM({
     // Claude Code runs as a subprocess, not HTTP.
     if (ep.subprocess) {
       if (p !== provider && !registry.usableCount('claude')) continue;
+      asked++;
       try {
         const { claudeChat } = require('../providers/claude-code-adapter');
         const t0 = Date.now();
@@ -156,6 +160,7 @@ async function callLLM({
         if (signal?.aborted) throw new Error('Aborted');
         const metrics = {};
         const t0 = Date.now();
+        asked++;
         try {
           if (!rateLimiter.canProceed(p, keyObj.id)) {
             await rateLimiter.waitAndRetry(p, keyObj.id, async () => true, 1);
@@ -171,6 +176,13 @@ async function callLLM({
           if (err && err.code === 'LOCAL_RATE_LIMIT') {
             // Our own limiter refused; the provider never saw the request, so the key pays nothing.
             errors.push(`${p}: local rate limit`);
+            keyRejected = true;
+            break;
+          }
+          if (err && err.offline) {
+            // No internet: not the key's fault, and the next model would not get out either.
+            offline++;
+            errors.push(`${p}: could not be reached`);
             keyRejected = true;
             break;
           }
@@ -194,6 +206,8 @@ async function callLLM({
     }
   }
 
+  if (!asked) throw unavailableError();
+  if (offline === asked) throw offlineError();
   throw new Error(`All failed: ${errors.join('; ')}`);
 }
 

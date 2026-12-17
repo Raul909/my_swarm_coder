@@ -97,6 +97,11 @@ class CircuitBreaker {
     return c.state;
   }
 
+  /** The trial request ended without a verdict (stopped by the user, or no internet): let another one try. */
+  release(provider) {
+    this._circuit(provider).halfOpenInFlight = false;
+  }
+
   recordSuccess(provider) {
     const c = this._circuit(provider);
     c.totalCalls++;

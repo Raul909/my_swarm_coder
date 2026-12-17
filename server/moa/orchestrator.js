@@ -191,7 +191,9 @@ class MoAOrchestrator {
 
     // Nothing worked: say so plainly instead of "aggregating" a pile of error messages.
     if (!succeeded.length) {
-      const reasons = agentOutputs.map(o => `- ${o.agent} (${o.taskId}): ${String(o.error || o.result || 'no output').slice(0, 200)}`).join('\n');
+      // One cause for all of them (no internet, no key) is said once.
+      const causes = [...new Set(agentOutputs.map(o => String(o.error || o.result || '')))];
+      const reasons = causes.length === 1 && causes[0] ? causes[0].slice(0, 400) : agentOutputs.map(o => `- ${o.agent} (${o.taskId}): ${String(o.error || o.result || 'no output').slice(0, 200)}`).join('\n');
       const finalResult = isStopped()
         ? 'The run stopped before any agent finished.'
         : `Every agent in this run failed, so there is no answer to show.\n\n${reasons}`;

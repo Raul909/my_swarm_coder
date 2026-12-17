@@ -228,6 +228,15 @@ class ProviderRegistry {
     return (this.accounts[provider] || []).find((a) => this._visible(a) && this._usable(a, now)) || null;
   }
 
+  /** Milliseconds until a key of this provider can be used (0: now), or null when none can until something changes. */
+  waitMs(provider) {
+    const now = Date.now();
+    const waits = (this.accounts[provider] || [])
+      .filter((a) => this._visible(a) && a.errors < DISABLED_AT && !this._atDailyCap(a))
+      .map((a) => Math.max(0, a.cooldownUntil - now));
+    return waits.length ? Math.min(...waits) : null;
+  }
+
   /**
    * Report the result of a call so rotation can adapt. Only what is about the key counts
    * against it: auth failures, rate limits (429) and server errors. A 400/404/410 is about

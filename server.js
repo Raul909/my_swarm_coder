@@ -79,6 +79,7 @@ const { asyncRoute, jsonErrorHandler, requireString, bodyObject, terminalGate, w
 const { resolveFolder, realFolder, folderError } = require('./server/utils/folder-path');
 const { decodeText, detectEncoding, encodeText } = require('./server/utils/text-file');
 const projectFiles = require('./server/files');
+const { hasAnyProvider, unavailableError } = require('./server/providers/availability');
 
 const app = express();
 const PORT = parseInt(process.env.PORT, 10) || 3000;
@@ -528,7 +529,8 @@ app.post('/api/chat/stream', async (req, res) => {
     ? `\n- SESSION CACHED PLAN:\n${String(cachedPlan.planText || cachedPlan).substring(0, 1500)}` : '';
 
   let retrievedContext = '';
-  if (mode === 'simple' || convo.projectId) {
+  // Not when nobody can answer: the search may wait for its model, and the person needs a key first.
+  if ((mode === 'simple' || convo.projectId) && hasAnyProvider()) {
     retrievedContext = await gatherRetrievedContext(convo.projectId, message);
   }
   const ragBlock = retrievedContext ? `\n\n${retrievedContext}` : '';
@@ -726,6 +728,7 @@ app.post('/api/moa/stream', async (req, res) => {
 
   try {
     writeEvent({ type: 'moa_start', message: 'MoA pipeline initialized' });
+    if (!hasAnyProvider()) throw unavailableError();
 
     // ── Instant replay on an identical repeat request ────────────────────────
     const cachedMoa = await responseCache.get(moaCacheMsgs, moaCacheModel, 'moa', 0);
@@ -848,7 +851,7 @@ app.post('/api/moa/stream', async (req, res) => {
 
   } catch (err) {
     logger.error('MoA pipeline error', { error: err.message });
-    writeEvent({ type: 'moa_error', error: err.message });
+    writeEvent({ type: 'moa_error', error: err.message, code: err.code });
   } finally {
     clearInterval(heartbeat);
   }

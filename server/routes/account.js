@@ -16,6 +16,7 @@ const endpoints = require('../providers/endpoints');
 const modelCatalog = require('../providers/model-catalog');
 const paths = require('../paths');
 const logger = require('../logger');
+const { isOffline } = require('../providers/availability');
 
 const router = express.Router();
 
@@ -207,7 +208,7 @@ router.post('/keys/test', (req, res) => {
     });
   });
   r.on('timeout', () => r.destroy(new Error('timed out')));
-  r.on('error', (e) => res.json({ success: false, status: 0, latencyMs: Date.now() - t0, error: e.message }));
+  r.on('error', (e) => res.json({ success: false, status: 0, latencyMs: Date.now() - t0, error: isOffline(e) ? `No internet connection: ${ep.name} could not be reached.` : e.message }));
   r.end();
 });
 
