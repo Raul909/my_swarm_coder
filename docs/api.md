@@ -123,8 +123,15 @@ Errors: `401 "Sign in first."`; `403` not from this computer.
 
 Who: session or loopback.
 Body: `provider` string, and either `key` string or `id` string (an existing key of that provider that is yours or the machine's). Neither is validated beyond what is listed.
-Success: `200 { success: boolean, status: number, latencyMs: number, models: number | null, error: string | null }`. The server calls the provider's model-list URL with the key. A network failure is also `200` with `success: false, status: 0`.
+Success: `200 { success: boolean, status: number, latencyMs: number, models: number | null, error: string | null }`. The server calls the provider's model-list URL with the key. A network failure is also `200` with `success: false, status: 0`; with no internet the error says so.
 Errors: `400` provider cannot be tested, or no key to test.
+
+### POST /api/keys/detect
+
+Who: session or loopback.
+Body: `text` string, default empty. The page asks this before it sends a message, so a pasted key is never sent or stored.
+Success: `200 { success: true, found: boolean, provider: string | null, name: string | null, key: string | null }`: the first API key in the text, and the provider it belongs to when its format says so. Nothing is stored.
+Errors: none of its own.
 
 ### GET /api/keys/health
 
@@ -257,7 +264,7 @@ Who: session or loopback. Response: SSE.
 Body: `message` string, required. `mode` string, default `"simple"`; `plan`, `build`, `swarm` and `simple` have their own prompt, any other value falls back to `simple`. `model` string, default `"auto"`, not validated. `history` array, default `[]`, used only when there is no project chat or session; elements are not validated. `skills` array of skill ids, default `[]`; only the first 20 are used. `strategy` string, optional, overrides the routing strategy.
 Headers (optional): `x-project-id` and `x-chat-id` (or `projectId` and `chatId` in the body) select a project chat; `x-session-id` (or query `sessionId`) selects a session; `x-routing-strategy`; `x-compression` (`off`, `lite`, `balanced`, `aggressive`).
 Success: `200` SSE. Frames have a `type`: `meta` (provider, model, routing decision), `chunk` (`content`), `reasoning_start`, `reasoning_token` (`content`), `reasoning_end`, `info` (`message`), `done` (`stats`, `provider`, `model`, `partial`). Response headers `X-Swarm-Decision` and `X-Swarm-Compression` carry the routing and compression summary. An identical earlier request is replayed from the cache with `cached: true`.
-Errors: `400 { error: "Message is required" }` (no `success` field). After the stream has opened, a failure is a frame `{ type: "error", error, code }` inside a `200`. A client that disconnects cancels the upstream call.
+Errors: `400 { error: "Message is required" }` (no `success` field). `400 { success: false, code: "KEY_IN_MESSAGE", provider, error }` when the text holds an API key; it is not stored or sent. After the stream has opened, a failure is a frame `{ type: "error", error, code }` inside a `200`. `code` says why nobody could answer: `NO_PROVIDER` (no key yet), `KEYS_STOPPED` (every key was refused or used up), `COOLING` (a rate limit; the text says how long), `OFFLINE` (no internet) or `ALL_FAILED`. A client that disconnects cancels the upstream call.
 
 ### POST /api/chat/session/clear
 
@@ -271,7 +278,7 @@ Errors: none of its own.
 Who: session or loopback. Response: SSE (Mixture of Agents pipeline).
 Body: `message` string, required. `history` array, default `[]`, used when there is no project chat, not validated. `model` string, optional; `"auto"` or empty lets the pipeline choose. `provider` string, optional; used when `model` is given, defaults to `nvidia`; `ollama` models are detected by an `ollama/` prefix. `speed` string, default `"quality"`; `"fast"` is the other value the code documents, nothing checks it. Project and chat selection works as in `POST /api/chat/stream`.
 Success: `200` SSE. Frame types: `moa_start`, `moa_status` (`stage`, `message`), `moa_plan`, `moa_knowledge`, `moa_chunk`, `moa_task_done`, `moa_reasoning`, `moa_critic_review`, `moa_final_chunk`, `moa_notice`, `moa_heartbeat` (every 2.5 s), `moa_done` (`finalResult`, `taskCount`, `stats`), `moa_error`.
-Errors: `400 { error: "Message is required" }` (no `success` field). Later failures arrive as `moa_error` inside a `200`.
+Errors: `400 { error: "Message is required" }` (no `success` field). `400 { success: false, code: "KEY_IN_MESSAGE", provider, error }` when the text holds an API key; it is not stored or sent. Later failures arrive as `moa_error` (`error`, `code` as in `POST /api/chat/stream`) inside a `200`.
 
 ### GET /api/moa/stats
 
@@ -367,21 +374,24 @@ Errors: `403 { success: false, code: "FORBIDDEN", error: "Running code is only a
 
 ### POST /api/system/pick-folder
 
-Who: session or loopback. Opens a folder dialog on the machine running the server, using `osascript` (macOS).
+Who: session or loopback. Opens a folder dialog on the machine running the server (macOS only).
 Body: none.
-Success: `200 { success: true, folderPath: string }`.
-Errors: `400 { success: false, error }` when the dialog is cancelled, nothing is chosen, or the platform has no `osascript`.
+Success: `200 { success: true, folderPath: string }`, or `200 { success: true, cancelled: true, folderPath: null }` after Cancel.
+Errors: `501` with `code: "UNSUPPORTED"` on Windows and Linux, where the page uses `GET /api/system/folders`; `400 { success: false, error }` when the dialog could not be opened.
 
 ### GET /api/system/folders
 
 Who: session or loopback.
-Request: query `dir` string, default the server's working directory; a leading `~` means the home folder. Any folder on the computer can be listed; it is not limited to projects.
-Success: `200 { success: true, cwd, home, currentDir, parentDir, folders: [{ name, path }] }`. Hidden folders and `node_modules` are left out.
-Errors: `404 { success: false, error: "Directory not found" }`; `500 { success: false, error }`.
+Request: query `dir` string, default the home folder; `~`, quotes around the path and `file://` addresses are understood. Any folder on the computer can be listed; it is not limited to projects.
+Success: `200 { success: true, cwd, home, currentDir, parentDir, folders: [{ name, path }], drives: string[] }`. `drives` lists the drives on Windows and is empty elsewhere. Hidden folders and `node_modules` are left out.
+Errors: `{ success: false, error, code }` with `404 NO_DIR`, or `400` and `BAD_PATH`, `NOT_DIR` or `NO_ACCESS`; `500` for anything else.
 
 ## Projects
 
-A project is a folder on this computer plus its chats and search index. File paths below are relative to the project folder. The path check compares path text after resolving `..`; it does not resolve symbolic links.
+A project is a folder on this computer plus its chats and search index. One folder is one project, however its path is written.
+
+A `project` carries `index: { status, files, total, chunks, error }`. `status` is `pending`, `indexing`, `ready` or `error`. `total` counts the readable files found, `files` the ones read: at most 800, the ones that say most about the project first. Changed files are read again before a search. Files that hold secrets (`.env`, private keys) are never read into the index.
+ File paths below are relative to the project folder. The path check compares path text after resolving `..`; it does not resolve symbolic links.
 
 ### GET /api/projects
 
@@ -392,9 +402,9 @@ Errors: none of its own.
 ### POST /api/projects
 
 Who: session or loopback.
-Body: `folderPath` string, required, must be an existing folder. `name` string, optional, not validated here.
-Success: `200 { success: true, project }`.
-Errors: `400 { success: false, error, code }` with `code` `BAD_PATH`, `NO_DIR` or `NOT_DIR`; `500` for anything else.
+Body: `folderPath` string, required, must be an existing folder; `~`, quotes around the path and `file://` addresses are understood, a relative path is refused. `name` string, optional, default the folder's name.
+Success: `200 { success: true, project }`. Reading the folder starts at once and goes on after the reply. A folder that is already a project of this user comes back as that project with `existing: true`.
+Errors: `400 { success: false, error, code }` with `code` `BAD_PATH`, `NO_DIR`, `NOT_DIR` or `NO_ACCESS`; `500` for anything else.
 
 ### GET /api/projects/:id
 
@@ -411,7 +421,7 @@ Errors: none of its own.
 ### POST /api/projects/:id/reindex
 
 Who: session or loopback. Body: none.
-Success: `200 { success: true, project }` after the code search index is rebuilt.
+Success: `200 { success: true, project }` at once, with `index.status: "indexing"`. Poll `GET /api/projects/:id` until it is `ready` or `error`.
 Errors: `404 { success: false, error: "Project not found" }`.
 
 ### GET /api/projects/:id/tree
@@ -458,15 +468,15 @@ Errors: `404` unknown project, or `"Not found."` for a missing or outside path.
 ### GET /api/projects/:id/file
 
 Who: session or loopback.
-Request: path `id`; query `path` string, required. The file is read as UTF-8.
-Success: `200 { success: true, path, content }`.
-Errors: `400 "File path required"`; `403 "Access denied"` outside the project; `404` unknown project; `500` for any read failure, including a file that does not exist.
+Request: path `id`; query `path` string, required. Read as UTF-8, UTF-16 or Windows-1252, whichever the file is.
+Success: `200 { success: true, path, content, encoding, mtime }`. `path` is the path every other route uses for this file.
+Errors: `400 "File path required"`; `400 IS_DIR`; `403 "Access denied"` outside the project, or no permission to read; `404` unknown project or file; `413 TOO_LARGE` above 5 MB; `415 BINARY` when the file is not text; `500` for any other read failure.
 
 ### PUT /api/projects/:id/file
 
 Who: session or loopback.
 Body: `path` string, required. `content` string, required (an empty string writes an empty file). `baseMtime` number, optional: the `mtime` the editor loaded. The parent folder must already exist. The file is written through a temp file and a rename.
-Success: `200 { success: true, mtime }`, the file's new modification time in whole milliseconds. An existing file is overwritten.
+Success: `200 { success: true, mtime }`, the file's new modification time in whole milliseconds. An existing file is overwritten and keeps its text encoding.
 Errors: `400 BAD_FIELD` when `path` is missing or not a string, `"content must be a string"`, or `"baseMtime must be a number"`; `403 "Access denied"`; `404 "Project not found"`, or `"Folder not found"` when the parent folder does not exist; `409 { success: false, error: "The file changed on disk since you opened it", code: "CONFLICT", mtime }` when `baseMtime` is given and the file's current mtime differs; `500 "Could not save the file"`.
 
 ### POST /api/projects/:id/file
@@ -474,14 +484,14 @@ Errors: `400 BAD_FIELD` when `path` is missing or not a string, `"content must b
 Who: session or loopback. Creates a file or a folder.
 Body: `path` string, required. `isDir` boolean, optional: true makes a folder. `content` string, optional, for a file.
 Success: `200 { success: true, path }`. Parent folders are created as needed.
-Errors: `400 "File path required"`; `403 "Access denied"`; `404` unknown project; `409 "Already exists"`; `500`.
+Errors: `400 "File path required"`, or `BAD_NAME` for a name Windows does not allow (on Windows); `403 "Access denied"`; `404` unknown project; `409 "Already exists"`; `500`.
 
 ### PATCH /api/projects/:id/file
 
 Who: session or loopback. Renames or moves inside the project.
 Body: `path` string and `newPath` string, both required.
-Success: `200 { success: true, path: newPath }`.
-Errors: `400 "path and newPath required"`; `403 "Access denied"`; `404` unknown project; `409 "Target already exists"`; `500`.
+Success: `200 { success: true, path }`, the new path. Changing only the letter case works too.
+Errors: `400 "path and newPath required"`, or `BAD_NAME` as for `POST`; `403 "Access denied"`; `404` unknown project; `409 "Target already exists"`; `500`.
 
 ### DELETE /api/projects/:id/file
 
@@ -585,7 +595,7 @@ The queue is in memory: the last 100 tasks, lost when the server restarts.
 Who: session or loopback.
 Body: `message` string, required. `mode` string, default `"simple"`. `model` string, default `"auto"`. Neither of the last two is validated.
 Success: `200 { success: true, task: { id, status: "queued" } }`. The task then runs in the background.
-Errors: `400 { success: false, error: "Message required" }`.
+Errors: `400 { success: false, error: "Message required" }`; `400 { success: false, code: "KEY_IN_MESSAGE", provider, error }` when the text holds an API key; it is not stored or sent.
 
 ### GET /api/dispatch/history
 
@@ -716,7 +726,7 @@ Errors: `403`; `404 "Session not found"` no such session, or it belongs to anoth
 Who: loopback or session. Response: SSE.
 Body: `prompt` string. `maxBudgetUsd` number, optional. Neither is checked in the route.
 Success: `200` SSE of the agent's events, a `heartbeat` frame every 15 s, and a final `{ type: "turn_done", session, stopped }`. A dropped connection does not stop the agent; stopping is `POST .../stop`.
-Errors: `403` before the stream. After it opens, failures are frames `{ type: "agent_error", message, status }`.
+Errors: `403` before the stream; `400 { success: false, code: "KEY_IN_MESSAGE", provider, error }` when the text holds an API key; it is not stored or sent, also before it. After it opens, failures are frames `{ type: "agent_error", message, status }`.
 
 ## Coding agents, skills and tools
 
@@ -786,7 +796,7 @@ Errors: `403`; `404 "Conversation not found"` no such conversation, or it belong
 Who: loopback or session. Response: SSE.
 Body: `prompt` string, required in practice (`400` frame "Type something for the agent to do."). `agent` string, optional: switches the conversation to that agent before the turn.
 Success: `200` SSE of the agent's events, `heartbeat` every 15 s, then `{ type: "turn_done", session, stopped, error }`. A dropped connection does not stop the turn.
-Errors: `403` before the stream. After it opens, failures are frames `{ type: "agent_error", message, status }`; the status can be `404` (no such conversation), `409` (already working), `429` (too many turns at once) or `400` (unknown agent, or the agent needs an API key).
+Errors: `403` before the stream; `400 { success: false, code: "KEY_IN_MESSAGE", provider, error }` when the text holds an API key; it is not stored or sent, also before it. After it opens, failures are frames `{ type: "agent_error", message, status }`; the status can be `404` (no such conversation), `409` (already working), `429` (too many turns at once) or `400` (unknown agent, or the agent needs an API key).
 
 ### GET /api/skills
 

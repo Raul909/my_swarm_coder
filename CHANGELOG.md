@@ -10,6 +10,63 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
 
 ## [Unreleased]
 
+### Added
+
+- **A pasted API key stays on your computer.** Sending a message that holds a key used to
+  hand it to a model and keep it in the conversation. Swarm now stops the message, says
+  what it found, and offers to put the key in the right box under Settings → API keys.
+  The phone app and coding agents are covered too, and keys in older conversations are
+  blanked out before a conversation is sent on.
+- **An easier start.** Without a key, the first message leads straight to the Groq box
+  with a link to a free key. An empty conversation suggests questions that work right
+  away, with other ones once a project is open. Auto, Multi-agent and "Best model for the
+  task" explain themselves when you point at them, and a one-word message gets a short
+  explanation and a question back.
+- **A folder list to click through** when you open a folder in a browser on Windows or
+  Linux, with your drives on Windows. Before, the path had to be typed.
+
+### Changed
+
+- **Projects are read more completely.** The files that say most about a project come
+  first, Windows and .NET files are included, files that changed are read again before an
+  answer, and Swarm says how many files it read. Opening a folder no longer waits for it.
+- **Files and open editors follow the disk.** Files made or changed by a terminal, an
+  agent, Git or another editor appear by themselves. Text you have not saved is never
+  replaced.
+- The first message no longer waits for the search model to download.
+
+### Fixed
+
+- Answers were told that the project was Swarm's own folder, and not which project was open.
+- `.env` files and private keys in a project could reach a model through code search. They
+  are no longer read, and are removed from existing indexes.
+- The same folder could be opened as several projects. Each folder is now one project,
+  however its path is written (letter case, links, a trailing slash, quotes, `~`).
+- A folder that cannot be read says why, including when macOS privacy settings block it.
+- Windows: Claude Code, Codex, Gemini CLI and other agents installed with npm, pnpm or
+  Yarn failed to start. OneDrive folders looked empty. Show in File Explorer opened the
+  wrong folder for paths with spaces. File names that Windows does not allow are refused.
+- Saving a file kept neither its Windows line endings nor its text encoding (UTF-16,
+  Windows-1252). A binary or very large file says so instead of opening as garbage.
+- `README.md` can be renamed to `readme.md`, and Cancel in the folder dialog means cancel.
+- With no internet, a rate limit or a refused key, Swarm says which it is and how long to
+  wait, in well under a second, instead of "add an API key". Being offline no longer puts
+  your keys on hold, and stopping an answer no longer locks a provider out.
+- Unsaved edits, terminals and agent turns survive switching files and conversations, and
+  projects, settings and conversations survive a crash while they are being saved.
+- A provider that drops the connection mid-answer is noticed, and the next one takes over.
+- The phone page works without fonts and icons from the internet.
+- `npm install` no longer warns about install scripts.
+
+### Security
+
+- Each project, session and conversation is visible only to the account that owns it.
+- The desktop app's server accepts only the app itself, through a one-time launch link.
+- Coding agents no longer inherit every environment variable, and installing an extension
+  that runs commands shows them and asks first.
+- Sign-in attempts are limited, pages send a Content-Security-Policy, and dependencies
+  with known problems were updated. See [SECURITY.md](SECURITY.md).
+
 ## [1.3.0] - 2026-12-01
 
 ### Added

@@ -28,7 +28,8 @@ on your computer, with your own keys and logins.
   plus settings for the editor, terminal and file explorer. Settings has a search box.
 - A file explorer that shows every folder, however deep, including hidden ones such as
   `.github`. Each folder can be seen in detail: sizes, dates, what kinds of files it
-  holds, and its largest files. Find a file by name, and see any file's properties.
+  holds, and its largest files. Find a file by name, and see any file's properties. Files
+  changed by a terminal, an agent or another editor show up by themselves.
 - A terminal, a file editor, and a phone app to send tasks from your phone.
 
 ![Usage page](docs/images/usage.png)
@@ -48,7 +49,8 @@ choose Open (Mac), or choose More info → Run anyway (Windows).
 
 ## Getting started
 
-1. Add an API key in Settings → API keys. Groq, NVIDIA NIM and Gemini have free tiers.
+1. Add an API key in Settings → API keys. Groq, NVIDIA NIM and Gemini have free tiers; with
+   no key yet, the first message you send takes you to the Groq box and its free key.
    Claude Code uses your existing login.
 2. Open the folder you work in, from the top of the sidebar.
 3. Ask. The menu under the message box chooses who answers: Auto, Multi-agent, or a
@@ -59,13 +61,37 @@ choose Open (Mac), or choose More info → Run anyway (Windows).
 Coding agents need to be installed on your computer. Gemini CLI also needs a Gemini API
 key, because Google no longer accepts personal Google sign-ins for it.
 
+## Run from source
+
+Needs [Node.js](https://nodejs.org) 24 and Git.
+
+```bash
+git clone https://github.com/Raul909/my_swarm_coder.git
+cd my_swarm_coder
+npm install
+npm start            # then open http://127.0.0.1:3000
+```
+
+**Windows: "npm.ps1 cannot be loaded because running scripts is disabled on this system".**
+PowerShell blocks npm's script. Allow scripts in this window only, then run the commands
+again:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+Or use Command Prompt, or type `npm.cmd` instead of `npm`.
+
+More for developers: [docs/development.md](docs/development.md).
+
 ## Privacy
 
 Swarm runs on your computer and only talks to the model providers you choose (and to Open
 VSX when you browse extensions). Other devices can reach it only if you turn on phone
 access, and then they have to sign in. API keys saved to a Swarm account are encrypted
-with your password. Keys saved for the computer itself are plain text in a key file. How
-requests are trusted: [SECURITY.md](SECURITY.md).
+with your password. Keys saved for the computer itself are plain text in a key file. A key
+pasted into a message by mistake is not sent, and `.env` files and private keys in your
+projects are not read into code search. How requests are trusted: [SECURITY.md](SECURITY.md).
 
 ## Documentation
 
