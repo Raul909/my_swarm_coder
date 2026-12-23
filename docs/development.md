@@ -16,6 +16,16 @@ npm run dev:lan      # also let phones on your network connect (they sign in)
 
 Keys can also go in `.env`; see [configuration](configuration.md).
 
+**Windows: "npm.ps1 cannot be loaded because running scripts is disabled on this system".**
+PowerShell blocks npm's script. Allow scripts in this window only, then run the commands
+again:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+Or use Command Prompt, or type `npm.cmd` instead of `npm`.
+
 ## Tests
 
 ```bash
