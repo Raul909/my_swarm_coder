@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'connect_screen.dart';
-import 'main.dart' show pageBackground;
+import 'main.dart' show pageBackground, pageFrame;
 import 'servers.dart';
 
 /// Swarm IDE's own phone page, /mobile/, from the computer this phone is paired with.
@@ -86,7 +86,9 @@ class DispatchScreenState extends State<DispatchScreen> {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) => didPop ? null : _back(),
       child: Scaffold(
+        backgroundColor: pageFrame,
         appBar: AppBar(
+          backgroundColor: pageFrame,
           toolbarHeight: 48,
           titleSpacing: 16,
           title: Text(
@@ -106,16 +108,19 @@ class DispatchScreenState extends State<DispatchScreen> {
             ),
           ],
         ),
-        body: Stack(
-          children: [
-            WebViewWidget(controller: controller),
-            if (_progress < 100 && _error == null)
-              LinearProgressIndicator(value: _progress / 100),
-            if (_error != null)
-              Positioned.fill(
-                child: ColoredBox(
-                  color: pageBackground,
-                  child: SafeArea(
+        // Android 15 and later draw an app under the system's own buttons. The page has its tabs
+        // there, so it has to end above them.
+        body: SafeArea(
+          top: false,
+          child: Stack(
+            children: [
+              WebViewWidget(controller: controller),
+              if (_progress < 100 && _error == null)
+                LinearProgressIndicator(value: _progress / 100),
+              if (_error != null)
+                Positioned.fill(
+                  child: ColoredBox(
+                    color: pageBackground,
                     child: ListView(
                       padding: const EdgeInsets.all(24),
                       children: [
@@ -156,8 +161,8 @@ class DispatchScreenState extends State<DispatchScreen> {
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

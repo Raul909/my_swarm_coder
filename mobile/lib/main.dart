@@ -16,7 +16,9 @@ Future<void> main() async {
 }
 
 const accent = Color(0xFF8CCF2E);
-const pageBackground = Color(0xFF080C14); // the phone page's own background
+// The phone page's own colors: its background, and that of its header and tabs.
+const pageBackground = Color(0xFF111110);
+const pageFrame = Color(0xFF1A1A19);
 
 ThemeData swarmTheme() {
   final scheme =

@@ -2,9 +2,11 @@
 
 Send coding tasks from your phone to Swarm IDE on your computer. The app pairs with your
 computer (QR code or address), then shows that computer's own phone page, `/mobile/`, so
-it always matches the version of Swarm IDE it talks to. Chat, multi-agent runs, the task
-list and sign-in all live on that page; the app adds pairing, a home-screen icon, error
-handling and switching between computers.
+it always matches the version of Swarm IDE it talks to. The page has the conversations of
+the computer: ask Auto, Multi-agent or any coding agent that is set up there, in any
+project folder that was opened there, and go on with it on either side. The work runs on
+the computer, so it does not stop when the phone locks or loses its connection. The app
+adds pairing, a home-screen icon, error handling and switching between computers.
 
 ```mermaid
 flowchart LR
@@ -31,16 +33,17 @@ flowchart LR
 
 ## Connect
 
-1. On your computer, in Swarm IDE: **Account → Connect a phone…**, then turn on **Let
-   phones on this network connect**. It shows a QR code and an address such as
-   `http://192.168.1.20:3000`. (From a checkout, `npm run dev:lan` does the same.)
+1. On your computer, in Swarm IDE: **Settings → Phone**, then turn on **Let phones on this
+   network connect**. It shows a QR code and an address such as
+   `http://192.168.1.20:51234/mobile/`. (From a checkout, `npm run dev:lan` starts a server
+   that phones can reach, on port 3000.)
 2. In the app, **Scan the QR code**, or type the address.
 3. Sign in with your Swarm IDE account. Phones always have to sign in; accounts are made
    on the computer.
 
 The phone and the computer must be on the same network, Swarm IDE must be open, and the
-computer awake. If the app cannot reach it, a firewall is the usual cause: the Connect a
-phone window on the computer checks for that and says where to allow it.
+computer awake. If the app cannot reach it, a firewall is the usual cause: **Settings →
+Phone** on the computer shows whether a phone has got through, and where to allow it.
 
 ## Develop
 
