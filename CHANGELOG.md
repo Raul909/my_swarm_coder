@@ -10,6 +10,60 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
 
 ## [Unreleased]
 
+### Added
+
+- **Extensions from almost anywhere.** **Add…** on the Extensions page takes a repository
+  (`owner/repo` or its address), one folder of it, an install command copied from an
+  agent's README, the page of a VS Code theme, a folder, or a `.vsix` or `.zip` file. Swarm
+  shows what is in it and what it would run, and installs exactly that copy.
+- **Skills made for one agent work for all of them.** Any collection of `SKILL.md` files, a
+  Claude Code plugin or a Gemini CLI extension can be added, and every agent in Swarm can
+  follow its skills.
+- **GitHub Copilot CLI and Factory Droid** in the extension catalog.
+- **Agents are set up from where you pick them.** Choosing one that is not installed types
+  its install command into a terminal for you to run, and picks the agent once it is there.
+  One that needs a key or a sign-in takes you to it.
+- For extension authors: `argsPlan`, `argsFull`, `argsFolder` and `signIn`
+  ([docs](docs/extensions.md#agents)).
+
+### Changed
+
+- **One conversation for every AI.** Auto, Multi-agent and all coding agents answer in the
+  same conversation. Change who answers at any message, and it knows what was said before.
+  Chats from earlier versions are in the same list and can be continued.
+- **Answers do not depend on the page.** Close it, reload it or lose the connection: the
+  work goes on, and is there, whole, when you come back.
+- **Multi-agent answers with the agents' own work.** Every agent now gets the request, the
+  conversation, the matching code of the project, the chosen skills and the finished parts
+  it builds on. The answer contains the agents' code as they wrote it, not a retelling. One
+  card shows who did what, with which model, for how long, and what the review said.
+- **The phone has the computer's conversations.** Ask any agent in any of your project
+  folders, and go on on either side. The app can be closed while the computer works. Tasks
+  that 1.4.0 listed only on the phone are no longer shown.
+
+### Fixed
+
+- **Pairing a phone: the QR code is back.** With phone access on, Settings → Phone was
+  empty in the Mac and Windows apps: no code, no address, and no way to turn it off again.
+  The page now also says when a phone has got through, and on a Mac when the firewall keeps
+  phones out.
+- Phone app: the tabs were under Android's own buttons, Back closed the app, a follow-up did
+  not know the earlier messages, an answer was lost when the app was left, and the start
+  screen and the lists of choices were white.
+- Turning phone access on or off made the desktop app forget the open project, the chosen
+  agent and its layout.
+- With **Plan only**, Qwen Code could change files. Goose failed when a message began with a
+  dash.
+- Windows: skills had no names.
+- The search for VS Code themes also listed icon themes, which cannot be used.
+- Deleting a conversation while an agent works in it left the end of the answer on disk.
+- Mac: the firewall can let phones in without asking, because the app's Node.js keeps its
+  publisher's signature.
+
+### Security
+
+- Tasks sent through the dispatch API are listed only for the account that sent them.
+
 ## [1.4.0] - 2026-12-17
 
 ### Added

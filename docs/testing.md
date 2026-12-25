@@ -3,7 +3,11 @@
 Part of [Swarm IDE](../README.md). What each check proves, and the numbers it measured.
 
 ```bash
-npm run check              # everything below except ui:check: 315 checks + the version check
+npm run ci                 # what CI runs: lint, types, npm test, every check below and both browser
+                           # checks, in an empty home folder, so no real key or login is used
+npm test                   # the tests in test/: one for each bug that was fixed, and whole turns with a
+                           # stand-in model and agent, on the server, the computer's page and the phone's
+npm run check              # everything below except the browser checks: 405 checks + the version check
 npm run settings:check     # clamping, precedence, presets, and that settings reach code (43)
 npm run prefs:check        # theme and editor preferences: schema checks, partial updates (8)
 npm run files:check        # explorer: any depth, hidden/generated flags, path checks,
@@ -11,7 +15,12 @@ npm run files:check        # explorer: any depth, hidden/generated flags, path c
 npm run ext:check          # extensions: catalog, install/disable/uninstall, what they add,
                            # manifest checks, VS Code theme conversion, .vsix           (40)
 npm run mac:check          # QoS reaches E-cores, containment enforced, sampler cost   (9)
+npm run governor:check     # machine pressure: no flapping around a limit, presets     (15)
 npm run routing:check      # breaker, lockout, scoring, strategies, TTFT budget       (38)
+npm run task:check         # which model a question needs, by its words and its size  (22)
+npm run moa:check          # Multi-agent: order, failures, corrections, stopping      (28)
+npm run hub:check          # what each coding agent is started with, and its output;
+                           # skills and tools                                         (25)
 npm run compression:check  # compression safety first, ratios second                  (23)
 npm run ollama:check       # eviction, fit checks, debounce, unreachable Ollama       (20)
 npm run vector:check       # ranking matches the reference + layout benchmark         (22)
@@ -24,9 +33,13 @@ npm run ui:check           # drives the workbench in a browser (needs `npx playw
 npm run mobile:check       # drives the phone page as a phone does: sign-in, both send modes, every tab
 ```
 
+The browser tests in `test/ui/` and the two browser checks need a browser: without one they
+are skipped, not failed. See `CHROMIUM_PATH` in [development](development.md#tests).
+
 The desktop app has two end-to-end tests of its own: one drives every view of the app from
 source, the other checks a build the way a user gets it (from the `.dmg`, or through the
-Windows installer). See [desktop/README.md](../desktop/README.md#test).
+Windows installer). Both also turn phone access on and look at it from a phone's side. See
+[desktop/README.md](../desktop/README.md#test).
 
 The phone app has unit and widget tests (`cd mobile && flutter test`) and an end-to-end
 test that pairs, signs in and dispatches against a real server on a device; CI runs it on

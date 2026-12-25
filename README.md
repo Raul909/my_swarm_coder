@@ -38,7 +38,8 @@ it and choose Open (Mac), or click More info → Run anyway (Windows).
 3. Ask. The menu under the message box picks who answers: Auto, Multi-agent, or a
    specific coding agent.
 
-Coding agents have to be installed on your computer first. Gemini CLI also needs a Gemini
+Coding agents are programs of their own. Pick one that is not on your computer yet, and
+Swarm types its install command into the terminal for you. Gemini CLI also needs a Gemini
 API key.
 
 ## Run from source
