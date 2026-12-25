@@ -292,7 +292,8 @@ class DesktopApp:
         check("phone access turns on", switch(True))
         address = wait(lambda: self.js("document.querySelector('.phone-card .qr svg') && document.querySelector('.phone-addr').textContent"), 10)
         if phone.lan_addresses():
-            check("the page comes back to Settings → Phone with an address and a QR code", address, str(address))
+            check("the page comes back to Settings → Phone with an address and a QR code", address,
+                  str(address or self.js("(document.querySelector('.settings-body') || document.body).innerText.slice(0, 200)")))
         else:
             check("not tried from a phone's side: this computer is on no network", True)
         if address and bundle_root() is None and phone.blocked(self.server):

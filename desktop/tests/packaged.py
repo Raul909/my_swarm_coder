@@ -148,6 +148,7 @@ def run_app(exe: Path, work: Path, out: Path) -> None:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")   # written to a file or a pipe, Windows would use a code page without → or ─
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--app", help="an app bundle or folder to test directly (default: the newest .dmg or installer in desktop/dist)")
     ap.add_argument("--out", help="where to save the app's self-test report (default: a temporary folder)")

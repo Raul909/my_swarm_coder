@@ -25,6 +25,7 @@ DESKTOP = Path(__file__).resolve().parent.parent
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")   # written to a file or a pipe, Windows would use a code page without → or ─
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", help="a running server; omit to test embedded mode (the app starts its own)")
     ap.add_argument("--out", default=None, help="where to keep the report (default: a temporary folder)")
