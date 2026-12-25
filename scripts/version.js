@@ -136,7 +136,7 @@ function notes(tag) {
 
 ---
 
-**Downloads:** macOS (Apple Silicon) \`Swarm-IDE-${v}-macOS-arm64.dmg\` · Windows (x64) \`Swarm-IDE-${v}-Windows-x64-Setup.exe\`, or the portable \`.zip\` · Android \`Swarm-Dispatch-${v}-Android.apk\`. \`SHA256SUMS.txt\` lists a checksum for each file.${repo ? ` First launch and iPhone: see [Download](${repo}/blob/v${v}/README.md#download).` : ''}`);
+**Downloads:** macOS (Apple Silicon) \`Swarm-IDE-${v}-macOS-arm64.dmg\` · Windows (x64) \`Swarm-IDE-${v}-Windows-x64-Setup.exe\`, or the portable \`.zip\` · Android \`Swarm-Dispatch-${v}-Android.apk\`. \`SHA256SUMS.txt\` lists a checksum for each file.${repo ? ` First launch: see [Get started](${repo}/blob/v${v}/README.md#get-started). iPhone: see [the phone app](${repo}/blob/v${v}/mobile/README.md#install).` : ''}`);
 }
 
 const commands = { check, ready, sync, notes };

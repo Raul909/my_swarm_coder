@@ -336,7 +336,7 @@ The first release, and the first with desktop apps to download.
 ### Known limitations
 
 - The macOS app is not notarized and the Windows app is not code-signed, so the first
-  launch asks once (see [Download](README.md#download)).
+  launch asks once (see [Get started](README.md#get-started)).
 - There is no build for Intel Macs.
 - Accounts live on one computer; they do not sync.
 
