@@ -22,7 +22,9 @@ are also kept as the **Build and release** workflow's artifacts):
 
 - **macOS 13 or later, Apple Silicon**: `Swarm-IDE-<version>-macOS-arm64.dmg`. Open it
   and drag **Swarm IDE** to Applications. The app is signed ad hoc, not with an Apple
-  Developer ID, so the first launch needs **right-click → Open → Open**, or
+  Developer ID, so macOS stops the first launch. Open it once, close the warning, and click
+  **System Settings → Privacy & Security → Open Anyway**. On macOS 13 and 14,
+  **right-click → Open → Open** does the same, and in a terminal, on any version,
   `xattr -dr com.apple.quarantine "/Applications/Swarm IDE.app"`.
 - **Windows 10 (1809) or 11, x64**: `Swarm-IDE-<version>-Windows-x64-Setup.exe`. It
   installs for your user only (`%LOCALAPPDATA%\Programs\Swarm IDE`, no administrator
