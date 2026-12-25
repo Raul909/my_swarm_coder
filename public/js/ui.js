@@ -128,6 +128,18 @@ function blockedImage(src, alt) {
   return b;
 }
 
+/** Copy text. Browsers give the clipboard only to https and to this computer: from a phone it takes the older way. */
+export async function copyText(text) {
+  if (navigator.clipboard) { await navigator.clipboard.writeText(text); return; }
+  const box = h('textarea', { readonly: true, style: { position: 'fixed', top: 0, opacity: 0 } });
+  box.value = text;
+  document.body.append(box);
+  box.select();
+  const done = document.execCommand('copy');
+  box.remove();
+  if (!done) throw new Error('The browser did not copy it.');
+}
+
 /** Highlight code blocks and give each a header with its language and a copy button. */
 export function decorateCode(root) {
   for (const pre of root.querySelectorAll('pre')) {
@@ -145,7 +157,7 @@ export function decorateCode(root) {
     const copy = h('button', { class: 'icon-btn sm', title: 'Copy code', 'aria-label': 'Copy code' }, icon('copy', 'sm'));
     copy.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(code.textContent);
+        await copyText(code.textContent);
         copy.replaceChildren(icon('check', 'sm'));
         setTimeout(() => copy.replaceChildren(icon('copy', 'sm')), 1500);
       } catch (e) { toast('Copy failed — select the text instead', 'warn'); }
@@ -213,7 +225,7 @@ export async function promptDialog(title, { label = '', value = '', placeholder 
 
 let openMenu = null;
 /** Context menu anchored to an element. items: [{ label, icon, onclick, danger, hint } | 'sep' | { header }] */
-export function menu(anchor, items) {
+export function menu(anchor, items, { onclose } = {}) {
   if (openMenu) openMenu();
   const el = h('div', { class: 'menu', role: 'menu' }, items.map((it) => {
     if (it === 'sep') return h('div', { class: 'sep' });
@@ -228,7 +240,10 @@ export function menu(anchor, items) {
   el.style.top = `${r.bottom + hgt + 8 > window.innerHeight ? Math.max(8, r.top - hgt - 4) : r.bottom + 4}px`;
   const onDoc = (e) => { if (!el.contains(e.target)) close(); };
   const onKey = (e) => { if (e.key === 'Escape') close(); };
-  function close() { el.remove(); document.removeEventListener('mousedown', onDoc, true); document.removeEventListener('keydown', onKey, true); openMenu = null; }
+  function close() {
+    el.remove(); document.removeEventListener('mousedown', onDoc, true); document.removeEventListener('keydown', onKey, true); openMenu = null;
+    if (onclose) onclose();
+  }
   setTimeout(() => { document.addEventListener('mousedown', onDoc, true); document.addEventListener('keydown', onKey, true); });
   openMenu = close;
   el.querySelector('.mi')?.focus();

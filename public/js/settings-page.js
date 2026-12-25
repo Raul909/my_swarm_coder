@@ -10,7 +10,7 @@ import { openToolView, setPage } from './layout.js';
 import { paintKeys } from './keys.js';
 import { chooseFolder } from './folders.js';
 import { renderAccounts, loadAccounts } from './claude.js';
-import { loadAgents } from './agents.js';
+import { loadAgents, agentCatalog, selectAgent, setUpAgent, signInAgent } from './agents.js';
 import { openSettings } from './settings.js';
 import { signIn, createAccount, signOut, changePassword } from './auth.js';
 import { whenDesktop } from './desktop.js';
@@ -45,6 +45,7 @@ const KEYWORDS = {
   account: 'account sign in sign out password encrypt',
 };
 
+let paintAgents = () => {};   // the agent cards, while that section is open
 let section = storage.get('settingsSection', 'appearance');
 let query = '';
 
@@ -245,17 +246,10 @@ async function renderClaude(host) {
   renderAccounts(host);
 }
 
-async function renderAgents(host, actions) {
-  const refresh = h('button', { class: 'btn sm', title: 'Look again for agents installed since Swarm started' }, icon('refresh', 'sm'), 'Detect again');
-  refresh.addEventListener('click', async () => {
-    refresh.disabled = true;
-    await api('/api/agents?refresh=1').catch(() => {});
-    await loadAgents();
-    renderSettings('agents');
-  });
-  actions.append(refresh, moreIn('Agents'));
-  const list = await loadAgents();
-  const card = (a) => h('div', { class: 'card agent-card' },
+/** An agent with its state, and what can be done with it: use it, set it up, install it, sign in. */
+export function agentCard(a) {
+  const act = (label, ic, onclick) => h('button', { class: 'btn sm', onclick }, ic ? icon(ic, 'sm') : null, label);
+  return h('div', { class: 'card agent-card' },
     h('div', { class: 'card-head' },
       icon('bot', 'lg'),
       h('div', { class: 'grow' },
@@ -266,13 +260,28 @@ async function renderAgents(host, actions) {
           a.custom && a.command ? ` Runs ${a.command}.` : '',
           a.extension ? ` From the ${a.extension} extension.` : '')),
       a.site ? h('a', { class: 'btn sm ghost', href: a.site, target: '_blank', rel: 'noopener' }, 'Website', icon('external', 'sm')) : null,
+      a.installed && a.signIn ? act('Sign in…', 'user', () => signInAgent(a)) : null,
+      a.ready ? act('Use', null, () => { setPage('chat'); selectAgent(a.id); })
+        : a.installed ? act('Set up…', 'key', () => setUpAgent(a)) : a.install ? act('Install…', 'download', () => setUpAgent(a)) : null,
       a.custom ? h('button', { class: 'icon-btn', title: `Remove ${a.name}`, onclick: async () => {
         if (!(await confirmDialog('Remove agent?', `${a.name} leaves the picker. Conversations it took part in stay.`, { confirm: 'Remove', danger: true }))) return;
         await api(`/api/agents/custom/${a.id}`, { method: 'DELETE' });
         await loadAgents();
-        renderSettings('agents');
       } }, icon('trash')) : null),
     a.note ? h('p', { class: 'hint', style: { margin: '8px 0 0' } }, a.note) : null);
+}
+
+function renderAgents(host, actions) {
+  const refresh = h('button', { class: 'btn sm', title: 'Look again for agents installed since Swarm started' }, icon('refresh', 'sm'), 'Detect again');
+  refresh.addEventListener('click', async () => {
+    refresh.disabled = true;
+    await loadAgents({ refresh: true });
+    refresh.disabled = false;
+  });
+  actions.append(refresh, moreIn('Agents'));
+  // Repainted whenever more is known about the agents; what is typed into the form below stays.
+  const cards = h('div', { class: 'stack' });
+  paintAgents = () => { if (cards.isConnected) cards.replaceChildren(...agentCatalog().map(agentCard)); };
 
   const name = h('input', { class: 'field', placeholder: 'Aider' });
   const command = h('input', { class: 'field', placeholder: 'aider', spellcheck: 'false' });
@@ -290,11 +299,12 @@ async function renderAgents(host, actions) {
     try {
       await api('/api/agents/custom', { method: 'POST', body: { name: name.value, command: command.value, args: args.value } });
       toast(`${name.value} added to the picker.`, 'good');
+      add.reset();
       await loadAgents();
-      renderSettings('agents');
     } catch (err) { toast(err.message, 'crit'); }
   });
-  host.append(h('div', { class: 'stack' }, list.map(card)), add);
+  host.append(cards, add);
+  paintAgents();
 }
 
 async function renderSkills(host, actions) {
@@ -493,6 +503,7 @@ function renderAccount(host) {
 export function initSettingsPage() {
   on('page-settings', ({ section: s } = {}) => renderSettings(s));
   on('auth-changed', () => { if (!$('#view-settings').hidden) renderSettings(); });
+  on('agents-loaded', () => paintAgents());
   on('themes-changed', () => { if (!$('#view-settings').hidden && section === 'appearance') renderSettings(); });
   $('#btn-account').addEventListener('click', () => setPage('settings', { section: 'account' }));
 }

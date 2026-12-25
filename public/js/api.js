@@ -8,12 +8,9 @@ export const state = {
   auth: { hasUsers: false, user: null, loopback: true, requireLogin: false, canRegister: true },
   projects: [],
   projectId: null,
-  chatId: null,
-  sessionId: null,
+  conversationId: null,   // the conversation on screen; null until its first message
   models: [],
-  chats: [],
   agent: 'auto',          // who answers the next message: 'auto', 'moa' or an agent id
-  agentSessionId: null,   // the agent conversation on screen, if any
   claude: { installed: false, accounts: [], defaultAccount: null },
 };
 
@@ -23,13 +20,17 @@ export class ApiError extends Error {
 
 /** JSON request. Same-origin cookies carry the session; 401 AUTH_REQUIRED raises the sign-in screen. */
 export async function api(path, { method = 'GET', body, signal, headers = {} } = {}) {
-  const res = await fetch(path, {
-    method, signal, credentials: 'same-origin',
-    headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  let text;
+  try {
+    res = await fetch(path, {
+      method, signal, credentials: 'same-origin',
+      headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    text = await res.text();
+  } catch (e) { throw new Error('Swarm could not be reached.'); }   // the browser only says "Failed to fetch"
   let data = null;
-  const text = await res.text();
   try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text.slice(0, 300) }; }
   if (res.status === 401 && data && data.code === 'AUTH_REQUIRED') emit('auth-required', data);
   if (!res.ok || (data && data.success === false && data.error)) {
@@ -38,12 +39,11 @@ export async function api(path, { method = 'GET', body, signal, headers = {} } =
   return data;
 }
 
-/** POST and read a text/event-stream response, one parsed event at a time. */
-export async function stream(path, body, onEvent, { signal, headers = {} } = {}) {
+/** Read a text/event-stream response, one parsed event at a time. A POST, or a GET when `body` is null. */
+export async function stream(path, body, onEvent, { signal } = {}) {
   const res = await fetch(path, {
-    method: 'POST', signal, credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(body),
+    signal, credentials: 'same-origin',
+    ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
   });
   if (!res.ok) {
     let data = null;
@@ -72,13 +72,6 @@ export async function stream(path, body, onEvent, { signal, headers = {} } = {})
       }
     }
   }
-}
-
-/** Headers that tie a chat request to the active project chat or global session. */
-export function convoHeaders() {
-  if (state.projectId && state.chatId) return { 'x-project-id': state.projectId, 'x-chat-id': state.chatId };
-  if (state.sessionId) return { 'x-session-id': state.sessionId };
-  return {};
 }
 
 export const activeProject = () => state.projects.find((p) => p.id === state.projectId) || null;

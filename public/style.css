@@ -334,7 +334,7 @@ button.chip:hover { border-color: var(--border-2); color: var(--text); }
 .action-card span { color: var(--text-3); font-size: 12px; }
 
 /* ── Assistant (Chat / Claude Code) ────────────────────────────────────── */
-.assistant { width: var(--assist-w); flex: none; display: flex; flex-direction: column; min-width: 0; background: var(--bg); border-left: 1px solid var(--border); }
+section.assistant { width: var(--assist-w); flex: none; display: flex; flex-direction: column; min-width: 0; background: var(--bg); border-left: 1px solid var(--border); }
 .assistant.full { flex: 1; width: auto; border-left: 0; }
 .assistant-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .column { width: 100%; max-width: 860px; margin: 0 auto; }
@@ -354,7 +354,9 @@ button.chip:hover { border-color: var(--border-2); color: var(--text); }
 .notice.crit { background: var(--crit-wash); border-color: transparent; color: var(--text); }
 .notice.crit .ico { color: var(--critical); }
 .notice.info .ico { color: var(--link); }
+.notice.good .ico { color: var(--good); }
 .notice .grow { flex: 1; min-width: 0; }
+.notice.handoff { padding: 0; border: 0; background: none; color: var(--text-3); font-size: 12px; }
 
 .body > :first-child { margin-top: 0; }
 .body > :last-child { margin-bottom: 0; }
@@ -385,11 +387,27 @@ button.chip:hover { border-color: var(--border-2); color: var(--text); }
 .typing i:nth-child(2) { animation-delay: 0.2s; } .typing i:nth-child(3) { animation-delay: 0.4s; }
 @keyframes blink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
 
-.stage-list { margin: 0 auto 12px; display: flex; flex-direction: column; gap: 4px; }
-.stage-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); }
-.stage-row .ico { color: var(--text-3); }
-.stage-row b { font-weight: 600; color: var(--text); text-transform: capitalize; }
-.stage-row .m { color: var(--text-3); font-family: var(--mono); font-size: 11.5px; }
+.thinking.column { margin: 0 auto 12px; }
+
+/* A Multi-agent run: the parts of the work, and what became of each (js/run.js) */
+.run { margin: 0 auto 12px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-1); font-size: 12.5px; }
+.run summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; }
+.run summary::-webkit-details-marker { display: none; }
+.run summary .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run summary .m { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.run summary .ico { color: var(--text-3); }
+.run-foot { display: flex; flex-direction: column; gap: 3px; padding: 0 10px 8px; color: var(--text-3); font-size: 12px; }
+.run-foot > div { display: flex; gap: 8px; align-items: flex-start; }
+.run-foot .ico { flex: none; margin-top: 1px; }
+.run-part { border-top: 1px solid var(--border); }
+.run-part .work { padding: 2px 12px 10px 32px; max-height: 420px; overflow-y: auto; }
+.run-part .work .body { font-size: 13px; line-height: 1.55; }
+.run-part .work .hint { margin: 0 0 8px; }
+.run-part ul.hint { padding-left: 18px; }
+.run-part .hint.crit { color: var(--critical); }
+.run .state { display: inline-flex; }
+.run .state.done .ico { color: var(--good); }
+.run .state.failed .ico { color: var(--critical); }
 
 .convo-head { height: 40px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
 .convo-head::-webkit-scrollbar { display: none; }
@@ -783,7 +801,7 @@ dl.props dd { margin: 0; word-break: break-all; }
 @media (max-width: 760px) {
   .sidepanel { position: fixed; z-index: 45; left: 0; top: var(--titlebar-h); bottom: 0; width: min(320px, 88vw); box-shadow: var(--shadow); padding-bottom: env(safe-area-inset-bottom, 0px); }
   .resizer { display: none; }
-  .assistant { width: 100%; border-left: 0; }
+  section.assistant { width: 100%; border-left: 0; }
   .titlebar .chip.usage-chip { display: none; }
   .statusbar { display: none; }
   .panel { position: fixed; z-index: 44; left: 0; right: 0; bottom: 0; height: 55vh; }

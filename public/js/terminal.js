@@ -33,7 +33,7 @@ function attach(t) {
   ws.onmessage = (e) => {
     const s = typeof e.data === 'string' ? e.data : '';
     const k = s[0];
-    if (k === 'o' || k === 'r') t.term.write(s.slice(1));
+    if (k === 'o' || k === 'r') { t.term.write(s.slice(1)); typeWhenQuiet(t); }
     else if (k === 'x') {
       let code = null;
       try { code = JSON.parse(s.slice(1)).exit; } catch (err) { /* malformed */ }
@@ -50,6 +50,20 @@ function attach(t) {
     if (t.retries > 8) { t.term.write('\r\n\x1b[31m[disconnected]\x1b[0m\r\n'); return; }
     setTimeout(() => { if (terms.has(t.id)) attach(t); }, Math.min(8000, 400 * 2 ** t.retries));
   };
+}
+
+/**
+ * A command this app offers (installing an agent) is typed for the person, who presses Enter:
+ * once the shell has said what it says at the start, and never with a line break in it.
+ */
+function typeWhenQuiet(t) {
+  if (!t.typed) return;
+  clearTimeout(t.typing);
+  t.typing = setTimeout(() => {
+    if (!t.typed || !t.ws || t.ws.readyState !== 1) return;
+    t.ws.send(`i${t.typed}`);
+    t.typed = null;
+  }, 300);
 }
 
 // Keep the GPU renderer only while it renders at the display's pixel density. Some
@@ -139,6 +153,7 @@ function paintTabs() {
   $('#term-empty').hidden = terms.size > 0;
 }
 
+/** opts: profile, projectId, cwd, title; resume, accountDir, fromAccountDir for Claude Code; typed: a command to have ready. */
 export async function openTerminal(opts = {}) {
   if (!panelVisible()) setPanel(true);
   // Build the view first and measure it, so the shell starts at the panel's real size.
@@ -146,6 +161,8 @@ export async function openTerminal(opts = {}) {
   // end-of-line marks (an inverse "%") and re-wrap the first prompt.
   const t = mount({ id: null, title: opts.title || (opts.profile === 'shell' || !opts.profile ? 'zsh' : 'claude'), profile: opts.profile || 'shell' }, { attachNow: false });
   if (!t) return;
+  // eslint-disable-next-line no-control-regex -- everything from the first control character on is dropped
+  t.typed = String(opts.typed || '').replace(/[\x00-\x1f\x7f][^]*/, '');
   await new Promise((r) => requestAnimationFrame(r));
   let dims = null;
   try { dims = t.fit.proposeDimensions(); } catch (e) { /* not laid out */ }

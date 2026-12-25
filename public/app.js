@@ -3,11 +3,11 @@
 // keys and resource settings (the settings panel talks to '/api/settings',
 // '/api/settings/preset' and '/api/settings/reset' — see js/settings.js).
 
-import { api, state, on, emit } from './js/api.js';
+import { api, state, emit } from './js/api.js';
 import { $, storage } from './js/ui.js';
 import { initLayout, setPage } from './js/layout.js';
 import { loadAuth } from './js/auth.js';
-import { initWorkspace, loadProjects, loadChats, ensureGlobalSession } from './js/workspace.js';
+import { initWorkspace, loadProjects, loadChats, bringOldSession } from './js/workspace.js';
 import { initExplorer, loadTree } from './js/explorer.js';
 import { initChat, loadModels } from './js/chat.js';
 import { initClaude, loadClaude } from './js/claude.js';
@@ -64,18 +64,14 @@ async function boot() {
   // Preferences say which theme; an installed extension may provide it.
   await Promise.all([loadPrefs(), loadExtensions()]);
 
-  // The agent list asks each installed CLI for its version and models, which can take a
-  // few seconds; the picker fills in when it arrives rather than holding up the page.
-  loadAgents();
-  await Promise.all([loadProjects(), ensureGlobalSession(), loadModels(), loadClaude()]);
-  state.agentSessionId = storage.get('agentSession', null);
+  await Promise.all([loadProjects(), loadModels(), loadClaude(), loadAgents(), bringOldSession()]);
+  state.conversationId = storage.get('conversation', null);
   await Promise.all([loadChats({ select: true }), loadTree()]);
   if (storage.get('panelOpen', false)) emit('toggle-terminal', true);
 
   pollRuntime();
   runtimeTimer = setInterval(pollRuntime, 30000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollRuntime(); });
-  on('auth-changed', () => { loadAgents(); });
   // Hooks for the desktop app's menus (File → Open Folder…, Account → Connect a Phone…).
   window.swarmDesktop = {
     newConversation: () => emit('new-conversation'),

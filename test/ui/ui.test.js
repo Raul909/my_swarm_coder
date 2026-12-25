@@ -4,14 +4,16 @@
 
 // Slice S8: web UI data loss. One test per confirmed bug id.
 // These drive the real app (served by test/helpers/server.js on 127.0.0.1) in headless Chrome.
-// With no browser installed each test skips with a reason instead of failing. Agent turns and
-// terminals are played by page.route / page.routeWebSocket fakes: no coding agent, no login, no key.
+// With no browser installed each test skips with a reason instead of failing. The coding agent is a
+// small script (test/helpers/fake-agent.js) and terminals are played by page.route /
+// page.routeWebSocket fakes: no login, no key.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { fixed } = require('../helpers/bug');
+const { addAgent, letGo } = require('../helpers/fake-agent');
 const { withApp, skipReason, until, gate } = require('./browser');
 
 /** Run fn in a browser app, or skip. @param {import('node:test').TestContext} t */
@@ -218,142 +220,120 @@ fixed('V-16', 'text typed during a save is not marked saved', async (t) => {
   });
 });
 
-// ── V-17, V-47, V-42, C-12: the agent panel ──────────────────────────────────
+// ── V-17, V-47, V-42, C-12: a coding agent at work ───────────────────────────
 
-/**
- * A fake agent backend. The turn stays open until finishTurn() is called.
- * @param {import('playwright').Page} page
- * @param {{ sessionModel?: string }} [o]
- */
-async function mockAgents(page, o = {}) {
-  const log = { stops: /** @type {string[]} */ ([]), messages: 0, patches: 0, patchStatus: 200 };
-  const turnOpen = gate();
-  const finish = gate();
-  const sessionOf = (projectId) => ({ id: 'sess-A', agent: 'fake', projectId, cwd: '/tmp/fake-project', title: 'do it', model: o.sessionModel || '', permission: 'edit', totals: {}, skills: [] });
-  await page.route('**/api/agents**', async (route) => {
-    const req = route.request();
-    const { pathname } = new URL(req.url());
-    const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-    if (pathname === '/api/agents') return json({ success: true, agents: [{ id: 'fake', name: 'Fake', installed: true, ready: true, models: [], defaultModel: '' }] });
-    if (pathname === '/api/agents/sessions' && req.method() === 'GET') return json({ success: true, sessions: [] });
-    if (pathname === '/api/agents/sessions' && req.method() === 'POST') return json({ success: true, session: sessionOf(req.postDataJSON().projectId) });
-    if (pathname === '/api/agents/sessions/sess-A' && req.method() === 'PATCH') {
-      log.patches += 1;
-      if (log.patchStatus !== 200) return json({ success: false, error: 'disk full' }, log.patchStatus);
-      return json({ success: true, session: { ...sessionOf('x'), ...req.postDataJSON() } });
-    }
-    if (pathname === '/api/agents/sessions/sess-A/stop') { log.stops.push('sess-A'); return json({ success: true }); }
-    if (pathname === '/api/agents/sessions/sess-A/messages') {
-      log.messages += 1;
-      turnOpen.resolve();
-      await finish.promise;
-      return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'turn_done', session: { id: 'sess-A', title: 'do it', agent: 'fake' } })}\n\n` });
-    }
-    return route.fallback();
-  });
-  return { log, turnOpen, finishTurn: finish.resolve };
-}
-
-/** Select the fake agent in a project and start a turn without waiting for it. */
-async function startTurn(page, projectId, text = 'go') {
-  await page.evaluate(async ([pid, prompt]) => {
+/** Open a project, pick the test agent and send it a message, as a person does. Resolves when it works. */
+async function startTurn({ srv, page, makeProject }, name, text = 'the task') {
+  const agent = await addAgent(srv);
+  const project = await makeProject(name, { 'a.txt': 'x' });
+  await page.evaluate(async ([pid, id]) => {
     const ws = await import('/js/workspace.js');
     const ag = await import('/js/agents.js');
     await ws.loadProjects();
     await ws.selectProject(pid);
     await ag.loadAgents();
-    ag.selectAgent('fake');
-    /** @type {any} */ (window).__turn = ag.sendToAgent(prompt);
-  }, [projectId, text]);
+    ag.selectAgent(id);
+  }, [project.id, agent]);
+  await page.fill('#chat-input', text);
+  await page.press('#chat-input', 'Enter');
+  await page.waitForSelector(`#messages .msg.assistant:has-text("Working on: ${text}")`);
+  return { agent, project, session: (await sessions(srv))[0] };
 }
+const sessions = async (srv) => (await srv.request('GET', '/api/agents/sessions')).json.sessions;
+const sessionOf = async (srv, id) => (await srv.request('GET', `/api/agents/sessions/${id}`)).json;
+const stopShown = (page) => page.locator('#chat-send.stop').count();
 
-fixed('V-17', 'Stop after switching away from the running conversation stops that turn', async (t) => {
+fixed('V-17', 'Stop belongs to the conversation on screen, and still reaches its turn after leaving it and coming back', async (t) => {
   if (!browserTest(t)) return;
-  await withApp(async ({ page, makeProject }) => {
-    const fake = await mockAgents(page);
-    const { id } = await makeProject('p17', { 'a.txt': 'x' });
-    await startTurn(page, id);
-    await fake.turnOpen.promise;
-    // What a project switch does to the view: the conversation on screen is closed.
-    await page.evaluate(async () => { (await import('/js/agents.js')).closeAgentSession(); });
-    await page.evaluate(async () => { await (await import('/js/agents.js')).stopAgent(); });
-    assert.deepEqual(fake.log.stops, ['sess-A'], 'Stop did not reach the running session');
-    fake.finishTurn();
-    await page.evaluate(() => /** @type {any} */ (window).__turn);
+  await withApp(async (app) => {
+    const { srv, page } = app;
+    const { session } = await startTurn(app, 'p17');
+    await page.click('#btn-new-chat');
+    await page.waitForSelector('#messages .welcome');
+    assert.equal(await stopShown(page), 0, 'a new conversation offers Stop for the turn of another one');
+    await page.press('#chat-input', 'Escape');
+    await page.click(`#chat-list .list-item[data-id="${session.id}"]`);
+    await page.waitForSelector('#chat-send.stop');
+    assert.equal((await sessionOf(srv, session.id)).session.status, 'running', 'leaving the conversation, or Escape in another one, stopped its turn');
+    await page.click('#chat-send');
+    await page.waitForSelector('#messages .notice:has-text("Stopped.")');
+    assert.equal((await sessionOf(srv, session.id)).session.status, 'idle', 'Stop did not reach the running turn');
   });
 });
 
-fixed('V-47', 'the running session id is kept apart from the current one: a finished turn does not bring a closed session back', async (t) => {
+fixed('V-47', 'a finished turn does not bring back the conversation that was left', async (t) => {
   if (!browserTest(t)) return;
-  await withApp(async ({ page, makeProject }) => {
-    const fake = await mockAgents(page);
-    const { id } = await makeProject('p47', { 'a.txt': 'x' });
-    await startTurn(page, id);
-    await fake.turnOpen.promise;
-    await page.evaluate(async () => { (await import('/js/agents.js')).closeAgentSession(); });
-    fake.finishTurn();
-    await page.evaluate(() => /** @type {any} */ (window).__turn);
-    const after = await page.evaluate(async () => {
+  await withApp(async (app) => {
+    const { srv, page } = app;
+    const { project, session } = await startTurn(app, 'p47');
+    await page.click('#btn-new-chat');
+    await page.waitForSelector('#messages .welcome');
+    letGo(project.dir);
+    await page.waitForSelector('.toast:has-text("Helper is done")', { timeout: 15000 });
+    const now = await page.evaluate(async () => (await import('/js/api.js')).state.conversationId);
+    assert.equal(now, null, 'the old conversation came back as the current one');
+    assert.equal(await page.locator('#messages .welcome').count(), 1, 'the finished turn was drawn into the new conversation');
+    await page.click('.toast button:has-text("Show")');
+    await page.waitForSelector('#messages .msg.assistant:has-text("FINISHED")');
+    assert.equal((await sessionOf(srv, session.id)).session.turns, 1);
+  });
+});
+
+fixed('C-12', 'switching project while a turn runs leaves the turn in its own folder', async (t) => {
+  if (!browserTest(t)) return;
+  await withApp(async (app) => {
+    const { srv, page, makeProject } = app;
+    const { project, session } = await startTurn(app, 'p12');
+    const other = await makeProject('p12-other', { 'b.txt': 'y' });
+    await page.evaluate(async (pid) => {
+      const ws = await import('/js/workspace.js');
+      await ws.loadProjects();
+      await ws.selectProject(pid);
+    }, other.id);
+    await page.waitForSelector('#messages .welcome');
+    assert.equal(await page.locator('#chat-list .list-item').count(), 0, 'the turn is listed under the other project');
+    letGo(project.dir);
+    await until(async () => (await sessionOf(srv, session.id)).session.status === 'idle', 'the turn to end');
+    const after = await sessionOf(srv, session.id);
+    assert.equal(after.session.projectId, project.id, 'the conversation moved to the other project');
+    assert.equal(after.session.cwd, project.dir);
+    assert.match(after.transcript.filter((e) => e.type === 'assistant_text').map((e) => e.text).join(''), /FINISHED/, 'the turn did not end in its own folder');
+    assert.equal((await sessions(srv)).length, 1);
+  });
+});
+
+fixed('V-42', 'model and permission go with the message, and a refused message starts nothing and comes back', async (t) => {
+  if (!browserTest(t)) return;
+  await withApp(async ({ srv, page, makeProject }) => {
+    const agent = await addAgent(srv, { models: ['small', 'large'] });
+    const project = await makeProject('p42', { 'a.txt': 'x' });
+    await page.evaluate(async ([pid, id]) => {
+      const ws = await import('/js/workspace.js');
       const ag = await import('/js/agents.js');
-      const { state } = await import('/js/api.js');
-      return { current: ag.currentAgentSession(), shown: state.agentSessionId, busy: ag.agentBusy() };
-    });
-    assert.equal(after.current, null, 'the old session came back as the current one');
-    assert.equal(after.shown, null);
-    assert.equal(after.busy, false);
-  });
-});
+      await ws.loadProjects();
+      await ws.selectProject(pid);
+      await ag.loadAgents();
+      ag.selectAgent(id);
+    }, [project.id, agent]);
+    await page.waitForSelector('#model-select option[value="large"]', { state: 'attached' });
+    await page.selectOption('#model-select', 'large');
+    await page.selectOption('#perm-select', 'plan');
 
-fixed('C-12', 'switching project while a turn runs is blocked', async (t) => {
-  if (!browserTest(t)) return;
-  await withApp(async ({ page, makeProject }) => {
-    const fake = await mockAgents(page);
-    const { id } = await makeProject('p12', { 'a.txt': 'x' });
-    await makeProject('p12-other', { 'b.txt': 'y' });
-    await startTurn(page, id);
-    await fake.turnOpen.promise;
-    const during = await page.evaluate(async () => {
-      const ws = await import('/js/workspace.js');
-      const { state } = await import('/js/api.js');
-      const before = state.projectId;
-      await ws.selectProject(null);
-      return { before, after: state.projectId };
-    });
-    assert.equal(during.after, during.before, 'the project changed under a running turn');
-    assert.ok(await page.locator('.toast.warn').count(), 'the user is told why');
-    fake.finishTurn();
-    await page.evaluate(() => /** @type {any} */ (window).__turn);
-    const later = await page.evaluate(async () => {
-      const ws = await import('/js/workspace.js');
-      const { state } = await import('/js/api.js');
-      await ws.selectProject(null);
-      return state.projectId;
-    });
-    assert.equal(later, null, 'switching works again once the turn is over');
-  });
-});
+    const refuse = (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"success":false,"error":"disk full"}' });
+    await page.route('**/api/agents/sessions/*/messages', refuse);
+    await page.fill('#chat-input', 'do it');
+    await page.press('#chat-input', 'Enter');
+    await page.waitForSelector('.toast.crit:has-text("disk full")');
+    assert.equal(await page.inputValue('#chat-input'), 'do it', 'the refused message is gone');
+    assert.equal(await page.locator('#messages .msg').count(), 0, 'the page shows a message that was not sent');
+    assert.equal((await sessions(srv))[0].turns, 0);
 
-fixed('V-42', 'a failed PATCH of model and permission stops the turn from starting', async (t) => {
-  if (!browserTest(t)) return;
-  await withApp(async ({ page, makeProject }) => {
-    // The stored session has another model than the composer shows, so a PATCH is needed first.
-    const fake = await mockAgents(page, { sessionModel: 'older-model' });
-    fake.log.patchStatus = 500;
-    const { id } = await makeProject('p42', { 'a.txt': 'x' });
-    await startTurn(page, id);
-    await until(() => fake.log.patches === 1, 'the PATCH');
-    await page.waitForTimeout(500);
-    const started = fake.log.messages;
-    fake.finishTurn();   // never leave a turn hanging, whatever the assertions say
-    assert.equal(started, 0, 'the turn started although the PATCH failed');
-    const sent = await page.evaluate(() => /** @type {any} */ (window).__turn);
-    assert.equal(sent, false, 'sendToAgent reports that nothing was sent');
-    assert.ok(await page.locator('.toast.crit').count(), 'the user is told');
-    // Control: with the PATCH working the same turn does start.
-    fake.log.patchStatus = 200;
-    const sent2 = await page.evaluate(async () => (await import('/js/agents.js')).sendToAgent('again'));
-    assert.equal(sent2, true);
-    assert.equal(fake.log.messages, 1);
+    await page.unroute('**/api/agents/sessions/*/messages', refuse);
+    letGo(project.dir);
+    await page.press('#chat-input', 'Enter');
+    await page.waitForSelector('#messages .msg.assistant:has-text("FINISHED")');
+    const [s] = await sessions(srv);
+    assert.deepEqual([s.agent, s.model, s.permission], [agent, 'large', 'plan'], 'the turn ran with something else than the composer showed');
   });
 });
 

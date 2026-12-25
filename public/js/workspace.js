@@ -1,10 +1,11 @@
-// ─── Projects, chats, explorer, editor, preview ──────────────────────────────
+// ─── Projects, the conversation list, editor, preview ────────────────────────
 
 import { api, state, emit, on, activeProject } from './api.js';
-import { $, $$, h, icon, toast, menu, dialog, confirmDialog, promptDialog, fmtAgo, storage, escapeHtml } from './ui.js';
-import { openTab, closeTab, setTabDirty, tabExists, renameTab, allTabs } from './layout.js';
+import { $, $$, h, icon, toast, menu, dialog, confirmDialog, promptDialog, fmtAgo, plural, storage, escapeHtml } from './ui.js';
+import { openTab, closeTab, setTabDirty, renameTab, allTabs } from './layout.js';
 import { getPrefs } from './prefs.js';
 import { chooseFolder } from './folders.js';
+import { agentName, agentIcon } from './agents.js';
 
 // ── Projects ─────────────────────────────────────────────────────────────────
 export async function loadProjects() {
@@ -27,35 +28,39 @@ function paintProject() {
   $('#explorer-title').textContent = p ? p.name : 'Explorer';
 }
 
-export async function selectProject(id) {
-  if (id === state.projectId) return;
-  // A running answer belongs to the folder it started in: switching now would leave it writing into the wrong one.
-  const [agents, chat] = await Promise.all([import('./agents.js'), import('./chat.js')]);
-  if (agents.agentBusy() || chat.chatBusy()) { toast('An answer is still running. Stop it before switching folders.', 'warn'); return; }
+/**
+ * Work in another folder, or in none (null), and open its latest conversation; `keep` leaves the
+ * one on screen. A turn that runs goes on: it belongs to its conversation, which keeps its folder.
+ * False when the person stayed because of unsaved changes.
+ */
+export async function selectProject(id, { keep = false } = {}) {
+  if (id === state.projectId) return true;
   // Unsaved editor changes belong to the old project.
   const dirty = allTabs().filter((t) => t.kind === 'file' && t.dirty);
-  if (dirty.length && !(await confirmDialog('Discard unsaved changes?', `${dirty.length} open file${dirty.length === 1 ? ' has' : 's have'} unsaved changes in ${activeProject()?.name}.`, { confirm: 'Discard', danger: true }))) return;
+  if (dirty.length && !(await confirmDialog('Discard unsaved changes?', `${dirty.length} open file${dirty.length === 1 ? ' has' : 's have'} unsaved changes in ${activeProject()?.name}.`, { confirm: 'Discard', danger: true }))) return false;
   for (const t of [...allTabs()].filter((x) => x.kind === 'file')) { t.dirty = false; await closeTab(t.id); }
   docs.clear();
   state.projectId = id || null;
-  state.chatId = null;
   storage.set('projectId', state.projectId);
   paintProject();
-  state.agentSessionId = null;
   emit('project-changed', activeProject());   // the explorer reloads on this
-  await loadChats({ select: true });
+  await loadChats({ select: !keep });
+  return true;
 }
 
-export async function addProject(folderPath) {
+/** Make a folder a project and work in it. The project's id, or null when that did not happen. */
+export async function addProject(folderPath, { keep = false } = {}) {
   try {
     const d = await api('/api/projects', { method: 'POST', body: { folderPath } });
     await loadProjects();
-    await selectProject(d.project.id);
+    if (!(await selectProject(d.project.id, { keep }))) return null;
     // Opened before: the server looks for changes by itself.
-    if (d.project.existing && d.project.index.status === 'ready') return;
-    toast(`Reading ${d.project.name} so answers can use its code…`);
-    watchIndex(d.project.id);
-  } catch (e) { toast(e.message, 'crit'); }
+    if (!d.project.existing || d.project.index.status !== 'ready') {
+      toast(`Reading ${d.project.name} so answers can use its code…`);
+      watchIndex(d.project.id);
+    }
+    return d.project.id;
+  } catch (e) { toast(e.message, 'crit'); return null; }
 }
 
 /** Say when the server has finished reading a folder, and how much of it. */
@@ -76,9 +81,10 @@ async function watchIndex(id) {
   }
 }
 
-export async function openFolder() {
-  const p = await chooseFolder({ hint: 'The folder becomes a project: its files are read so answers can use your code.' });
-  return p ? addProject(p) : undefined;
+/** Let the person choose a folder and work in it. The project's id, or null. */
+export async function openFolder({ keep = false, hint = 'The folder becomes a project: its files are read so answers can use your code.' } = {}) {
+  const p = await chooseFolder({ hint });
+  return p ? addProject(p, { keep }) : null;
 }
 
 export function projectMenu(anchor) {
@@ -105,133 +111,113 @@ export function projectMenu(anchor) {
   ]);
 }
 
-// ── Chats ────────────────────────────────────────────────────────────────────
-export async function ensureGlobalSession() {
-  state.sessionId = storage.get('sessionId', null);
-  if (state.sessionId) {
-    try { await api(`/api/session/${state.sessionId}`); return; } catch (e) { state.sessionId = null; }
-  }
-  try {
-    const d = await api('/api/session', { method: 'POST', body: { mode: 'simple', model: 'auto' } });
-    state.sessionId = d.session.id;
-    storage.set('sessionId', state.sessionId);
-  } catch (e) { /* offline */ }
+// ── Conversations ────────────────────────────────────────────────────────────
+/** The one conversation without a folder that versions before 1.5 kept joins the others. */
+export async function bringOldSession() {
+  const id = storage.get('sessionId', null);
+  if (!id) return;
+  const old = await api(`/api/session/${id}`).catch(() => null);
+  if (old && (old.session.history || []).length) await api('/api/agents/sessions', { method: 'POST', body: { fromChat: id } }).catch(() => {});
+  storage.set('sessionId', null);
+}
+
+/** A chat from before 1.5 becomes a conversation when it is first used. */
+async function idOf(row) {
+  if (row.id) return row.id;
+  return (await api('/api/agents/sessions', { method: 'POST', body: { projectId: state.projectId, fromChat: row.fromChat } })).session.id;
 }
 
 /**
- * The sidebar's conversation list: chats (Auto / Multi-agent) and agent conversations
- * for this project, newest first. `select` re-opens the current one (after a project
- * switch or at start-up); a plain refresh leaves what is on screen alone, so a finished
- * answer keeps its live stats instead of being re-rendered from stored history.
+ * The sidebar's list: the conversations of the open folder, or the ones without a folder, newest
+ * first. `select` also opens one: the one that was on screen, else the newest.
  */
 export async function loadChats({ select = false } = {}) {
-  const list = $('#chat-list');
-  if (!state.projectId) {
-    list.replaceChildren(h('p', { class: 'sp-empty' }, 'Conversations are kept per folder. Open one above and answers can use its code, and coding agents can work in it.'));
-    if (select) emit('chat-selected', null);
-    return;
-  }
-  const agents = await import('./agents.js');
-  let chats = [];
-  let sessions = [];
-  [chats, sessions] = await Promise.all([
-    api(`/api/projects/${state.projectId}/chats`).then((d) => d.chats || []).catch(() => []),
-    agents.listAgentSessions(),
+  const { projectId } = state;
+  const [all, chats] = await Promise.all([
+    api('/api/agents/sessions').then((d) => d.sessions || []).catch(() => null),
+    projectId ? api(`/api/projects/${projectId}/chats`).then((d) => d.chats || []).catch(() => []) : [],
   ]);
-  state.chats = chats;
+  if (projectId !== state.projectId) return;   // another folder was opened meanwhile
+  if (all) watchOthers(all);
+  const mine = (all || []).filter((s) => (s.projectId || null) === projectId);
+  const brought = new Set(mine.map((s) => s.fromChat));
   const rows = [
-    ...chats.map((c) => ({ kind: 'chat', at: c.updatedAt || 0, c })),
-    ...sessions.map((a) => ({ kind: 'agent', at: a.updatedAt || 0, a })),
-  ].sort((x, y) => y.at - x.at);
-  if (select && !state.agentSessionId && !state.chatId && chats.length) state.chatId = [...chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id;
-  list.replaceChildren(...(rows.length ? rows.map((r) => (r.kind === 'chat' ? chatRow(r.c) : agentRow(r.a, agents)))
-    : [h('p', { class: 'sp-empty' }, 'No conversations yet. Ask something below to start one.')]));
+    ...mine,
+    ...chats.filter((c) => !brought.has(c.id)).map((c) => ({ fromChat: c.id, title: c.title || 'Untitled', agent: 'auto', turns: Math.ceil((c.messageCount || 0) / 2), updatedAt: c.updatedAt || 0 })),
+  ].sort((x, y) => y.updatedAt - x.updatedAt);
+
+  const list = $('#chat-list');
+  const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.closest('.list-item').dataset.id : null;
+  list.replaceChildren(...(rows.length ? rows.map(chatRow) : [h('p', { class: 'sp-empty' }, projectId
+    ? 'No conversations yet. Ask something below to start one.'
+    : 'No conversations yet. Open a folder above and answers can use its code, and coding agents can work in it.')]));
+  if (focused) [...list.children].find((r) => r.dataset.id === focused)?.focus();
+
   if (select) {
-    if (state.agentSessionId && sessions.some((a) => a.id === state.agentSessionId)) emit('agent-session-selected', state.agentSessionId);
-    else { state.agentSessionId = null; emit('chat-selected', state.chatId); }
+    const row = rows.find((r) => r.id && r.id === state.conversationId) || rows[0];
+    emit('conversation-open', row ? await idOf(row).catch(() => null) : null);
   }
 }
 
-function markOn(row) { for (const r of $$('#chat-list .list-item')) r.classList.toggle('on', r === row); }
+const others = new Set();   // conversations that work while another one is on screen
+let again = 0;
+/** Look again soon while something works off screen, and say when it is done. */
+function watchOthers(all) {
+  const before = new Set(others);
+  others.clear();
+  for (const s of all) {
+    if (s.id === state.conversationId) continue;
+    if (s.status === 'running') others.add(s.id);
+    else if (before.has(s.id)) {
+      const failed = s.outcome === 'failed';
+      toast(h('div', {}, `${agentName(s.agent)} ${failed ? 'could not finish' : 'is done'}: ${s.title} `, h('button', { class: 'btn sm', onclick: (e) => { e.currentTarget.closest('.toast').remove(); showConversation(s); } }, 'Show')), failed ? 'crit' : 'good', 9000);
+      if (s.projectId === state.projectId) emit('files-changed');
+      emit('usage-changed');
+    }
+  }
+  clearTimeout(again);
+  if (others.size) again = setTimeout(loadChats, 3000);
+  emit('conversations-loaded', all);
+}
+
+/** Open a conversation from anywhere: its folder comes along. */
+async function showConversation(s) {
+  if (!(await selectProject(s.projectId || null, { keep: true }))) return;
+  emit('open-view', 'chat');
+  emit('conversation-open', s.id);
+}
+
+function markOn() {
+  for (const r of $$('#chat-list .list-item')) r.classList.toggle('on', !!state.conversationId && r.dataset.id === state.conversationId);
+}
 
 function chatRow(c) {
+  const running = c.status === 'running';
   const more = h('button', { class: 'icon-btn sm', title: 'More', 'aria-label': 'Conversation actions' }, icon('more', 'sm'));
-  const row = h('div', { class: `list-item ${!state.agentSessionId && c.id === state.chatId ? 'on' : ''}`, role: 'button', tabindex: 0 },
-    icon('chat', 'sm'),
-    h('span', { class: 't' }, c.title || 'Untitled', h('span', { class: 'sub' }, `${c.messageCount || (c.history || []).length || 0} messages · ${fmtAgo(c.updatedAt)}`)),
+  const row = h('div', { class: `list-item ${c.id && c.id === state.conversationId ? 'on' : ''}`, role: 'button', tabindex: 0, dataset: { id: c.id || '' } },
+    icon(running ? 'refresh' : agentIcon(c.agent), `sm ${running ? 'spin' : ''}`),
+    h('span', { class: 't' }, c.title, h('span', { class: 'sub' }, running ? `${agentName(c.agent)} is working` : `${agentName(c.agent)} · ${plural(c.turns || 0, 'turn')} · ${fmtAgo(c.updatedAt)}`)),
     h('span', { class: 'acts' }, more));
-  const select = () => { state.chatId = c.id; state.agentSessionId = null; markOn(row); emit('chat-selected', c.id); emit('open-view', 'chat'); };
-  row.addEventListener('click', select);
-  row.addEventListener('keydown', (e) => { if (e.key === 'Enter') select(); });
+  /** What the menu does, on the conversation; a chat from before 1.5 becomes one first. */
+  const act = (fn) => async () => { try { await fn(await idOf(c)); } catch (e) { toast(e.message, 'crit'); } loadChats(); };
+  const open = act((id) => { emit('conversation-open', id); emit('open-view', 'chat'); });
+  row.addEventListener('click', open);
+  row.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === row) open(); });
   more.addEventListener('click', (e) => {
     e.stopPropagation();
     menu(more, [
+      ...(running ? [{ label: 'Stop', icon: 'stop', onclick: act((id) => api(`/api/agents/sessions/${id}/stop`, { method: 'POST', body: {} })) }] : []),
       { label: 'Rename', icon: 'pencil', onclick: async () => {
-        const t = await promptDialog('Rename conversation', { value: c.title || '', confirm: 'Rename' });
-        if (t) { await api(`/api/projects/${state.projectId}/chats/${c.id}`, { method: 'PATCH', body: { title: t } }); loadChats(); }
+        const title = await promptDialog('Rename conversation', { value: c.title, confirm: 'Rename' });
+        if (title) act(async (id) => { await api(`/api/agents/sessions/${id}`, { method: 'PATCH', body: { title } }); emit('conversation-renamed', { id, title }); })();
       } },
       { label: 'Delete', icon: 'trash', danger: true, onclick: async () => {
-        if (!(await confirmDialog('Delete conversation?', `"${c.title || 'Untitled'}" and its history will be deleted.`, { confirm: 'Delete', danger: true }))) return;
-        await api(`/api/projects/${state.projectId}/chats/${c.id}`, { method: 'DELETE' });
-        if (state.chatId === c.id) { state.chatId = null; emit('chat-selected', null); }
-        loadChats();
+        if (!(await confirmDialog('Delete conversation?', `"${c.title}" and its history will be deleted. Files an agent changed stay as they are.`, { confirm: 'Delete', danger: true }))) return;
+        act(async (id) => { await api(`/api/agents/sessions/${id}`, { method: 'DELETE' }); if (id === state.conversationId) emit('conversation-open', null); })();
       } },
     ]);
   });
   return row;
-}
-
-function agentRow(a, agents) {
-  const more = h('button', { class: 'icon-btn sm', title: 'More', 'aria-label': 'Conversation actions' }, icon('more', 'sm'));
-  const name = (agents.agentCatalog().find((x) => x.id === a.agent) || {}).name || a.agent;
-  const row = h('div', { class: `list-item ${a.id === state.agentSessionId ? 'on' : ''}`, role: 'button', tabindex: 0 },
-    icon(a.status === 'running' ? 'refresh' : 'bot', `sm ${a.status === 'running' ? 'spin' : ''}`),
-    h('span', { class: 't' }, a.title, h('span', { class: 'sub' }, `${name} · ${a.turns || 0} turn${a.turns === 1 ? '' : 's'} · ${fmtAgo(a.updatedAt)}`)),
-    h('span', { class: 'acts' }, more));
-  const select = () => { markOn(row); emit('agent-session-selected', a.id); emit('open-view', 'chat'); };
-  row.addEventListener('click', select);
-  row.addEventListener('keydown', (e) => { if (e.key === 'Enter') select(); });
-  more.addEventListener('click', (e) => {
-    e.stopPropagation();
-    menu(more, [
-      { label: 'Rename', icon: 'pencil', onclick: async () => {
-        const t = await promptDialog('Rename conversation', { value: a.title || '', confirm: 'Rename' });
-        if (t) { await agents.renameAgentSession(a.id, t); loadChats(); }
-      } },
-      { label: 'Delete', icon: 'trash', danger: true, onclick: async () => {
-        if (!(await confirmDialog('Delete conversation?', `"${a.title}" leaves the list. Files the agent changed stay changed.`, { confirm: 'Delete', danger: true }))) return;
-        await agents.deleteAgentSession(a.id);
-        if (!state.agentSessionId) emit('chat-selected', state.chatId);
-        loadChats();
-      } },
-    ]);
-  });
-  return row;
-}
-
-export async function newChat() {
-  if (!state.projectId) {
-    const d = await api('/api/session', { method: 'POST', body: { mode: 'simple', model: 'auto' } });
-    state.sessionId = d.session.id;
-    storage.set('sessionId', state.sessionId);
-    emit('chat-selected', null);
-    return;
-  }
-  // The chat is created with the first message (ensureChat), so an empty "New chat"
-  // never piles up in the list.
-  state.chatId = null;
-  state.agentSessionId = null;
-  emit('chat-selected', null);
-  loadChats();
-}
-
-/** Called by chat before the first message in a project with no chat selected. */
-export async function ensureChat(firstMessage) {
-  if (!state.projectId || state.chatId) return;
-  const title = firstMessage.length > 48 ? `${firstMessage.slice(0, 48)}…` : firstMessage;
-  const d = await api(`/api/projects/${state.projectId}/chats`, { method: 'POST', body: { title } });
-  state.chatId = d.chat.id;
-  loadChats();
 }
 
 // ── File operations ──────────────────────────────────────────────────────────
@@ -536,7 +522,15 @@ export function initWorkspace() {
   on('open-folder', () => openFolder());
   on('files-changed', syncOpenDocs);
   on('files-check', syncOpenDocs);
-  on('conversations-changed', () => loadChats());
+  on('conversation-shown', () => { markOn(); loadChats(); });
+  // Back at the computer: a phone may have gone on with one of them.
+  window.addEventListener('focus', () => loadChats());
+  on('auth-changed', async () => {
+    const before = state.projectId;
+    await loadProjects();
+    if (state.projectId !== before) emit('project-changed', activeProject());
+    loadChats({ select: true });
+  });
   $('#btn-save-file').addEventListener('click', saveCurrent);
   $('#btn-run-file').addEventListener('click', runCurrent);
   $('#preview-close').addEventListener('click', () => { $('#preview-panel').hidden = true; });

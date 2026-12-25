@@ -4,7 +4,9 @@
 // Browser harness for the S8 tests (not a test file: the glob only runs *.test.js).
 // One call = one throwaway server (test/helpers/server.js: 127.0.0.1, temp HOME, temp data dir)
 // and one headless Chrome with a fresh profile. Every request that is not to 127.0.0.1 is
-// aborted and recorded, so no test touches the network. No browser is ever downloaded:
+// aborted and recorded, so no test touches the network. The system's folder dialog is refused:
+// it would open on the screen of whoever sits at this computer, and what they choose there would
+// become a project of the test. No browser is ever downloaded:
 // CHROMIUM_PATH (or an installed Playwright browser) is used, and when there is none the
 // caller skips with skipReason().
 
@@ -28,25 +30,28 @@ function skipReason() {
  *   errors: string[],
  *   makeProject: (name: string, files: Record<string, string>) => Promise<{ id: string, dir: string }>,
  * }) => Promise<T>} fn
- * @param {{ before?: (page: import('playwright').Page) => Promise<void>, startPath?: string, waitReady?: boolean }} [opts]
+ * @param {{ before?: (page: import('playwright').Page) => Promise<void>, startPath?: string, waitReady?: boolean, env?: Record<string, string>, device?: string }} [opts]
+ *   `env` is added to the server's environment, such as llmEnv(llm) of test/helpers/fake-llm.js;
+ *   `device` is a phone that Playwright knows, such as 'Pixel 7'
  * @returns {Promise<T>}
  */
 async function withApp(fn, opts = {}) {
-  const { chromium } = require('playwright');
-  const srv = await startServer();
+  const { chromium, devices } = require('playwright');
+  const srv = await startServer({ env: opts.env });
   /** @type {import('playwright').Browser | null} */
   let browser = null;
   try {
     browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext(opts.device ? devices[opts.device] : { viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     /** @type {string[]} */ const blocked = [];
     /** @type {string[]} */ const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.route('**/*', (route) => {
       const url = route.request().url();
-      let host = '';
-      try { host = new URL(url).hostname; } catch { /* odd url */ }
+      let host = ''; let pathname = '';
+      try { ({ hostname: host, pathname } = new URL(url)); } catch { /* odd url */ }
+      if (pathname === '/api/system/pick-folder') return route.fulfill({ status: 501, contentType: 'application/json', body: '{"success":false,"error":"No system dialog in tests","code":"UNSUPPORTED"}' });
       if (host === '127.0.0.1') return route.continue();
       blocked.push(url);
       return route.abort();
