@@ -1,0 +1,38 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "Apache-2.0",
+  "id": "swarm.droid",
+  "name": "Factory Droid",
+  "description": "Factory's coding agent for the command line. Adds Droid to the agent picker; it works in your project folder with your Factory account.",
+  "homepage": "https://factory.com",
+  "contributes": {
+    "agents": [
+      {
+        "id": "droid",
+        "name": "Droid",
+        "command": "droid",
+        "args": [
+          "exec",
+          "--",
+          "{prompt}"
+        ],
+        "argsEdit": [
+          "--auto",
+          "low"
+        ],
+        "argsFull": [
+          "--auto",
+          "high"
+        ],
+        "envAllow": [
+          "FACTORY_API_KEY"
+        ],
+        "site": "https://docs.factory.com",
+        "install": "npm install -g droid",
+        "signIn": "droid",
+        "note": "Needs a Factory account. To sign in, run droid in a terminal and type /login, or set FACTORY_API_KEY."
+      }
+    ]
+  }
+}

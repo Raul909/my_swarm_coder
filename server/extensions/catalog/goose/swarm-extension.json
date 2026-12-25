@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "Swarm",
   "license": "Apache-2.0",
   "id": "swarm.goose",
@@ -14,12 +14,12 @@
         "command": "goose",
         "args": [
           "run",
-          "--text",
-          "{prompt}"
+          "--text={prompt}"
         ],
         "site": "https://block.github.io/goose",
         "install": "brew install block-goose-cli",
-        "note": "Set up a model provider first by running goose configure in a terminal."
+        "note": "Choose a model provider first: goose configure, in a terminal. Goose edits files and runs commands without asking, also when the conversation is set to Plan only.",
+        "signIn": "goose configure"
       }
     ]
   }

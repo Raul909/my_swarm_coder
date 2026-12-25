@@ -156,6 +156,11 @@ function convertTheme(json, { label, uiTheme }) {
   return theme;
 }
 
+/** Does the package.json in this folder list color themes? */
+function hasThemes(dir) {
+  try { return !!parseJsonc(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).contributes.themes.length; } catch (e) { return false; }
+}
+
 /** A VS Code extension folder with color themes → a Swarm extension manifest. */
 function convertPackage(dir) {
   const pkg = parseJsonc(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
@@ -194,4 +199,4 @@ function convertPackage(dir) {
   };
 }
 
-module.exports = { convertPackage, convertTheme, parseJsonc, solid };
+module.exports = { convertPackage, convertTheme, hasThemes, parseJsonc, solid };

@@ -21,19 +21,36 @@ Open **Extensions** in the sidebar (⌘4 or ⇧⌘X). Search, or filter by kind,
 **Install**. An installed extension can be disabled (it stays installed but adds nothing)
 or uninstalled.
 
-| From | How |
-|---|---|
-| Swarm's catalog | Listed on the page. Ships with Swarm, so it works offline. |
-| VS Code themes | The **VS Code themes** filter searches [Open VSX](https://open-vsx.org), the marketplace that VS Code forks use. Your search is sent there. The download is checked against its published checksum before it is installed. |
-| A folder | **Install from… → A folder on this computer**. The folder is copied into Swarm's data folder, without `node_modules`, `.git` or links, so you can move or delete the original. |
-| A Git repository | **Install from… → A Git repository**, with its `https://` address. Needs `git` on your computer. |
-| A `.vsix` file | **Install from… → A .vsix file**. |
+For anything that is not on the page, press **Add…** and give Swarm what you have:
 
-A folder, repository or `.vsix` can be a Swarm extension or a **VS Code color theme**.
-Swarm reads the theme's UI colors, token colors and terminal colors and converts them when
-it installs the theme. Other kinds of VS Code extension (language servers, debuggers,
-commands) are written against VS Code's own API and can't run in Swarm. Swarm says so
-instead of installing them.
+| You have | For example |
+|---|---|
+| A repository, or one folder in it | `anthropics/skills`, `https://github.com/owner/repo/tree/main/skills/one`. Needs `git` on your computer. |
+| An install command from an agent's README | `/plugin install …`, `npx skills add …`, `gemini extensions install …` |
+| The page of a VS Code theme, or its name | `dracula-theme.theme-dracula`, or its address on Open VSX or the Visual Studio Marketplace |
+| A folder on this computer | `~/my-skills` |
+| A `.vsix` or `.zip` file | Choose it, or drop it on the Extensions page |
+
+An address can also go straight into the search box. Swarm fetches it, shows what is in it
+and what it would run, and installs exactly that copy when you agree. A folder is copied
+into Swarm's data folder, without `node_modules`, `.git` or links, so you can move or
+delete the original. **Update…** on an extension's page looks at the same place again.
+
+The **VS Code themes** filter searches [Open VSX](https://open-vsx.org), the marketplace
+that VS Code forks use. Your search is sent there. A download is checked against its
+published checksum.
+
+### What Swarm can use
+
+- **Swarm extensions**, described below.
+- **Skills made for other agents**: any folder or repository with `SKILL.md` files, a
+  Claude Code plugin or marketplace, a Gemini CLI extension. Every agent in Swarm can
+  follow them, not only the one they were written for. A plugin's commands, hooks and MCP
+  servers work only in its own app; Swarm leaves them out and says so.
+- **VS Code color themes.** Swarm converts the theme's UI colors, token colors and terminal
+  colors. Other kinds of VS Code extension (language servers, debuggers, commands) are
+  written against VS Code's own API and can't run in Swarm. Swarm says so instead of
+  installing them.
 
 Installed extensions live in `<data folder>/.swarm/extensions/`. That is the checkout
 when you run from source, and the app's data folder in the desktop app (Help → Open Data
@@ -107,7 +124,9 @@ kept readable, at a contrast of 4.5:1 or better.
 | `id`, `name` | **Required.** In the picker, the agent's id becomes `ext-<id>`. |
 | `command` | **Required.** One program name or path, found on your `PATH`. No spaces or shell symbols. |
 | `args` | **Required.** An array (or a string split on spaces) that includes `{prompt}`. `{cwd}` and `{model}` are filled in too. |
-| `argsEdit` | Optional array of arguments added after `args` only when the conversation may edit files (permission `edit` or `full`), never in `plan`. For example aider's `--yes-always`. No `{prompt}`. The install confirmation shows them. |
+| `argsPlan`, `argsEdit`, `argsFull` | Optional arrays of arguments added for what the conversation may do: **Plan only**, **Edit files**, **Full access** (which gets `argsEdit` when there is no `argsFull`). For example aider's `--yes-always` in `argsEdit`. They go after `args`, or before a `--` in it. No `{prompt}`. The install confirmation shows them. |
+| `argsFolder` | Optional array that lets the agent read one more folder, with `{folder}` for its path: a skill can bring files that are outside the project. |
+| `signIn` | Optional. The command that signs the program in, when it has one. Swarm types it into a terminal for the user. |
 | `envAllow` | Optional array of environment variable names, or `PREFIX_*` patterns, the agent may see besides the base set. A bare `*` is refused. |
 | `install`, `site`, `note` | Shown in the details, and in Settings → Coding agents when the program isn't installed yet. |
 | `models` | Optional list of model names to offer. |

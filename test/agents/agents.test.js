@@ -344,6 +344,31 @@ test('a skill is read whatever its line endings, with a description over several
   assert.match(skills.instructions(found.map((/** @type {any} */ s) => s.id)), /Do it\./);
 });
 
+test('agents from the catalog are told what the conversation allows, and never more in Plan only', () => {
+  const { customDefinition } = load('server/agents/cli-agents');
+  const catalog = path.join(REPO, 'server/extensions/catalog');
+  /** @param {string} name @param {string} permission @param {string[]} [folders] */
+  const argv = (name, permission, folders = []) => {
+    const [agent] = JSON.parse(fs.readFileSync(path.join(catalog, name, 'swarm-extension.json'), 'utf8')).contributes.agents;
+    return customDefinition(agent).args({ prompt: '- one\n- two', cwd: '/x', model: '', permission, folders });
+  };
+  assert.deepEqual(argv('qwen-code', 'plan'), ['--prompt=- one\n- two', '--approval-mode', 'plan']);
+  assert.deepEqual(argv('qwen-code', 'edit', ['/s']).slice(1), ['--approval-mode', 'auto-edit', '--include-directories', '/s']);
+  assert.deepEqual(argv('qwen-code', 'full').slice(1), ['--yolo']);
+  assert.deepEqual(argv('copilot-cli', 'plan'), ['--prompt=- one\n- two', '--silent', '--no-ask-user']);
+  assert.deepEqual(argv('copilot-cli', 'edit', ['/s', '/t']).slice(3), ['--allow-tool=write', '--add-dir', '/s', '--add-dir', '/t']);
+  assert.deepEqual(argv('copilot-cli', 'full').slice(3), ['--allow-all-tools']);
+  // What is added goes before the "--" that ends the options.
+  assert.deepEqual(argv('droid', 'plan'), ['exec', '--', '- one\n- two']);
+  assert.deepEqual(argv('droid', 'edit'), ['exec', '--auto', 'low', '--', '- one\n- two']);
+  assert.deepEqual(argv('droid', 'full'), ['exec', '--auto', 'high', '--', '- one\n- two']);
+  // Goose reads a list after a space, "- one", as an option.
+  assert.deepEqual(argv('goose', 'edit'), ['run', '--text=- one\n- two']);
+  // Without arguments of its own for Full access, an agent gets those for editing.
+  const plain = customDefinition({ name: 'x', command: 'x', args: ['{prompt}'], argsEdit: ['--yes'] });
+  assert.deepEqual(plain.args({ prompt: 'p', cwd: '/x', permission: 'full' }), ['p', '--yes']);
+});
+
 test('a coding agent is told where the files of a skill are, and may read them', () => {
   const skills = load('server/agents/skills');
   const { BUILT_IN } = load('server/agents/cli-agents');

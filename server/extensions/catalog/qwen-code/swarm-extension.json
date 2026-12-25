@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "Swarm",
   "license": "Apache-2.0",
   "id": "swarm.qwen-code",
@@ -13,13 +13,27 @@
         "name": "Qwen Code",
         "command": "qwen",
         "args": [
-          "--yolo",
-          "--prompt",
-          "{prompt}"
+          "--prompt={prompt}"
+        ],
+        "argsPlan": [
+          "--approval-mode",
+          "plan"
+        ],
+        "argsEdit": [
+          "--approval-mode",
+          "auto-edit"
+        ],
+        "argsFull": [
+          "--yolo"
+        ],
+        "argsFolder": [
+          "--include-directories",
+          "{folder}"
         ],
         "site": "https://github.com/QwenLM/qwen-code",
         "install": "npm install -g @qwen-code/qwen-code",
-        "note": "Sign in or set a key the first time by running qwen in a terminal. --yolo lets it edit files without asking."
+        "signIn": "qwen",
+        "note": "Needs Node.js 22 or later. To sign in or set a key, run qwen in a terminal and type /auth."
       }
     ]
   }

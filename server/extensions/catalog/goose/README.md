@@ -11,7 +11,9 @@ brew install block-goose-cli
 Then choose **Goose** in the composer's agent picker. Each turn runs:
 
 ```sh
-goose run --text {prompt}
+goose run --text={prompt}
 ```
 
-Set up a model provider first by running goose configure in a terminal.
+Choose a model provider first by running `goose configure` in a terminal.
+
+Goose edits files and runs commands without asking, also when the conversation is set to **Plan only**: `goose run` has no read-only mode.

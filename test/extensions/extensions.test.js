@@ -310,15 +310,15 @@ fixed('V-38', 'installing an extension needs a confirmation that lists its comma
     assert.equal(ok.json.extension.id, 'acme.pal');
   });
 
-  // The page: every install asks first, shows the commands, and sends confirm.
+  // The page: every install asks first, shows the commands, and sends confirm. Looking at an add-on installs nothing.
   const ui = src('public/js/extensions.js');
   assert.match(ui, /async function confirmInstall\(/);
   assert.match(ui, /title: `Install \$\{/, 'the install dialog is built with its own title');
   assert.match(ui, /\.commands/, 'the dialog lists the commands from the preview');
   for (const post of ui.match(/api\(`?'?\/api\/extensions\/[^\n]*method: 'POST'[^\n]*/g) || []) {
-    if (/\/(enable|preview)\b/.test(post)) continue;
+    if (/\/(enable|inspect)\b/.test(post)) continue;
     assert.match(post, /confirm: true/, `an install post without confirm: ${post.slice(0, 90)}`);
   }
-  assert.match(ui, /install-vsix\?confirm=1/);
+  assert.ok(!/install-vsix/.test(ui), 'a file is looked at first, like everything else');
 });
 

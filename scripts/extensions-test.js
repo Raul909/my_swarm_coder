@@ -123,7 +123,7 @@ async function main() {
     write(d, 'swarm-extension.json', JSON.stringify({ ...base, id: 'swarm.dracula' }));
     try { ext.installFolder(d); return false; } catch (e) { return e.status === 409; }
   })());
-  check('a folder that is not an extension is refused clearly', rejects(() => ext.installFolder(os.tmpdir()), /not an extension/));
+  check('a folder that is not an extension is refused clearly', rejects(() => ext.installFolder(process.env.HOME), /not an extension/));
   ext.uninstall('me.thing');
   check('uninstalling deletes the copy', !fs.existsSync(copy) && !ext.get('me.thing'));
 

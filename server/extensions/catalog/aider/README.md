@@ -16,4 +16,4 @@ aider --no-pretty --no-stream --message {prompt}
 
 Aider uses its own model keys (for example OPENAI_API_KEY or ANTHROPIC_API_KEY in your environment).
 
-This entry does not pass `--yes-always`, so Aider never answers its own questions (run a command, add a file) on your behalf. If you want that, add Aider yourself as a custom agent with the arguments `--yes-always --message {prompt}`: it is then your choice, made in the open.
+Aider asks before it runs a command or adds a file, and cannot ask here. When the conversation is set to **Edit files** or **Full access**, Swarm adds `--yes-always`, so the answer is yes. In **Plan only** it is not added.

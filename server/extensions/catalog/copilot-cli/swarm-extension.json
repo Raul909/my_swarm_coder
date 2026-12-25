@@ -1,0 +1,40 @@
+{
+  "version": "1.0.0",
+  "publisher": "Swarm",
+  "license": "Apache-2.0",
+  "id": "swarm.copilot-cli",
+  "name": "GitHub Copilot CLI",
+  "description": "GitHub's coding agent for the command line. Adds Copilot to the agent picker; it works in your project folder with your Copilot plan.",
+  "homepage": "https://github.com/features/copilot/cli",
+  "contributes": {
+    "agents": [
+      {
+        "id": "copilot",
+        "name": "GitHub Copilot",
+        "command": "copilot",
+        "args": [
+          "--prompt={prompt}",
+          "--silent",
+          "--no-ask-user"
+        ],
+        "argsEdit": [
+          "--allow-tool=write"
+        ],
+        "argsFull": [
+          "--allow-all-tools"
+        ],
+        "argsFolder": [
+          "--add-dir",
+          "{folder}"
+        ],
+        "envAllow": [
+          "COPILOT_GITHUB_TOKEN"
+        ],
+        "site": "https://github.com/features/copilot/cli",
+        "install": "npm install -g @github/copilot",
+        "signIn": "copilot login",
+        "note": "Needs a GitHub account with Copilot. It refuses what the conversation does not allow: only commands that read in Plan only, file changes in Edit files, every command in Full access."
+      }
+    ]
+  }
+}

@@ -905,7 +905,20 @@ Request: query `q` string, default empty. Searches color themes on Open VSX.
 Success: `200 { success: true, results: [...] }`.
 Errors: `403`; `502` Open VSX unreachable; other statuses from the extension module.
 
-Every install is confirmed: the page first shows the preview (what the extension would run), and the install request carries `confirm: true` (`?confirm=1` for a `.vsix`). Without it the answer is `400 { success: false, needsConfirm: true, error }` and nothing is installed. A preview is `{ id, name, version, commands: [string], tools: [url], skills: number, themes: number }`; an agent's arguments used only when the conversation may edit are shown as `(when editing: ...)` after its command.
+Every install is confirmed: the page first shows the preview (what the extension would run), and the install request carries `confirm: true` (`?confirm=1` for a `.vsix`). Without it the answer is `400 { success: false, needsConfirm: true, error }` and nothing is installed. A preview is `{ id, name, version, commands: [string], tools: [url], skills: number, themes: number }`; an agent's arguments used only with one permission are shown after its command, as in `(when editing: ...)`.
+
+### POST /api/extensions/inspect
+
+Who: loopback or session. Looks at something without installing it; what it fetched waits to be installed as it is.
+Body: `from` string, up to 1,000 characters: a GitHub, GitLab or other Git address (with a branch or a folder inside it), `owner/repo`, an Open VSX or Visual Studio Marketplace page, a theme's `publisher.name`, an install command copied from an agent's own documentation (`/plugin install ...`, `npx skills add ...`, `gemini extensions install ...`), a link to a `.vsix` or `.zip`, or a folder on this computer.
+Success: `200 { success: true, token, preview }`. The token goes to `POST /api/extensions/install` and works once, for 15 minutes.
+Errors: `400` it is none of these, or nothing in it that Swarm can use (the text says which); `403`; `404` nothing there; `502` the site cannot be reached.
+
+### POST /api/extensions/inspect-file
+
+Who: loopback or session.
+Request: the body is a raw `.vsix` or `.zip` file (up to 55 MB); query `name` string, optional, up to 120 characters.
+Success and errors: as `POST /api/extensions/inspect`.
 
 ### POST /api/extensions/preview
 
@@ -917,9 +930,9 @@ Errors: `400` not a path, not an extension, invalid manifest; `403`.
 ### POST /api/extensions/install
 
 Who: loopback or session.
-Body: exactly one of `folder` string (a folder on this computer, up to 1,000 characters), `git` string (an `https` repository address, up to 500 characters), or `openvsx` object `{ namespace, name }`; and `confirm: true`.
+Body: exactly one of `token` string (from `inspect`: installs exactly what was looked at), `folder` string (a folder on this computer, up to 1,000 characters), `git` string (an `https` repository address, up to 500 characters), or `openvsx` object `{ namespace, name }`; and `confirm: true`.
 Success: `200 { success: true, extension }`.
-Errors: `400` (not exactly one source, a source of the wrong type or size, `needsConfirm`, not an extension, invalid manifest, git missing or clone failed); `403`; `404` not on Open VSX; `409` the extension is in Swarm's catalog; `502` Open VSX unreachable.
+Errors: `400` (not exactly one source, a source of the wrong type or size, `needsConfirm`, not an extension, invalid manifest, git missing or clone failed); `403`; `404` not on Open VSX; `409` the extension is in Swarm's catalog; `410` the token is no longer good: look again; `502` Open VSX unreachable.
 
 ### POST /api/extensions/install-vsix
 
@@ -931,7 +944,7 @@ Errors: `400` `needsConfirm`, not a `.vsix` file, or over 50 MB; `403`.
 ### GET /api/extensions/:id
 
 Who: loopback or session. Request: path `id`.
-Success: `200 { success: true, extension, readme }`.
+Success: `200 { success: true, extension, readme, skills: [{ id, name, description }] }`.
 Errors: `403`; `404 "No such extension."`.
 
 ### GET /api/extensions/:id/preview

@@ -8,10 +8,16 @@ Needs `qwen` installed and on your PATH:
 npm install -g @qwen-code/qwen-code
 ```
 
+It needs Node.js 22 or later. To sign in or set a key, run `qwen` in a terminal and type `/auth`.
+
 Then choose **Qwen Code** in the composer's agent picker. Each turn runs:
 
 ```sh
-qwen --yolo --prompt {prompt}
+qwen --prompt={prompt}
 ```
 
-Sign in or set a key the first time by running qwen in a terminal. --yolo lets it edit files without asking.
+| In the composer | Swarm adds | Qwen Code can |
+|---|---|---|
+| Plan only | `--approval-mode plan` | read files |
+| Edit files | `--approval-mode auto-edit` | also change files |
+| Full access | `--yolo` | also run any command |
