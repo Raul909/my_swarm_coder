@@ -89,9 +89,6 @@ Phone, send a task and put the phone away: your computer does the work.
 
 Gemini CLI needs a Gemini API key. Claude Code and Codex use their own login.
 
-This page describes the newest code. What the current download does not have yet is listed
-under "Unreleased" in the [changelog](CHANGELOG.md).
-
 ### Run it from source
 
 You need [Node.js](https://nodejs.org) 24 and Git.

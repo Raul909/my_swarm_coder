@@ -11,7 +11,7 @@ Say which version you ran (`GET /api/ping` shows it), what you did, and what hap
 
 ## Supported versions
 
-Only the latest release gets fixes. At the time of writing that is 1.3.x. Older releases are not patched.
+Only the latest release gets fixes. At the time of writing that is 1.5.x. Older releases are not patched.
 
 ## How Swarm IDE trusts requests
 
