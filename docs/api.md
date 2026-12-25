@@ -605,7 +605,7 @@ Errors: none of its own.
 
 ## Phone dispatch
 
-The queue is in memory: the last 100 tasks, lost when the server restarts.
+One request, one answer, for a script or a shortcut that does not want to follow a stream. The phone page does not use it: what is sent from a phone is a [conversation](#coding-agents-skills-and-tools) like any other. The queue is in memory: the last 100 tasks, lost when the server restarts. Each account sees its own tasks.
 
 ### POST /api/dispatch
 

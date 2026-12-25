@@ -1368,7 +1368,7 @@ app.post('/api/dispatch', refuseKeyIn('message'), async (req, res) => {
   if (!message) return res.status(400).json({ success: false, error: 'Message required' });
 
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const task = { id, message, mode, model, status: 'queued', createdAt: Date.now(), result: null, reasoning: '' };
+  const task = { id, owner: ownerOf(req), message, mode, model, status: 'queued', createdAt: Date.now(), result: null, reasoning: '' };
   dispatchQueue.unshift(task);
   if (dispatchQueue.length > 100) dispatchQueue.length = 100;
 
@@ -1403,7 +1403,7 @@ app.post('/api/dispatch', refuseKeyIn('message'), async (req, res) => {
 });
 
 app.get('/api/dispatch/history', (req, res) => {
-  const tasks = dispatchQueue.map(t => ({
+  const tasks = dispatchQueue.filter((t) => canSee(t, req)).map(t => ({
     id: t.id,
     status: t.status,
     mode: t.mode,
@@ -1422,9 +1422,9 @@ app.get('/api/dispatch/history', (req, res) => {
 });
 
 app.get('/api/dispatch/:id', (req, res) => {
-  const task = dispatchQueue.find(t => t.id === req.params.id);
+  const task = dispatchQueue.find(t => t.id === req.params.id && canSee(t, req));
   if (!task) return res.status(404).json({ success: false, error: 'Task not found' });
-  res.json({ success: true, task: { ...task, message: undefined } });
+  res.json({ success: true, task: { ...task, owner: undefined, message: undefined } });
 });
 
 

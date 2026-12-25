@@ -111,6 +111,20 @@ test('V-26 a record with no owner stays visible when nobody is signed in, and is
   assert.equal((await srv.request('GET', '/api/projects')).json.projects.length, 1, 'the local user lost the unowned project');
 }));
 
+test('V-26 a dispatched task is listed and shown to the account that sent it only', () => withServer(async (srv) => {
+  const a = await signUp(srv, 'alice');
+  const b = await signUp(srv, 'bob');
+  const sent = await srv.request('POST', '/api/dispatch', { headers: b, body: { message: 'the question of bob' } });
+  const { id } = sent.json.task;
+  const mine = await srv.request('GET', '/api/dispatch/history', { headers: b });
+  assert.deepEqual(mine.json.tasks.map((/** @type {{ prompt: string }} */ t) => t.prompt), ['the question of bob']);
+  assert.equal((await srv.request('GET', `/api/dispatch/${id}`, { headers: b })).status, 200);
+
+  assert.deepEqual((await srv.request('GET', '/api/dispatch/history', { headers: a })).json.tasks, [], 'another account sees the question');
+  assert.equal((await srv.request('GET', `/api/dispatch/${id}`, { headers: a })).status, 404);
+  assert.deepEqual((await srv.request('GET', '/api/dispatch/history')).json.tasks, [], 'someone who is not signed in sees the question');
+}));
+
 test('V-26 the agent, skills, terminal and Claude Code routes refuse a project or session of another account', () => withServer(async (srv) => {
   const folder = path.join(srv.root, 'p');
   fs.mkdirSync(folder);
