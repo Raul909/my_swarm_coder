@@ -277,13 +277,17 @@ export function autosize(ta, max = 240) {
 /** Keep a scroller pinned to the bottom unless the user scrolled up to read. */
 export function stickToBottom(scroller) {
   let pinned = true;
+  let top = 0;
+  const end = () => { scroller.scrollTop = scroller.scrollHeight; top = scroller.scrollTop; };
+  const follow = () => { if (pinned) end(); };
   scroller.addEventListener('scroll', () => {
-    pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    const now = scroller.scrollTop;
+    // Only moving up is leaving the end. The end also moves away by itself, when the terminal or a file opens beside the chat.
+    pinned = scroller.scrollHeight - now - scroller.clientHeight < 80 || (pinned && now >= top);
+    top = now;
   }, { passive: true });
-  return {
-    follow() { if (pinned) scroller.scrollTop = scroller.scrollHeight; },
-    force() { pinned = true; scroller.scrollTop = scroller.scrollHeight; },
-  };
+  new ResizeObserver(follow).observe(scroller);
+  return { follow, force() { pinned = true; end(); } };
 }
 
 export const storage = {

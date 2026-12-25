@@ -183,3 +183,56 @@ test('without a key the answer says what is missing, and the question can be ask
     assert.equal((await sessions(srv)).length, 1);
   });
 });
+
+test('beside an open file, the lines above and below the conversation do not wrap', async (t) => {
+  await appTest(t, { chat: 'Noted.' }, async ({ srv, page, makeProject }) => {
+    await addAgent(srv, { name: 'Careful Helper' });
+    await reload(page);
+    const { id } = await makeProject('shop-api', { 'total.js': 'module.exports = 1;\n' });
+    await page.evaluate(async (pid) => { const ws = await import('/js/workspace.js'); await ws.loadProjects(); await ws.selectProject(pid); }, id);
+    await ask(page, 'Why does the test for free shipping of an order of exactly one hundred fail?');
+    await answered(page);
+    await page.waitForSelector('#convo-head .cc-stats');
+    await pick(page, 'Careful Helper');
+    assert.equal(await page.innerText('#composer-note'), 'Careful Helper works in shop-api');
+    /** What is taller than one line, or sticks out of its row. */
+    const broken = () => page.evaluate(() => ['#convo-head', '.composer-foot'].flatMap((sel) => {
+      const row = document.querySelector(sel);
+      return [...row.children].filter((c) => c.offsetHeight > 28 || c.getBoundingClientRect().right > row.getBoundingClientRect().right + 1).map((c) => `${sel}: ${c.innerText}`);
+    }));
+    for (const width of [1440, 900]) {
+      await page.setViewportSize({ width, height: 800 });
+      assert.deepEqual(await broken(), [], `alone, in a window of ${width}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 800 });
+    assert.match(await page.innerText('#convo-head .cc-stats'), /100 in · 10 out/, 'there is room for the totals');
+    await page.evaluate(async () => { await (await import('/js/workspace.js')).openFile('total.js'); });
+    await page.waitForSelector('.CodeMirror');
+    assert.deepEqual(await broken(), [], 'beside the editor');
+  });
+});
+
+test('the end of an answer stays in view when the terminal opens or the window changes, unless you scrolled up', async (t) => {
+  await appTest(t, { chat: lines(40) }, async ({ page }) => {
+    /** Pixels of the conversation above and below what is in view, once the page is drawn. */
+    const place = () => page.evaluate(async () => {
+      for (let i = 0; i < 3; i++) await new Promise(window.requestAnimationFrame);
+      const m = document.querySelector('#messages');
+      return { above: m.scrollTop, below: m.scrollHeight - m.scrollTop - m.clientHeight };
+    });
+    const atEnd = async (when) => { const { below } = await place(); assert.ok(below < 2, `${when}: ${below} pixels of the answer went out of view`); };
+    await ask(page, 'Count to 40');
+    await page.waitForSelector('#convo-head .cc-stats');
+    await atEnd('answered');
+    await page.click('.sidepanel button:has-text("Terminal")');
+    await page.waitForSelector('#panel:not([hidden])');
+    await atEnd('terminal open');
+    await page.setViewportSize({ width: 1440, height: 760 });
+    await atEnd('a lower window');
+
+    await page.evaluate(() => document.querySelector('#messages').scrollTo(0, 100));
+    assert.equal((await place()).above, 100);
+    await page.setViewportSize({ width: 1440, height: 700 });
+    assert.equal((await place()).above, 100, 'someone who reads further up is thrown to the end');
+  });
+});

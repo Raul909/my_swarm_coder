@@ -52,6 +52,9 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
   screen and the lists of choices were white.
 - Turning phone access on or off made the desktop app forget the open project, the chosen
   agent and its layout.
+- With a file open beside it, the conversation's title bar and the line under the message box
+  wrapped and could not be read.
+- Opening the terminal or making the window lower hid the end of the answer you were reading.
 - With **Plan only**, Qwen Code could change files. Goose failed when a message began with a
   dash.
 - Windows: skills had no names.

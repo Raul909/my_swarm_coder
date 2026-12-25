@@ -446,6 +446,10 @@ section.assistant { width: var(--assist-w); flex: none; display: flex; flex-dire
 
 .cc-stats { display: flex; gap: 10px; font-size: 11.5px; color: var(--text-3); }
 .cc-stats b { color: var(--text-2); font-weight: 600; }
+/* Beside the editor the conversation is a narrow column. These two rows never wrap: what has no room there is left out, and is shown elsewhere too. */
+.convo-head, .composer-foot { container-type: inline-size; }
+.cc-stats, .ctx-meter, .key-hints { flex: none; white-space: nowrap; }
+@container (max-width: 600px) { .convo-head .muted, .cc-stats, .key-hints { display: none; } }
 .tool { margin: 0 auto 8px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-1); overflow: hidden; }
 .tool.nested { margin-left: 18px; }
 .tool summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; font-size: 12.5px; }
