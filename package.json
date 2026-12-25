@@ -2,6 +2,7 @@
   "name": "opencode-nim-openrouter-swarm",
   "version": "1.5.0",
   "description": "High-performance Orchestrator & Coder with NIM & OpenRouter key pool, memory pipeline, and low-latency SSE streaming UI",
+  "license": "MIT",
   "main": "server.js",
   "scripts": {
     "start": "node scripts/launch.js",

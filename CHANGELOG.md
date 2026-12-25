@@ -10,6 +10,10 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
 
 ## [Unreleased]
 
+### Added
+
+- The full text of the MIT license, in `LICENSE`. Before, only the README named the license.
+
 ## [1.5.0] - 2026-12-26
 
 ### Added

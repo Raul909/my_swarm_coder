@@ -142,5 +142,5 @@ the shared conversation, one place for keys, files and costs, and your phone.
 
 ## License
 
-MIT. Routing ideas adapted from [OmniRoute](https://github.com/diegosouzapw/OmniRoute) (MIT).
+[MIT](LICENSE). Routing ideas adapted from [OmniRoute](https://github.com/diegosouzapw/OmniRoute) (MIT).
 Third-party notices: [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
