@@ -16,7 +16,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const logger = require('../logger');
-const { launch, commandNames } = require('../utils/launch');
+const { launch, start, commandNames } = require('../utils/launch');
 
 // Variables that tie a process to a parent Claude Code session. They are only present
 // when the IDE server itself was launched from inside Claude Code; passing them through
@@ -27,9 +27,10 @@ const SESSION_LINKAGE = [
   'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID', 'CLAUDE_EFFORT',
 ];
 
-let _bin;
+// Only a find is remembered, so Claude Code installed while Swarm runs is found on the next look.
+let _bin = null;
 function claudeBin() {
-  if (_bin !== undefined) return _bin;
+  if (_bin) return _bin;
   const candidates = [
     process.env.CLAUDE_BIN,
     ...commandNames('claude').map((n) => path.join(__dirname, '..', '..', 'node_modules', '.bin', n)),
@@ -47,14 +48,14 @@ function claudeBin() {
       try { if (fs.statSync(p).isFile()) return (_bin = p); } catch (e) { /* keep looking */ }
     }
   }
-  return (_bin = null);
+  return null;
 }
 
 let _version;
 function version() {
   if (_version !== undefined) return _version;
   const bin = claudeBin();
-  if (!bin) return (_version = null);
+  if (!bin) return null;
   try {
     const cmd = launch(bin, ['--version']);
     const out = execFileSync(cmd.file, cmd.args, { encoding: 'utf8', timeout: 8000, env: cleanEnv(undefined, CLAUDE_ENV) });
@@ -237,15 +238,16 @@ function run(args, { cwd, configDir, onEvent = () => {}, onRaw } = {}) {
     err.code = 'CLAUDE_MISSING';
     return { proc: null, done: Promise.reject(err) };
   }
-  let cmd;
-  try { cmd = launch(bin, args); } catch (e) { return { proc: null, done: Promise.reject(e) }; }
-  const proc = spawn(cmd.file, cmd.args, {
-    cwd: cwd || process.cwd(),
-    env: cleanEnv(configDir, CLAUDE_ENV),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
-    windowsHide: true,
-  });
+  let proc;
+  try {
+    proc = start(bin, args, {
+      cwd: cwd || process.cwd(),
+      env: cleanEnv(configDir, CLAUDE_ENV),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+  } catch (e) { return { proc: null, done: Promise.reject(e) }; }
   let buf = '';
   let stderr = '';
   let result = null;

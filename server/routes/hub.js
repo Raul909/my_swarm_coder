@@ -12,7 +12,9 @@ const sessions = require('../agents/sessions');
 const custom = require('../agents/custom-store');
 const skills = require('../agents/skills');
 const tools = require('../agents/tools');
-const { visibleProject } = require('../auth/visibility');
+const { visibleProject, canSee, memoryOwner } = require('../auth/visibility');
+const projects = require('../projects');
+const plainSessions = require('../session-manager');
 const SSEWriter = require('../sse-writer');
 const { refuseKeyIn } = require('../utils/key-in-message');
 
@@ -28,13 +30,23 @@ function allowed(req, res) {
 // A project id the caller may not see (bug V-26) answers 404, like a missing one.
 const noProject = (res) => res.status(404).json({ success: false, error: 'Project not found' });
 
+/** The conversation a route is about, when this request may see it. Else it is answered 404, like a missing one. */
+function conversation(req, res) {
+  if (!allowed(req, res)) return null;
+  const s = sessions.get(req.params.id);
+  if (s && canSee(s, req)) return s;
+  res.status(404).json({ success: false, error: 'Conversation not found' });
+  return null;
+}
+
 // ── Agents ───────────────────────────────────────────────────────────────────
 
 router.get('/agents', async (req, res) => {
   if (!allowed(req, res)) return;
-  // ?refresh=1 looks again for agents installed since the server started.
+  // ?refresh=1 forgets what was found before. ?quick=1 answers at once, without the versions and
+  // models that each program has to be asked for.
   if (req.query.refresh) require('../agents/cli-agents')._resetCaches();
-  try { res.json({ success: true, agents: await sessions.catalog(), permissions: require('../agents/cli-agents').PERMISSIONS }); } catch (e) { fail(res, e); }
+  try { res.json({ success: true, agents: await sessions.catalog({ quick: !!req.query.quick }), permissions: require('../agents/cli-agents').PERMISSIONS }); } catch (e) { fail(res, e); }
 });
 
 router.post('/agents/custom', (req, res) => {
@@ -49,7 +61,7 @@ router.delete('/agents/custom/:id', (req, res) => {
 
 router.get('/agents/sessions', (req, res) => {
   if (!allowed(req, res)) return;
-  res.json({ success: true, sessions: sessions.list(req.owner || undefined, { projectId: req.query.projectId || null }) });
+  res.json({ success: true, sessions: sessions.list((s) => canSee(s, req), { projectId: req.query.projectId || null }) });
 });
 
 router.post('/agents/sessions', (req, res) => {
@@ -58,6 +70,13 @@ router.post('/agents/sessions', (req, res) => {
   const project = b.projectId ? visibleProject(req, b.projectId) : null;
   if (b.projectId && !project) return noProject(res);
   try {
+    // A chat kept by an earlier version, opened now: it becomes a conversation like the others.
+    if (b.fromChat) {
+      const kept = project ? projects.getChat(project.id, String(b.fromChat)) : plainSessions.get(String(b.fromChat));
+      if (!kept || (!project && !canSee(kept, req))) return res.status(404).json({ success: false, error: 'Chat not found' });
+      const session = sessions.bringOver(kept, { project, owner: project ? project.owner || null : req.owner });
+      return res.json({ success: true, session });
+    }
     const s = sessions.create({
       cwd: project ? project.folderPath : b.cwd, projectId: project ? project.id : null, owner: req.owner,
       agent: b.agent, model: b.model, permission: b.permission, title: b.title, skills: b.skills, seed: b.seed,
@@ -68,66 +87,87 @@ router.post('/agents/sessions', (req, res) => {
 });
 
 router.get('/agents/sessions/:id', (req, res) => {
-  if (!allowed(req, res)) return;
-  const s = sessions.get(req.params.id, req.owner || undefined);
-  if (!s) return res.status(404).json({ success: false, error: 'Conversation not found' });
-  res.json({ success: true, session: s, transcript: sessions.transcript(s.id) });
+  const s = conversation(req, res);
+  if (s) res.json({ success: true, session: s, transcript: sessions.transcript(s.id) });
 });
 
 router.patch('/agents/sessions/:id', (req, res) => {
-  if (!allowed(req, res)) return;
-  try {
-    const s = sessions.update(req.params.id, req.body || {}, req.owner || undefined);
-    if (!s) return res.status(404).json({ success: false, error: 'Conversation not found' });
-    res.json({ success: true, session: s });
-  } catch (e) { fail(res, e); }
+  const s = conversation(req, res);
+  if (!s) return;
+  const b = req.body || {};
+  const project = b.projectId ? visibleProject(req, b.projectId) : null;
+  if (b.projectId && !project) return noProject(res);
+  try { res.json({ success: true, session: sessions.update(s.id, { ...b, project }) }); } catch (e) { fail(res, e); }
 });
 
 router.delete('/agents/sessions/:id', (req, res) => {
-  if (!allowed(req, res)) return;
-  res.json({ success: sessions.remove(req.params.id, req.owner || undefined) });
+  const s = conversation(req, res);
+  if (!s) return;
+  if (s.fromChat && s.projectId) projects.deleteChat(s.projectId, s.fromChat);   // or the old chat would be back in the list
+  res.json({ success: sessions.remove(s.id) });
 });
 
 router.post('/agents/sessions/:id/stop', (req, res) => {
-  if (!allowed(req, res)) return;
-  if (!sessions.get(req.params.id, req.owner || undefined)) return res.status(404).json({ success: false, error: 'Conversation not found' });
-  res.json({ success: sessions.stop(req.params.id) });
+  const s = conversation(req, res);
+  if (s) res.json({ success: sessions.stop(s.id) });
 });
 
-/** Run one turn on the conversation's current agent and stream its events as SSE. */
-router.post('/agents/sessions/:id/messages', refuseKeyIn('prompt'), async (req, res) => {
-  if (!allowed(req, res)) return;
+/** An SSE response for a turn: `send` for each event, `end` once. A page that went away is ignored. */
+function eventStream(res) {
   const sse = new SSEWriter(res, { frameMs: 16 });
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
-  let finished = false;
-  // Like Claude Code: a dropped connection does not stop an agent mid-edit. The turn
-  // completes and is in the transcript when the page reconnects; stopping is explicit.
-  res.on('close', () => { if (!finished) sse.end(); });
-  const heartbeat = setInterval(() => { if (!finished) sse.send({ type: 'heartbeat' }); }, 15000);
-  try {
-    const { prompt, agent } = req.body || {};
-    const owner = req.owner || undefined;
-    // Switching agent is part of sending: the next turn runs on the chosen agent, with
-    // the conversation carried over.
-    if (agent) sessions.update(req.params.id, { agent }, owner);
-    const s = sessions.get(req.params.id, owner);
-    if (!s) throw Object.assign(new Error('Conversation not found'), { status: 404 });
-    const skillsText = skills.instructions(s.skills, s.cwd);
-    const out = await sessions.send(req.params.id, prompt, {
-      owner, skillsText,
-      onEvent: (ev) => sse.send({ ...ev, type: ev.type === 'error' ? 'agent_error' : ev.type }),
+  const heartbeat = setInterval(() => sse.send({ type: 'heartbeat' }), 15000);
+  const end = () => { clearInterval(heartbeat); sse.end(); };
+  res.on('close', end);
+  return {
+    end,
+    send: (ev) => sse.send({ ...ev, type: ev.type === 'error' ? 'agent_error' : ev.type }),
+    /** Wait for the turn and say how it went. */
+    async finish(turn) {
+      try {
+        const out = await turn;
+        sse.send({ type: 'turn_done', session: out.session, stopped: !!out.stopped, error: out.error || null });
+      } catch (e) {
+        sse.send({ type: 'agent_error', message: e.message, status: e.status || 500, code: e.code });
+      }
+      end();
+    },
+  };
+}
+
+/**
+ * Run one turn and stream its events as SSE. Who answers, with which model, rights and skills,
+ * is part of sending: all of it applies, or nothing runs. A dropped connection does not stop the
+ * turn: it completes and is in the transcript when the page is back. Stopping is explicit.
+ */
+router.post('/agents/sessions/:id/messages', refuseKeyIn('prompt'), (req, res) => {
+  const s = conversation(req, res);
+  if (!s) return;
+  const { prompt, agent, model, permission, skills: chosen, fast } = req.body || {};
+  const events = eventStream(res);
+  events.finish((async () => {
+    const now = sessions.update(s.id, { agent, model, permission, skills: chosen });
+    const files = !['auto', 'moa'].includes(now.agent);   // a coding agent can open a skill's own files
+    return sessions.send(s.id, prompt, {
+      skillsText: skills.instructions(now.skills, now.cwd, { files }), folders: files ? skills.dirsOutside(now.skills, now.cwd) : [],
+      onEvent: events.send,
+      options: { fast: !!fast, memoryOwner: memoryOwner(req) },
     });
-    sse.send({ type: 'turn_done', session: out.session, stopped: !!out.stopped, error: out.error || null });
-  } catch (e) {
-    sse.send({ type: 'agent_error', message: e.message, status: e.status || 500 });
-  } finally {
-    finished = true;
-    clearInterval(heartbeat);
-    sse.end();
-  }
+  })());
+});
+
+/** Join the turn that is running: what it has said so far, then the rest, as the route above streams it. `idle` when nothing runs. */
+router.get('/agents/sessions/:id/events', (req, res) => {
+  const s = conversation(req, res);
+  if (!s) return;
+  const events = eventStream(res);
+  const turn = sessions.follow(s.id, events.send);
+  if (!turn) { events.send({ type: 'idle' }); events.end(); return; }
+  res.on('close', turn.leave);
+  events.finish(turn.done);
 });
 
 // ── Skills ───────────────────────────────────────────────────────────────────

@@ -182,10 +182,7 @@ const temperatureFor = (mode) => (mode === 'build' ? 0.1 : 0.2);
 // With no accounts at all, every record has no owner and every request is the local user, so
 // nothing is hidden. A record someone may not see answers "not found", like a missing one.
 // The rule lives in server/auth/visibility.js so the hub and workbench routers use the same one.
-const { ownerOf, isAdmin, canSee } = require('./server/auth/visibility');
-// The memory bucket of a request: the local user and the admin share the top-level one, every
-// other account has its own (memory.js).
-const memoryOwner = (req) => (!req.owner || isAdmin(req) ? null : req.owner);
+const { ownerOf, canSee, memoryOwner } = require('./server/auth/visibility');
 
 // ─── Conversation adapter ────────────────────────────────────────────────────
 // Unifies two backing stores behind one interface: a project chat (Antigravity-style
@@ -535,9 +532,24 @@ app.post('/api/chat/stream', refuseKeyIn('message'), async (req, res) => {
   const abort = new AbortController();
   let finished = false;
   res.on('close', () => { if (!finished) abort.abort(); try { sse.end(); } catch (e) {} });
+  try {
+    await answerChat({
+      convo, message, mode, rawModel, history, skills: skillsText(skillIds, convo), memOwner: memoryOwner(req), owner: req.owner,
+      strategy: req.headers['x-routing-strategy'] || req.body.strategy || undefined, compress: req.headers['x-compression'], signal: abort.signal,
+    }, { send: (frame) => sse.send(frame), open: openSSE });
+  } finally {
+    finished = true;
+    sse.end();
+  }
+});
 
+/**
+ * Auto's answer to one message: builds the prompt (mode, memory, matching code, skills, the
+ * conversation), streams the answer through the gateway and keeps it. `send` gets the frames
+ * POST /api/chat/stream sends; `open` gets the response headers once the route is known.
+ */
+async function answerChat({ convo, message, mode, rawModel, history = [], skills = '', memOwner = null, owner = null, strategy, compress, signal }, { send, open = () => {} }) {
   const sysPrompt = SYSTEM_PROMPTS[mode] || SYSTEM_PROMPTS.simple;
-  const memOwner = memoryOwner(req);
   const project = convo.projectId ? projectManager.outline(convo.projectId) : '';
   const globalContext = memoryPipeline.getContextHeader(mode, memOwner, { project });
   const cachedPlan = convo.getCachedPlan();
@@ -550,11 +562,7 @@ app.post('/api/chat/stream', refuseKeyIn('message'), async (req, res) => {
     retrievedContext = await gatherRetrievedContext(convo.projectId, message);
   }
   const ragBlock = retrievedContext ? `\n\n${retrievedContext}` : '';
-  // Skills enabled for this conversation (Settings → Skills), followed like instructions.
-  const skillProject = convo.projectId ? projectManager.get(convo.projectId) : null;
-  const skillsText = Array.isArray(skillIds) && skillIds.length
-    ? require('./server/agents/skills').instructions(skillIds.map(String).slice(0, 20), skillProject ? skillProject.folderPath : null) : '';
-  const skillsBlock = skillsText ? `\n\n[Skills to follow]\n${skillsText}` : '';
+  const skillsBlock = skills ? `\n\n[Skills to follow]\n${skills}` : '';
   const systemContent = `${sysPrompt}\n\n${globalContext}${sessionContext}${skillsBlock}${ragBlock}`;
   // The same prompt without the last-tasks line, for the cache key only. That line changes after
   // every reply, so a key that held it could never match a repeat (bug C-10).
@@ -569,7 +577,7 @@ app.post('/api/chat/stream', refuseKeyIn('message'), async (req, res) => {
     { role: 'user', content: message },
   ];
 
-  const compression = compressor.compress(rawMessages, { mode: req.headers['x-compression'] });
+  const compression = compressor.compress(rawMessages, { mode: compress });
   const formattedMessages = compression.messages;
   const temperature = temperatureFor(mode);
   const savedTokens = compression.stats ? (compression.stats.savedTokens || Math.round((compression.stats.savedChars || 0) / 4)) : 0;
@@ -578,38 +586,35 @@ app.post('/api/chat/stream', refuseKeyIn('message'), async (req, res) => {
   const keyMessages = [{ role: 'system', content: keyContent }, ...rawMessages.slice(1)];
   const cachedResponse = await responseCache.get(keyMessages, rawModel, mode, temperature);
   if (cachedResponse && cachedResponse.fullText) {
-    openSSE({ 'X-Swarm-Decision': 'strategy=cache; provider=cache; score=1' });
-    sse.send({ type: 'meta', cached: true, provider: 'cache', model: cachedResponse.model || rawModel, sessionId: convo.id, projectId: convo.projectId, chatId: convo.chatId });
+    open({ 'X-Swarm-Decision': 'strategy=cache; provider=cache; score=1' });
+    send({ type: 'meta', cached: true, provider: 'cache', model: cachedResponse.model || rawModel, sessionId: convo.id, projectId: convo.projectId, chatId: convo.chatId });
     const text = cachedResponse.fullText;
     const chunkSize = Math.max(1, Math.floor(text.length / 20));
-    for (let i = 0; i < text.length; i += chunkSize) sse.send({ type: 'chunk', content: text.substring(i, i + chunkSize) });
+    for (let i = 0; i < text.length; i += chunkSize) send({ type: 'chunk', content: text.substring(i, i + chunkSize) });
     const st = cachedResponse.stats || {};
     ledger.record({
-      kind: 'chat', provider: 'cache', model: cachedResponse.model || rawModel, mode, owner: req.owner, ok: true, cached: true,
+      kind: 'chat', provider: 'cache', model: cachedResponse.model || rawModel, mode, owner, ok: true, cached: true,
       exact: false, chatId: convo.chatId || convo.id,
     });
-    sse.send({ type: 'done', cached: true, stats: { ...st, ttftMs: 0, tps: 0, cached: true, savedTokens: st.totalTokens || 0 } });
+    send({ type: 'done', cached: true, stats: { ...st, ttftMs: 0, tps: 0, cached: true, savedTokens: st.totalTokens || 0 } });
     convo.append('assistant', text, { mode, cached: true });
-    finished = true;
-    sse.end();
     return;
   }
 
-  const strategy = req.headers['x-routing-strategy'] || req.body.strategy || undefined;
   let fullText = '';
   let reasoningStarted = false;
   let reasoningChunks = 0;
   try {
     const out = await gateway.complete({
       mode, message, messages: formattedMessages, model: rawModel, strategy, temperature,
-      signal: abort.signal, kind: 'chat', chatId: convo.chatId || convo.id, compressionSaved: savedTokens,
+      signal, kind: 'chat', chatId: convo.chatId || convo.id, compressionSaved: savedTokens,
       onEvent: (ev) => {
         if (ev.type === 'route') {
-          openSSE({
+          open({
             'X-Swarm-Decision': routingEngine.headerFor({ ...(ev.decision || {}), provider: ev.provider, model: ev.model }),
             'X-Swarm-Compression': compressor.headerFor(compression.stats),
           });
-          sse.send({
+          send({
             type: 'meta', provider: ev.provider, model: ev.model, keyId: ev.account, maskedKey: ev.masked,
             sessionId: convo.id, projectId: convo.projectId, chatId: convo.chatId, autoMode: rawModel === 'auto',
             taskType: ev.task, failover: ev.failover, compression: compression.stats,
@@ -620,18 +625,18 @@ app.post('/api/chat/stream', refuseKeyIn('message'), async (req, res) => {
           });
         } else if (ev.type === 'token') {
           fullText += ev.text;
-          sse.send({ type: 'chunk', content: ev.text });
+          send({ type: 'chunk', content: ev.text });
         } else if (ev.type === 'reasoning') {
-          if (!reasoningStarted) { reasoningStarted = true; sse.send({ type: 'reasoning_start' }); }
+          if (!reasoningStarted) { reasoningStarted = true; send({ type: 'reasoning_start' }); }
           reasoningChunks++;
-          sse.send({ type: 'reasoning_token', content: ev.text });
+          send({ type: 'reasoning_token', content: ev.text });
         } else if (ev.type === 'info') {
-          sse.send({ type: 'info', message: ev.message });
+          send({ type: 'info', message: ev.message });
         }
       },
     });
 
-    if (reasoningStarted) sse.send({ type: 'reasoning_end', totalReasoningTokens: out.usage.reasoningTokens || reasoningChunks });
+    if (reasoningStarted) send({ type: 'reasoning_end', totalReasoningTokens: out.usage.reasoningTokens || reasoningChunks });
     const u = out.usage || {};
     const stats = {
       promptTokens: u.promptTokens || 0, completionTokens: u.completionTokens || 0,
@@ -655,20 +660,17 @@ app.post('/api/chat/stream', refuseKeyIn('message'), async (req, res) => {
     if (!out.partial && text) {
       responseCache.set(keyMessages, rawModel, mode, temperature, { fullText: text, stats, model: out.model }).catch(() => {});
     }
-    sse.send({ type: 'done', stats, provider: out.provider, model: out.model, partial: !!out.partial, error: undefined });
+    send({ type: 'done', stats, provider: out.provider, model: out.model, partial: !!out.partial, error: undefined });
   } catch (err) {
     if (err.name === 'AbortError') {
       if (fullText) convo.append('assistant', fullText, { mode, partial: true });
       return;
     }
     logger.error('Chat failed', { error: err.message, code: err.code, chatId: convo.chatId || convo.id });
-    openSSE({ 'X-Swarm-Decision': `strategy=none; provider=none; reason=${err.code || 'error'}` });
-    sse.send({ type: 'error', error: err.message, code: err.code || 'ERROR' });
-  } finally {
-    finished = true;
-    sse.end();
+    open({ 'X-Swarm-Decision': `strategy=none; provider=none; reason=${err.code || 'error'}` });
+    send({ type: 'error', error: err.message, code: err.code || 'ERROR' });
   }
-});
+}
 
 // ─── MoA Pipeline Streaming Endpoint ─────────────────────────────────────────
 app.post('/api/moa/stream', refuseKeyIn('message'), async (req, res) => {
@@ -854,6 +856,67 @@ async function answerMoa({ convo, message, history = [], model, provider, speed 
   }
 }
 
+// ─── Auto and Multi-agent in a conversation ──────────────────────────────────
+// Conversations (server/agents/sessions.js) are where every turn is kept, whoever answers: they
+// run Auto and Multi-agent through these, and store what comes back themselves.
+const conversations = require('./server/agents/sessions');
+
+/** A conversation in the shape the two functions above read. */
+function sessionConvo(session, history) {
+  const projectId = session.projectId && projectManager.get(session.projectId) ? session.projectId : null;
+  return {
+    kind: 'conversation', projectId, chatId: session.id, id: session.id,
+    getHistory: () => history, append: () => {}, setCachedPlan: () => {}, getCachedPlan: () => null,
+  };
+}
+
+/** The frame that ends a turn, as usage and the numbers shown under the answer. */
+function turnStats(frame, emit) {
+  const { promptTokens = 0, completionTokens = 0, cachedTokens = 0, reasoningTokens = 0, costUsd = 0, exact, ttftMs, tps, failovers, savedTokens, partial } = frame.stats || {};
+  if (!frame.cached) emit({ type: 'usage', inputTokens: promptTokens, outputTokens: completionTokens, cachedTokens, reasoningTokens, costUsd, exact: !!exact });
+  return { ttftMs, tps, failovers, savedTokens, partial: partial || undefined, cached: frame.cached || undefined };
+}
+
+conversations.runners.auto = async ({ session, prompt, history, skillsText: skills, options, signal, emit }) => {
+  let stats;
+  await answerChat({
+    convo: sessionConvo(session, history), message: prompt, mode: 'simple', rawModel: session.model || 'auto', skills,
+    memOwner: options.memoryOwner, owner: session.owner, signal,
+  }, {
+    send: (f) => {
+      if (f.type === 'meta') emit({ type: 'route', provider: f.provider, model: f.model, cached: f.cached });
+      else if (f.type === 'chunk') emit({ type: 'text', text: f.content });
+      else if (f.type === 'reasoning_token') emit({ type: 'thinking', text: f.content });
+      else if (f.type === 'info') emit({ type: 'info', message: f.message });
+      else if (f.type === 'error') emit({ type: 'error', message: f.error, code: f.code });
+      else if (f.type === 'done') stats = turnStats(f, emit);
+    },
+  });
+  return { stats, stopped: signal.aborted };
+};
+
+conversations.runners.moa = async ({ session, prompt, history, skillsText: skills, options, signal, emit }) => {
+  let stats, run;
+  let said = false;
+  const model = session.model && session.model !== 'auto' ? session.model : undefined;
+  await answerMoa({
+    convo: sessionConvo(session, history), message: prompt, model, speed: options.fast ? 'fast' : 'quality', skills,
+    memOwner: options.memoryOwner, owner: session.owner, signal,
+  }, (f) => {
+    if (f.type === 'moa_final_chunk') { said = true; emit({ type: 'text', text: f.content }); }
+    else if (f.type === 'moa_final_restart') { said = false; emit({ type: 'restart' }); }
+    else if (f.type === 'moa_error') emit({ type: 'error', message: f.error, code: f.code });
+    else if (f.type === 'moa_done') {
+      // Stopped before any part was finished: there is nothing to show but that it stopped.
+      if (!said && f.finalResult && !(signal.aborted && !f.run.tasks.some((task) => task.status === 'done'))) emit({ type: 'text', text: f.finalResult });
+      run = f.run;
+      emit({ type: 'moa_run', run });
+      stats = turnStats(f, emit);
+    } else emit(f);
+  });
+  return { stats, run, stopped: signal.aborted };
+};
+
 // MoA Pipeline Stats
 app.get('/api/moa/stats', (req, res) => {
   const stats = moa.orchestrator.getStats();
@@ -911,6 +974,7 @@ app.post('/api/projects/:id/reindex', (req, res) => {
 
 app.delete('/api/projects/:id', (req, res) => {
   if (!projectManager.remove(req.params.id)) return res.status(404).json({ success: false, error: 'Project not found' });
+  conversations.removeProject(req.params.id);
   res.json({ success: true });
 });
 

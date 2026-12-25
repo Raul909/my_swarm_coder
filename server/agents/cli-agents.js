@@ -15,7 +15,10 @@
 //                   individuals"), so the CLI is given the Gemini API key saved in Swarm.
 //                   The stream is parsed tolerantly (init / message / tool_use /
 //                   tool_result / result), because we could not capture a signed-in run.
-// Codex and custom agents are parsed as JSON lines when they print them, else as text.
+//   Codex CLI     `codex exec --json`, read from its documented event list on 2026-12-25 (not
+//                   captured: Codex is not installed here) → thread.started, item.started /
+//                   item.completed with a typed item, turn.completed (usage), turn.failed, error.
+// Custom agents are parsed as JSON lines when they print them, else as text.
 
 const fs = require('fs');
 const path = require('path');
@@ -104,6 +107,42 @@ function parseGemini(raw) {
   return out;
 }
 
+/** Codex: each thing it does is an item that is started, maybe updated, and completed. */
+function parseCodex(raw) {
+  if (typeof raw === 'string') return parseGeneric(raw);
+  const said = (e, fallback) => String((e && (e.message || (e.error && e.error.message))) || fallback);
+  if (raw.type === 'turn.failed' || raw.type === 'error') return [{ type: 'error', message: said(raw, 'Codex reported an error') }];
+  if (raw.type === 'turn.completed') {
+    const u = raw.usage || {};
+    // Codex counts cached input inside the input; the other agents report it apart.
+    const cached = u.cached_input_tokens || 0;
+    return [{ type: 'usage', inputTokens: Math.max(0, (u.input_tokens || 0) - cached), cachedTokens: cached, outputTokens: u.output_tokens || 0, reasoningTokens: u.reasoning_output_tokens || 0, costUsd: 0 }];
+  }
+  const it = raw.item;
+  if (!it || !/^item\.(started|completed)$/.test(raw.type)) return [];
+  const done = raw.type === 'item.completed';
+  const failed = it.status === 'failed' || it.status === 'declined';
+  /** A step: announced when it starts, answered when it ends. File changes are only reported at the end. */
+  const step = (name, input, text, { atOnce = false } = {}) => [
+    ...(done && !atOnce ? [] : [{ type: 'tool_use', id: it.id, name, input }]),
+    ...(done ? [{ type: 'tool_result', id: it.id, text: String(text || ''), isError: failed }] : []),
+  ];
+  switch (it.type) {
+    case 'agent_message': return done && it.text ? [{ type: 'text', text: `${it.text}\n\n` }] : [];
+    case 'reasoning': return done && it.text ? [{ type: 'thinking', text: it.text }] : [];
+    case 'command_execution': return step('Bash', { command: it.command }, it.aggregated_output);
+    case 'file_change': {
+      if (!done) return [];
+      const files = (it.changes || []).map((c) => `${c.kind || 'update'} ${c.path}`);
+      return step('Edit', { path: (it.changes || []).map((c) => c.path).join(', ') }, files.join('\n'), { atOnce: true });
+    }
+    case 'mcp_tool_call': return step(`${it.server || 'mcp'}.${it.tool || 'tool'}`, it.arguments || {}, it.error ? said(it.error, 'failed') : it.result ? JSON.stringify(it.result) : '');
+    case 'web_search': return step('WebSearch', { query: it.query }, '');
+    case 'error': return done ? [{ type: 'error', message: said(it, 'Codex reported an error') }] : [];
+    default: return [];
+  }
+}
+
 /** For agents whose format we do not know: JSON lines with a text-ish field, or plain text. */
 function parseGeneric(raw) {
   if (typeof raw === 'string') return raw ? [{ type: 'text', text: `${raw}\n` }] : [];
@@ -119,7 +158,8 @@ const BUILT_IN = {
     name: 'OpenCode',
     bin: 'opencode',
     site: 'https://opencode.ai',
-    install: 'brew install sst/tap/opencode  (or: npm i -g opencode-ai)',
+    install: 'npm install -g opencode-ai',
+    brew: 'brew install sst/tap/opencode',
     resume: 'native',
     // Variables the CLI reads itself, on top of the base set every child gets (V-22).
     envAllow: ['OPENCODE_*'],
@@ -134,6 +174,10 @@ const BUILT_IN = {
       '--dir', cwd,
       '--', prompt,
     ],
+    // OpenCode refuses to read outside the project and ends the turn there, so it is given leave for
+    // these folders. Its own rules stay in force; a value the person set themselves is not replaced.
+    env: ({ folders }) => (folders.length && !process.env.OPENCODE_PERMISSION
+      ? { OPENCODE_PERMISSION: JSON.stringify({ external_directory: Object.fromEntries(folders.map((f) => [path.join(f, '**'), 'allow'])) }) } : {}),
     parse: parseOpenCode,
     listModels: { args: ['models'], filter: (line) => /^[\w.-]+\/[\w.:/-]+$/.test(line) },
     // OpenCode's own default can be a model that is temporarily unavailable; a free one
@@ -144,17 +188,19 @@ const BUILT_IN = {
     name: 'Gemini CLI',
     bin: 'gemini',
     site: 'https://github.com/google-gemini/gemini-cli',
-    install: 'npm i -g @google/gemini-cli',
+    install: 'npm install -g @google/gemini-cli',
+    brew: 'brew install gemini-cli',
     resume: 'context',
     needsKey: 'gemini',
     envAllow: ['GEMINI_*'],
     // `--prompt=<text>` is one token, so a prompt that starts with a dash cannot be read as an option (V-30).
-    args: ({ prompt, model, permission }) => [
+    args: ({ prompt, model, permission, folders = [] }) => [
       `--prompt=${prompt}`, '-o', 'stream-json',
       // Opening a project in Swarm and choosing to run Gemini there is the trust decision
       // Gemini CLI otherwise asks for interactively (headless runs cannot answer it).
       '--skip-trust',
       '--approval-mode', permission === 'plan' ? 'plan' : permission === 'full' ? 'yolo' : 'auto_edit',
+      ...folders.flatMap((f) => ['--include-directories', f]),
       ...(model ? ['-m', model] : []),
     ],
     env: ({ keyFor }) => {
@@ -168,7 +214,9 @@ const BUILT_IN = {
     name: 'Codex CLI',
     bin: 'codex',
     site: 'https://github.com/openai/codex',
-    install: 'npm i -g @openai/codex',
+    install: 'npm install -g @openai/codex',
+    brew: 'brew install --cask codex',
+    signIn: 'codex',
     resume: 'context',
     envAllow: ['CODEX_*', 'OPENAI_*'],
     args: ({ prompt, model, permission }) => [
@@ -177,7 +225,7 @@ const BUILT_IN = {
       ...(model ? ['-m', model] : []),
       '--', prompt,
     ],
-    parse: parseGeneric,
+    parse: parseCodex,
   },
 };
 
@@ -204,9 +252,13 @@ function which(name) {
       }
     }
   }
-  _binCache.set(name, found);
+  // Only what was found is remembered: an agent installed a moment ago is there on the next look.
+  if (found) _binCache.set(name, found);
   return found;
 }
+
+/** The command that installs an agent with what this computer has: npm, else Homebrew. */
+const installCommand = (def) => (def.brew && !which('npm') && which('brew') ? def.brew : def.install) || null;
 
 function run(bin, args, timeout = 8000, allow = []) {
   return new Promise((resolve) => {
@@ -217,9 +269,11 @@ function run(bin, args, timeout = 8000, allow = []) {
   });
 }
 
+// Asking a program for its version or its models can take seconds. With `quick` only what is
+// already known is given.
 const _versions = new Map();
-async function versionOf(id, def) {
-  if (_versions.has(id)) return _versions.get(id);
+async function versionOf(id, def, { quick = false } = {}) {
+  if (_versions.has(id) || quick) return _versions.get(id) || null;
   const bin = which(def.bin);
   const out = bin ? await run(bin, ['--version'], 8000, def.envAllow) : null;
   const v = out ? ((out.match(/\d+\.\d+\.\d+/) || [out.trim().split('\n')[0]])[0] || null) : null;
@@ -228,11 +282,11 @@ async function versionOf(id, def) {
 }
 
 const _models = new Map();   // id → { at, list }
-async function modelsOf(id, def) {
+async function modelsOf(id, def, { quick = false } = {}) {
   if (Array.isArray(def.models)) return def.models;
   if (!def.listModels) return [];
   const hit = _models.get(id);
-  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.list;
+  if (quick || (hit && Date.now() - hit.at < 10 * 60 * 1000)) return hit ? hit.list : [];
   const bin = which(def.bin);
   const out = bin ? await run(bin, def.listModels.args, 20000, def.envAllow) : null;
   const list = out ? out.split('\n').map((l) => l.trim()).filter((l) => l && def.listModels.filter(l)) : [];
@@ -243,8 +297,12 @@ async function modelsOf(id, def) {
 /** A custom agent from the user's list → a definition. Its args are a template with {prompt}, {cwd}, {model}. */
 function customDefinition(c) {
   const template = Array.isArray(c.args) ? c.args : String(c.args || '{prompt}').split(/\s+/).filter(Boolean);
-  // Extra arguments only for a session allowed to edit (e.g. aider's --yes-always); never in plan mode.
-  const editArgs = Array.isArray(c.argsEdit) ? c.argsEdit.map(String) : [];
+  const list = (v) => (Array.isArray(v) ? v.map(String) : []);
+  // What is added for "Plan only", "Edit files" (e.g. aider's --yes-always) and "Full access".
+  const allow = { plan: list(c.argsPlan), edit: list(c.argsEdit), full: list(c.argsFull && c.argsFull.length ? c.argsFull : c.argsEdit) };
+  const folderArgs = list(c.argsFolder);
+  // `--` ends the options of a program, so what is added goes before it.
+  const end = template.includes('--') ? template.indexOf('--') : template.length;
   return {
     name: c.name,
     bin: c.command,
@@ -252,22 +310,25 @@ function customDefinition(c) {
     resume: 'context',
     // Variables this command may inherit besides the base set (V-22). Empty unless the entry names some.
     envAllow: Array.isArray(c.envAllow) ? c.envAllow.map(String) : [],
-    // Function replacements, so a prompt containing "$&" or "$'" is passed through as typed.
-    args: ({ prompt, cwd, model, permission }) => [...template.map((a) => a
-      .replace('{prompt}', () => prompt).replace('{cwd}', () => cwd).replace('{model}', () => model || '')),
-    ...(permission === 'edit' || permission === 'full' ? editArgs : [])],
+    args: ({ prompt, cwd, model, permission, folders = [] }) => {
+      // Function replacements, so a prompt containing "$&" or "$'" is passed through as typed.
+      const words = template.map((a) => a.replace('{prompt}', () => prompt).replace('{cwd}', () => cwd).replace('{model}', () => model || ''));
+      const added = [...(allow[permission] || []), ...folders.flatMap((f) => folderArgs.map((a) => a.replace('{folder}', () => f)))];
+      return [...words.slice(0, end), ...added, ...words.slice(end)];
+    },
     parse: parseGeneric,
     models: c.models || [],
     // From an extension: where it came from, and how to get the program.
     extension: c.extension || null,
     install: c.install || undefined,
+    signIn: c.signIn || undefined,
     site: c.site || undefined,
     note: c.note || undefined,
   };
 }
 
 module.exports = {
-  BUILT_IN, PERMISSIONS, which, versionOf, modelsOf, customDefinition,
-  parseOpenCode, parseGemini, parseGeneric,
+  BUILT_IN, PERMISSIONS, which, installCommand, versionOf, modelsOf, customDefinition,
+  parseOpenCode, parseGemini, parseCodex, parseGeneric,
   _resetCaches: () => { _binCache.clear(); _versions.clear(); _models.clear(); },
 };

@@ -12,7 +12,7 @@ const { readJson, writeJsonAtomic } = require('../utils/atomic-json');
 const { isShellInterpreter } = require('../extensions/safe-command');
 
 const FILE = () => paths.state('agents', 'custom.json');
-const RESERVED = new Set(['claude', 'opencode', 'gemini', 'codex', 'auto', 'swarm']);
+const RESERVED = new Set(['claude', 'opencode', 'gemini', 'codex', 'auto', 'moa', 'swarm']);
 
 function read() {
   const list = readJson(FILE(), []);

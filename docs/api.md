@@ -749,11 +749,13 @@ Errors: `403` before the stream; `400 { success: false, code: "KEY_IN_MESSAGE", 
 
 All of these need loopback or a session (`403 "Sign in to use agents, skills and tools."`).
 
+A conversation (`/api/agents/sessions`) is one list of turns, and each turn can go to someone else: `auto` (Swarm chooses a model), `moa` (Multi-agent), or a coding agent by its id. Whoever takes over gets the conversation so far. The computer's page and the phone page both use these routes, so a conversation started on one goes on, or can be watched, on the other. A turn belongs to its conversation, not to the page that started it.
+
 ### GET /api/agents
 
 Who: loopback or session.
-Request: query `refresh` any value: looks again for agents installed since the server started.
-Success: `200 { success: true, agents: [...], permissions }`.
+Request: query `refresh` any value: looks again for agents installed since the server started. Query `quick` any value: answers at once, without the versions and model lists that each program has to be asked for.
+Success: `200 { success: true, agents: [...], permissions }`. An agent has `installed`, `ready` (nothing is missing, such as a sign-in), `install`, `signIn` (the command that signs it in), `models` and `defaultModel`.
 Errors: `403`; other failures use the error's status or `500`.
 
 ### POST /api/agents/custom
@@ -772,29 +774,29 @@ Errors: `403`.
 ### GET /api/agents/sessions
 
 Who: loopback or session.
-Request: query `projectId` string, optional.
-Success: `200 { success: true, sessions: [...] }`.
+Request: query `projectId` string, optional; `none` lists the conversations that are in no folder.
+Success: `200 { success: true, sessions: [...] }`, newest first. Among other fields a session has `title`, `agent`, `model`, `permission`, `skills`, `cwd`, `projectId`, `turns`, `updatedAt`, `status` (`running` or `idle`), `running` (`{ turn, agent, startedAt }` or null) and `outcome` of its last turn (`done`, `failed` or `stopped`).
 Errors: `403`.
 
 ### POST /api/agents/sessions
 
 Who: loopback or session.
-Body: `projectId` string or `cwd` string (one of them is needed: `400 "Open a project folder first..."`). `agent` string, default `opencode`, must be a known agent (`400`). `model` string, `permission` string (default `edit`), `title` string, `skills` array of skill ids, `seed` string, `resumeClaudeSessionId` string, `fromAccountDir` string: optional, passed on.
+Body: `projectId` string or `cwd` string, the folder; a coding agent needs one (`400 "Open a project folder first..."`), `auto` and `moa` do not. `agent` string, `auto`, `moa` or a known agent (`400`), default `opencode`. `model` string, `permission` string (`plan`, `edit` or `full`; default `edit`), `title` string, `skills` array of skill ids, `seed` string, `resumeClaudeSessionId` string, `fromAccountDir` string: optional, passed on. Or `fromChat` string, with the `projectId` it belongs to if any: opens a chat that a version before conversations kept.
 Success: `200 { success: true, session }`.
-Errors: `400`; `403`; `404 "Project not found"` the `projectId` is unknown or belongs to another account.
+Errors: `400`; `403`; `404 "Project not found"` the `projectId` is unknown or belongs to another account; `404 "Chat not found"`.
 
 ### GET /api/agents/sessions/:id
 
 Who: loopback or session. Request: path `id`.
-Success: `200 { success: true, session, transcript }`.
+Success: `200 { success: true, session, transcript }`. The transcript is the list of events the turns sent, without the ones of a turn that is still running: those come from `GET .../events`.
 Errors: `403`; `404 "Conversation not found"`.
 
 ### PATCH /api/agents/sessions/:id
 
 Who: loopback or session.
-Body: fields to change; `agent`, if present, must be a known agent. The rest is handled by the session module.
+Body: fields to change: `title`, `agent` (must be a known one), `model`, `permission`, `skills`, `projectId` (only for a conversation that is in no folder yet), `claudeAccountDir`, `claudeAutoSwitch`.
 Success: `200 { success: true, session }`.
-Errors: `400` unknown agent; `403`; `404 "Conversation not found"`.
+Errors: `400` unknown agent; `403`; `404 "Conversation not found"`; `409` another agent while a turn is running.
 
 ### DELETE /api/agents/sessions/:id
 
@@ -811,9 +813,15 @@ Errors: `403`; `404 "Conversation not found"` no such conversation, or it belong
 ### POST /api/agents/sessions/:id/messages
 
 Who: loopback or session. Response: SSE.
-Body: `prompt` string, required in practice (`400` frame "Type something for the agent to do."). `agent` string, optional: switches the conversation to that agent before the turn.
-Success: `200` SSE of the agent's events, `heartbeat` every 15 s, then `{ type: "turn_done", session, stopped, error }`. A dropped connection does not stop the turn.
+Body: `prompt` string, required in practice (`400` frame "Type something for the agent to do."). `agent`, `model`, `permission`, `skills`, optional: who answers and how, for this turn and the ones after it. `fast` boolean, optional: Multi-agent without the review.
+Success: `200` SSE of events, `heartbeat` every 15 s, then `{ type: "turn_done", session, stopped, error }`. A dropped connection does not stop the turn. The events are `user_prompt` (`turn`, `text`, `agent`, `at`), `handoff` (`from`, `to`: someone else takes over), `route` (`provider`, `model`), `text`, `thinking`, `restart` (another model answers from the start: drop the text of this turn), `tool_use`, `tool_result`, `info`, `usage`, `agent_error`, `stopped` and `turn_end` (who answered, `usage`, times). Multi-agent adds the `moa_*` frames of [`POST /api/moa/stream`](#post-apimoastream), with the answer itself as `text`, and `moa_run` (`run`) at the end.
 Errors: `403` before the stream; `400 { success: false, code: "KEY_IN_MESSAGE", provider, error }` when the text holds an API key; it is not stored or sent, also before it. After it opens, failures are frames `{ type: "agent_error", message, status }`; the status can be `404` (no such conversation), `409` (already working), `429` (too many turns at once) or `400` (unknown agent, or the agent needs an API key).
+
+### GET /api/agents/sessions/:id/events
+
+Who: loopback or session. Response: SSE. Request: path `id`.
+Joins the turn that is running, from any page: first what it has sent so far, then the rest, as `POST .../messages` streams it. When nothing is running the only frame is `{ type: "idle" }`.
+Errors: `403`; `404 "Conversation not found"`.
 
 ### GET /api/skills
 

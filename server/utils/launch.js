@@ -8,6 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 
 /** The file names a command can have, best first. @param {string} name */
 const commandNames = (name, platform = process.platform) => (platform === 'win32'
@@ -42,4 +43,19 @@ function launch(bin, args, platform = process.platform) {
   return { file: fs.existsSync(node) ? node : process.execPath, args: [...flags, local(target), ...args] };
 }
 
-module.exports = { launch, commandNames };
+/**
+ * Start `bin args…`. A system limits how long a command can be (32,767 characters on Windows), and
+ * what the person wrote is a part of it: that failure is said in words, with what to do.
+ * @param {string} bin
+ * @param {string[]} args
+ * @param {import('child_process').SpawnOptions} options
+ */
+function start(bin, args, options) {
+  const cmd = launch(bin, args);
+  try { return spawn(cmd.file, cmd.args, options); } catch (e) {
+    if (!/^(?:E2BIG|ENAMETOOLONG)$/.test(/** @type {any} */ (e).code)) throw e;
+    throw Object.assign(new Error('That is too long to hand to the agent at once. Save it as a file in the project folder and ask the agent to read the file.'), { status: 400 });
+  }
+}
+
+module.exports = { launch, start, commandNames };

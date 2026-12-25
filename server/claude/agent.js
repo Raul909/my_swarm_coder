@@ -71,6 +71,7 @@ class ClaudeAgents extends EventEmitter {
 
   /** Append to the transcript. A line that cannot be saved is kept in <id>.jsonl.bad and reported to onFail (V-12). */
   _append(id, ev, onFail = () => {}) {
+    if (!this.sessions.has(id)) return;   // deleted while it was working: nothing of it comes back
     paths.ensureDir(this.dir, 0o700);
     const line = JSON.stringify(ev) + '\n';
     const file = this._transcriptFile(id);
@@ -195,7 +196,7 @@ class ClaudeAgents extends EventEmitter {
    * Run one turn. Emits normalised events through onEvent while it runs and resolves
    * with the final summary. One turn per session at a time.
    */
-  async send(id, prompt, { onEvent = () => {}, owner, maxBudgetUsd, _switched = false } = {}) {
+  async send(id, prompt, { onEvent = () => {}, owner, maxBudgetUsd, folders = [], _switched = false } = {}) {
     const s = this.sessions.get(id);
     if (!s || (owner !== undefined && s.owner && s.owner !== owner)) throw Object.assign(new Error('Session not found'), { status: 404 });
     if (this.running.has(id)) throw Object.assign(new Error('This session is already working — stop it or wait for it to finish.'), { status: 409 });
@@ -208,6 +209,7 @@ class ClaudeAgents extends EventEmitter {
     if (s.model && s.model !== 'default') args.push('--model', s.model);
     if (s.effort && s.effort !== 'default') args.push('--effort', s.effort);
     if (maxBudgetUsd > 0) args.push('--max-budget-usd', String(maxBudgetUsd));
+    for (const f of folders) args.push('--add-dir', f);   // read as well as the project: where skills keep their files
 
     // Which Claude login runs this turn. If the session last ran on a different account,
     // bring its transcript along first — otherwise --resume would start from nothing.
@@ -281,7 +283,7 @@ class ClaudeAgents extends EventEmitter {
     });
     if (!proc) {
       const err = await done.catch((e) => e);
-      throw Object.assign(err, { status: 503 });
+      throw Object.assign(err, { status: err.status || 503 });
     }
     this.running.set(id, { proc, startedAt: started });
     s.updatedAt = Date.now();
@@ -340,7 +342,7 @@ class ClaudeAgents extends EventEmitter {
       if (s.autoSwitch && alternatives.length && !_switched) {
         s.accountDir = alternatives[0].dir;
         this._saveIndex();
-        return this.send(id, 'Continue where you left off.', { onEvent, owner, maxBudgetUsd, _switched: true });
+        return this.send(id, 'Continue where you left off.', { onEvent, owner, maxBudgetUsd, folders, _switched: true });
       }
     }
     return { session: this.get(id), result, stopped, limited };

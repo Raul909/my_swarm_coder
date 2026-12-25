@@ -24,6 +24,7 @@ const paths = require('../paths');
 
 const MAX_SKILL_CHARS = 8000;     // per skill, when injected
 const MAX_TOTAL_CHARS = 20000;    // all enabled skills together
+const MAX_COMMAND_CHARS = 12000;  // the same for an agent on Windows, where a whole command is at most 32,767
 const MAX_SCAN = 200;
 
 const CONFIG = () => paths.state('skills.json');
@@ -39,20 +40,27 @@ function writeConfig(cfg) {
 }
 
 /** Front matter (name, description) and body of a SKILL.md. */
-function parse(text) {
+function parse(source) {
+  // Files saved on Windows end their lines with \r\n, and some editors put a mark at the start.
+  const text = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const m = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/.exec(text);
   const meta = {};
   const body = m ? m[2] : text;
   if (m) {
+    let key = null;
     for (const line of m[1].split('\n')) {
       const kv = /^([A-Za-z_-]+)\s*:\s*(.*)$/.exec(line);
-      if (kv) meta[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, '');
+      // A long value goes on in indented lines, often after "description: >".
+      if (kv) { key = kv[1].toLowerCase(); meta[key] = /^[>|][+-]?$/.test(kv[2].trim()) ? '' : kv[2].trim(); }
+      else if (key && /^\s+\S/.test(line)) meta[key] = `${meta[key]} ${line.trim()}`.trim();
     }
+    for (const k of Object.keys(meta)) meta[k] = meta[k].replace(/^["']|["']$/g, '');
   }
   return { meta, body: body.trim() };
 }
 
-function scanDir(dir, source) {
+/** The skills in a folder: the folder itself, or the folders right inside it. */
+function scan(dir, source = '', extension = undefined) {
   const out = [];
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return out; }
@@ -71,7 +79,7 @@ function scanDir(dir, source) {
       id: crypto.createHash('sha1').update(folder).digest('hex').slice(0, 12),
       name: meta.name || path.basename(folder),
       description: meta.description || body.split('\n').find((l) => l.trim() && !l.startsWith('#')) || '',
-      source, path: folder, chars: body.length,
+      source, extension, path: folder, chars: body.length,
     });
   }
   return out;
@@ -84,15 +92,15 @@ function list(projectDir = null) {
     [path.join(os.homedir(), '.claude', 'skills'), 'Claude Code'],
     [OWN_DIR(), 'Swarm'],
     ...cfg.folders.map((f) => [f, 'Added folder']),
-    ...require('../extensions').skillDirs(),   // [folder, extension name]
+    ...require('../extensions').skillDirs(),   // [folder, extension name, extension id]
   ];
   if (projectDir) {
     sources.unshift([path.join(projectDir, '.claude', 'skills'), 'This project'], [path.join(projectDir, '.agents', 'skills'), 'This project']);
   }
   const seen = new Set();
   const out = [];
-  for (const [dir, source] of sources) {
-    for (const s of scanDir(dir, source)) {
+  for (const [dir, source, extension] of sources) {
+    for (const s of scan(dir, source, extension)) {
       if (seen.has(s.id)) continue;
       seen.add(s.id);
       out.push(s);
@@ -101,19 +109,35 @@ function list(projectDir = null) {
   return out;
 }
 
-/** The instructions for the given skill ids, ready to put in front of a model. */
-function instructions(ids, projectDir = null) {
+/** Does the skill bring more than its SKILL.md: scripts to run, references to read? */
+function hasFiles(dir) {
+  try { return fs.readdirSync(dir).some((n) => n !== 'SKILL.md' && !n.startsWith('.')); } catch (e) { return false; }
+}
+
+/**
+ * The instructions for the given skill ids, ready to put in front of a model. `files` says that
+ * the reader can open files, as a coding agent can: it is told where the skill's own files are,
+ * and reads there what is too long to be given in full.
+ */
+function instructions(ids, projectDir = null, { files = false } = {}) {
   if (!Array.isArray(ids) || !ids.length) return '';
   const want = new Set(ids);
   const blocks = [];
+  const limit = files && process.platform === 'win32' ? MAX_COMMAND_CHARS : MAX_TOTAL_CHARS;
   let total = 0;
   for (const s of list(projectDir)) {
     if (!want.has(s.id)) continue;
+    const file = path.join(s.path, 'SKILL.md');
     let body;
-    try { body = parse(fs.readFileSync(path.join(s.path, 'SKILL.md'), 'utf8')).body; } catch (e) { continue; }
-    if (body.length > MAX_SKILL_CHARS) body = `${body.slice(0, MAX_SKILL_CHARS)}\n… [skill truncated]`;
-    if (total + body.length > MAX_TOTAL_CHARS) break;
+    try { ({ body } = parse(fs.readFileSync(file, 'utf8'))); } catch (e) { continue; }
+    const room = Math.min(MAX_SKILL_CHARS, limit - total);
+    if (body.length > room) {
+      const rest = files ? `Read the whole skill in ${file} before you use it.` : '';
+      body = room < 1000 ? rest || '[This skill was left out: together the chosen skills are too long. Say so if it would have mattered.]'
+        : `${body.slice(0, room)}\n… [skill truncated] ${rest}`.trim();
+    }
     total += body.length;
+    if (files && hasFiles(s.path)) body = `The files this skill mentions are in ${s.path}\n\n${body}`;
     blocks.push(`## Skill: ${s.name}\n${s.description ? `${s.description}\n\n` : ''}${body}`);
   }
   return blocks.join('\n\n');
@@ -129,7 +153,7 @@ function create({ name, description = '', body = '' }) {
   paths.ensureDir(dir, 0o700);
   const safe = (s) => String(s).replace(/\n/g, ' ').replace(/"/g, '\\"');
   fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: "${safe(n)}"\ndescription: "${safe(description)}"\n---\n\n${String(body).trim()}\n`, { mode: 0o600 });
-  return scanDir(dir, 'Swarm')[0];
+  return scan(dir, 'Swarm')[0];
 }
 
 /** Watch another folder of skills (a cloned repo, a shared drive…). */
@@ -138,7 +162,7 @@ function addFolder(folder) {
   if (!folder || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
     throw Object.assign(new Error('That folder does not exist.'), { status: 400 });
   }
-  const found = scanDir(dir, 'Added folder');
+  const found = scan(dir, 'Added folder');
   if (!found.length) throw Object.assign(new Error('No SKILL.md found in that folder or its subfolders.'), { status: 400 });
   const cfg = readConfig();
   if (!cfg.folders.includes(dir)) cfg.folders.push(dir);
@@ -162,4 +186,10 @@ function remove(id) {
   return true;
 }
 
-module.exports = { list, instructions, create, addFolder, removeFolder, remove, folders: () => readConfig().folders, parse };
+/** The folders of these skills that are not in the project: an agent may need leave to read there. */
+function dirsOutside(ids, projectDir) {
+  const inside = projectDir ? path.resolve(projectDir) + path.sep : null;
+  return ids.length ? list(projectDir).filter((s) => ids.includes(s.id) && !(inside && s.path.startsWith(inside))).map((s) => s.path) : [];
+}
+
+module.exports = { list, scan, instructions, dirsOutside, create, addFolder, removeFolder, remove, folders: () => readConfig().folders, parse };

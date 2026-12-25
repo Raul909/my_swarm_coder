@@ -30,6 +30,13 @@ function canSee(record, req) {
 }
 
 /**
+ * The memory bucket of a request: the local user and the admin share the top-level one, every
+ * other account has its own.
+ * @param {{ owner?: string | null }} req
+ */
+const memoryOwner = (req) => (!req.owner || isAdmin(req) ? null : req.owner);
+
+/**
  * The project with this id when the request may see it, else null.
  * @param {{ owner?: string | null }} req
  * @param {unknown} projectId
@@ -40,4 +47,4 @@ function visibleProject(req, projectId) {
   return p && canSee(p, req) ? p : null;
 }
 
-module.exports = { ownerOf, isAdmin, canSee, visibleProject };
+module.exports = { ownerOf, isAdmin, canSee, memoryOwner, visibleProject };

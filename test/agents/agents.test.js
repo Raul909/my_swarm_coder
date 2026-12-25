@@ -268,6 +268,132 @@ fixed('C-13', 'a failed turn leaves a record in the session', async () => {
 });
 
 // Not a bug id from the plan table: lens finding run-and-break-10.
+test('a conversation deleted while it works leaves nothing of it on disk', async () => {
+  const sessions = newSessions();
+  // An agent that needs a moment to stop: its last words come after the conversation is gone.
+  sessions.runners.auto = (/** @type {any} */ { signal, emit }) => new Promise((resolve) => {
+    emit({ type: 'text', text: 'Something private' });
+    signal.addEventListener('abort', () => setTimeout(() => resolve({ stopped: true }), 100));
+  });
+  const { id } = sessions.create({ agent: 'auto' });
+  const turn = runTurn(sessions, id, 'A private question');
+  sessions.remove(id);
+  await turn;
+  assert.deepEqual(fs.readdirSync(sessions.dir), ['sessions.json']);
+});
+
+test('the agent list is quick when asked, and finds an agent installed while Swarm runs', async () => {
+  const { which } = load('server/agents/cli-agents');
+  const a = newSessions();
+  const agent = async (/** @type {any} */ o) => (await a.catalog(o)).find((/** @type {any} */ x) => x.id === 'opencode');
+  // Slow to answer, as real agents are: the quick list must not wait for it.
+  fakeCli('opencode', "setTimeout(() => console.log(process.argv[2] === 'models' ? 'acme/free-model' : '1.2.3'), 700);");
+  const before = Date.now();
+  const quick = await agent({ quick: true });
+  assert.ok(Date.now() - before < 500, 'the quick list waited for the program');
+  assert.deepEqual([quick.installed, quick.ready, quick.version, quick.models], [true, true, null, []]);
+  const full = await agent({});
+  assert.deepEqual([full.version, full.models, full.defaultModel], ['1.2.3', ['acme/free-model'], 'acme/free-model']);
+
+  assert.equal(which('made-up-agent'), null);
+  fakeCli('made-up-agent-2', '');   // clears the caches, as a restart does
+  assert.equal(which('made-up-agent'), null);
+  fs.writeFileSync(path.join(BIN, 'made-up-agent'), '', { mode: 0o755 });
+  assert.equal(which('made-up-agent'), path.join(BIN, 'made-up-agent'), 'found without "Detect again"');
+});
+
+test('Codex: what it does, says and uses is read from its events', () => {
+  const { BUILT_IN } = load('server/agents/cli-agents');
+  const item = (/** @type {string} */ when, /** @type {object} */ it) => ({ type: `item.${when}`, item: it });
+  const evs = [
+    { type: 'thread.started', thread_id: 't1' }, { type: 'turn.started' },
+    item('completed', { id: 'i0', type: 'reasoning', text: 'Look first.' }),
+    item('started', { id: 'i1', type: 'command_execution', command: 'ls', aggregated_output: '', status: 'in_progress' }),
+    item('updated', { id: 'i1', type: 'command_execution', command: 'ls', aggregated_output: 'a.js', status: 'in_progress' }),
+    item('completed', { id: 'i1', type: 'command_execution', command: 'ls', aggregated_output: 'a.js\n', exit_code: 0, status: 'completed' }),
+    item('completed', { id: 'i2', type: 'file_change', changes: [{ path: 'b.js', kind: 'add' }], status: 'completed' }),
+    item('completed', { id: 'i3', type: 'command_execution', command: 'false', aggregated_output: '', exit_code: 1, status: 'failed' }),
+    item('completed', { id: 'i4', type: 'agent_message', text: 'Done.' }),
+    { type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 7, reasoning_output_tokens: 3 } },
+  ].flatMap(BUILT_IN.codex.parse);
+  assert.deepEqual(evs.map((/** @type {any} */ e) => [e.type, e.id || (e.text || '').trim()].filter(Boolean).join(' ')), [
+    'thinking Look first.', 'tool_use i1', 'tool_result i1', 'tool_use i2', 'tool_result i2', 'tool_result i3', 'text Done.', 'usage',
+  ]);
+  assert.equal(evs.find((/** @type {any} */ e) => e.id === 'i3').isError, true);
+  assert.deepEqual(evs.at(-1), { type: 'usage', inputTokens: 60, cachedTokens: 40, outputTokens: 7, reasoningTokens: 3, costUsd: 0 });
+  assert.match(BUILT_IN.codex.parse({ type: 'turn.failed', error: { message: 'You hit your limit' } })[0].message, /hit your limit/);
+});
+
+test('a skill is read whatever its line endings, with a description over several lines', () => {
+  const skills = load('server/agents/skills');
+  const folder = path.join(ROOT, 'skill-files');
+  /** @type {Record<string, string>} */
+  const files = {
+    windows: '\uFEFF---\r\nname: Windows file\r\ndescription: Saved on Windows\r\n---\r\n\r\nDo it.\r\n',
+    folded: '---\nname: folded\ndescription: >-\n  Review a diff\n  for bugs.\nlicense: MIT\n---\nDo it.',
+    wrapped: '---\nname: wrapped\ndescription: "Review a diff\n  for bugs."\n---\nDo it.',
+  };
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.join(folder, name), { recursive: true });
+    fs.writeFileSync(path.join(folder, name, 'SKILL.md'), text);
+  }
+  const found = skills.addFolder(folder);
+  assert.deepEqual(found.map((/** @type {any} */ s) => [s.name, s.description]).sort(), [
+    ['Windows file', 'Saved on Windows'], ['folded', 'Review a diff for bugs.'], ['wrapped', 'Review a diff for bugs.'],
+  ]);
+  assert.match(skills.instructions(found.map((/** @type {any} */ s) => s.id)), /Do it\./);
+});
+
+test('a coding agent is told where the files of a skill are, and may read them', () => {
+  const skills = load('server/agents/skills');
+  const { BUILT_IN } = load('server/agents/cli-agents');
+  const outside = path.join(ROOT, 'skills-outside');
+  const inside = path.join(PROJECT, '.claude', 'skills', 'inside');
+  const long = 'A long line of instructions.\n'.repeat(1000);
+  for (const [dir, body] of [[path.join(outside, 'with-script'), 'Run fill.py.'], [path.join(outside, 'long'), long], [inside, 'Be brief.']]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${path.basename(dir)}\ndescription: d\n---\n${body}`);
+  }
+  fs.writeFileSync(path.join(outside, 'with-script', 'fill.py'), '1');
+  skills.addFolder(outside);
+  const id = Object.fromEntries(skills.list(PROJECT).map((/** @type {any} */ s) => [s.name, s.id]));
+  const chosen = [id['with-script'], id.long, id.inside];
+
+  const forAgent = skills.instructions(chosen, PROJECT, { files: true });
+  assert.ok(forAgent.includes(`The files this skill mentions are in ${path.join(outside, 'with-script')}`));
+  assert.ok(forAgent.includes(`Read the whole skill in ${path.join(outside, 'long', 'SKILL.md')}`), 'what was cut is pointed to');
+  assert.equal(forAgent.match(/The files this skill mentions/g)?.length, 1, 'only where there are files');
+  const forModel = skills.instructions(chosen, PROJECT);
+  assert.ok(!forModel.includes(outside) && /skill truncated/.test(forModel), 'a model cannot open files, so it is not told about them');
+
+  const folders = skills.dirsOutside(chosen, PROJECT);
+  assert.deepEqual(folders.sort(), [path.join(outside, 'long'), path.join(outside, 'with-script')], 'the project is open to the agent anyway');
+  assert.deepEqual(skills.dirsOutside([], PROJECT), []);
+
+  const { OPENCODE_PERMISSION: before } = process.env;
+  try {
+    delete process.env.OPENCODE_PERMISSION;
+    const env = (/** @type {string[]} */ dirs) => BUILT_IN.opencode.env({ keyFor: () => '', folders: dirs });
+    assert.deepEqual(JSON.parse(env(['/s']).OPENCODE_PERMISSION), { external_directory: { [path.join('/s', '**')]: 'allow' } });
+    assert.deepEqual(env([]), {});
+    process.env.OPENCODE_PERMISSION = '{"bash":"deny"}';
+    assert.deepEqual(env(['/s']), {}, 'a value the person set is not replaced');
+  } finally { if (before === undefined) delete process.env.OPENCODE_PERMISSION; else process.env.OPENCODE_PERMISSION = before; }
+  const gemini = BUILT_IN.gemini.args({ prompt: 'p', permission: 'plan', folders: ['/s', '/t'] });
+  assert.deepEqual(gemini.filter((/** @type {string} */ _, /** @type {number} */ i) => gemini[i - 1] === '--include-directories'), ['/s', '/t']);
+});
+
+test('a message too long for a command says what to do instead', async () => {
+  fakeOpencodeEcho();
+  const a = newSessions();
+  const s = a.create({ cwd: PROJECT, agent: 'opencode' });
+  const tooLong = /too long to hand to the agent at once.*Save it as a file/;
+  await assert.rejects(runTurn(a, s.id, 'x'.repeat(3 * 1024 * 1024)), (/** @type {any} */ e) => e.status === 400 && tooLong.test(e.message));
+  assert.match(a.transcript(s.id).at(-1).message, tooLong, 'the conversation keeps why there is no answer');
+  const { echoed } = await runTurn(a, s.id, 'short');
+  assert.ok(JSON.parse(echoed).argv.at(-1).endsWith('short'));
+});
+
 test('terminal input: a missing folder is refused with 400 and the size is clamped', () => {
   const { TerminalManager, clampSize } = load('server/terminal/manager');
   assert.throws(() => new TerminalManager().create({ cwd: path.join(ROOT, 'nope') }), (/** @type {any} */ e) => e.status === 400);
