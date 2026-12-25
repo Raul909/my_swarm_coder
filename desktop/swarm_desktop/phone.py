@@ -13,6 +13,7 @@ import http.client
 import ipaddress
 import socket
 import sys
+import threading
 
 import segno
 
@@ -25,6 +26,22 @@ FIREWALL_HELP = {
 }
 
 
+def _by_name() -> list[str]:
+    """The addresses this computer's name stands for. On a network that does not know the name, the
+    system goes on asking for many seconds. The page is not kept waiting for that."""
+    found: list[str] = []
+
+    def look() -> None:
+        try:
+            found.extend(info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET))
+        except OSError:
+            pass
+    asking = threading.Thread(target=look, daemon=True)
+    asking.start()
+    asking.join(1)
+    return list(found)
+
+
 def lan_addresses() -> list[str]:
     """Private IPv4 addresses a phone on the same network could use, the default route's first."""
     found: list[str] = []
@@ -34,13 +51,9 @@ def lan_addresses() -> list[str]:
             found.append(s.getsockname()[0])
     except OSError:
         pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            a = info[4][0]
-            if a not in found:
-                found.append(a)
-    except OSError:
-        pass
+    for a in _by_name():
+        if a not in found:
+            found.append(a)
     out = []
     for a in found:
         ip = ipaddress.ip_address(a)

@@ -441,6 +441,8 @@ export function openTool(t) {
 async function renderPhone(host) {
   const app = await whenDesktop();
   if (!app) {
+    // Or in the app after all, when it is slow to start: then this is drawn again.
+    window.addEventListener('pywebviewready', () => { if (host.isConnected) renderSettings('phone'); }, { once: true });
     host.append(h('div', { class: 'card' },
       h('h3', {}, 'Phone access is set up in the desktop app'),
       h('p', { class: 'sub', style: { marginBottom: 0 } }, 'In Swarm IDE for Mac or Windows, turn it on here and scan the code with your phone. Running from source? Start the server with npm run dev:lan, then open this computer\'s address followed by /mobile/ on your phone.')));

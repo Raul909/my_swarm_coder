@@ -33,6 +33,14 @@ const answered = (page) => page.waitForFunction(() => !document.querySelector('#
 const messages = (page, host = '#m-messages') => page.locator(`${host} .msg .bubble, ${host} .msg.assistant .body`).allInnerTexts();
 const sessions = async (srv) => (await srv.request('GET', '/api/agents/sessions')).json.sessions;
 const tab = (page, name) => page.click(`.m-nav-btn[data-tab="${name}"]`);
+/** Run in the computer's page: what the desktop app gives it, with the answers of desktop/swarm_desktop/phone.py. */
+const giveBridge = () => {
+  window.pywebview = { api: {
+    version: async () => ({ version: '0', platform: 'darwin' }),
+    phone_status: async () => ({ enabled: true, external: false, port: 51234, addresses: ['http://192.168.1.20:51234/mobile/'], qr: '<svg viewBox="0 0 1 1"></svg>', firewallHelp: 'HELP' }),
+    phone_blocked: async () => window.__blocked,
+  } };
+};
 
 test('a conversation on the phone goes on, and is the same one on the computer', async (t) => {
   await phoneTest(t, { chat: ({ text }) => (/What is it called/.test(text) ? 'It is called ZEBRA.' : 'Noted.') }, async ({ srv, page, context, llm, errors }) => {
@@ -277,17 +285,8 @@ test('on the computer, Settings → Phone shows the address, and whether a phone
     assert.deepEqual(errors, []);
   }, {
     before: async (page) => {
-      // What desktop/swarm_desktop/phone.py answers.
-      await page.addInitScript(() => {
-        window.__blocked = true;
-        window.__asked = 0;
-        const address = 'http://192.168.1.20:51234/mobile/';
-        window.pywebview = { api: {
-          version: async () => ({ version: '0', platform: 'darwin' }),
-          phone_status: async () => ({ enabled: true, external: false, port: 51234, addresses: [address], qr: '<svg viewBox="0 0 1 1"></svg>', firewallHelp: 'HELP' }),
-          phone_blocked: async () => window.__blocked,
-        } };
-      });
+      await page.addInitScript(() => { window.__blocked = true; window.__asked = 0; });
+      await page.addInitScript(giveBridge);
       await page.route('**/api/auth/status', async (route) => {
         const answer = await (await route.fetch()).json();
         assert.equal(answer.otherDeviceAt, 0, 'the browser on this computer counts as another device');
@@ -295,6 +294,18 @@ test('on the computer, Settings → Phone shows the address, and whether a phone
         await route.fulfill({ json: { ...answer, otherDeviceAt } });
       });
     },
+  });
+});
+
+test('Settings → Phone fills in when the app is slow to start and gives the page its functions late', async (t) => {
+  const why = skipReason();
+  if (why) { t.skip(why); return; }
+  await withApp(async ({ page }) => {
+    await page.evaluate(() => window.swarmDesktop.settings('phone'));
+    await page.waitForSelector('.settings-body :text("set up in the desktop app")');   // it looks like a browser so far
+    await page.evaluate(giveBridge);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('pywebviewready')));
+    await page.waitForSelector('.phone-addr:has-text("http://192.168.1.20:51234/mobile/")', { timeout: 5000 });
   });
 });
 
