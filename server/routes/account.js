@@ -39,6 +39,7 @@ router.get('/auth/status', (req, res) => {
     loopback: req.loopback,
     requireLogin: guard.requireLogin() || !req.loopback,
     canRegister: req.loopback,
+    otherDeviceAt: req.loopback ? guard.otherDeviceAt() : undefined,
   });
 });
 

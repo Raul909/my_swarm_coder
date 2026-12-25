@@ -313,6 +313,14 @@ def pyinstaller(plat: str, arch: str, node: Path, server: Path, icon: Path, ver:
         dest = out / "Contents" / "Resources" / "server"
         shutil.rmtree(dest, ignore_errors=True)
         run(["ditto", server, dest])
+        # PyInstaller signs every binary again, which costs Node.js its own signature. macOS's
+        # firewall lets signed programs be reached from the network, and stops others until the
+        # person allows them, so with that copy a phone could not connect. Put the original back.
+        bundled = out / "Contents" / "Frameworks" / "runtime" / "node"
+        run(["ditto", node, bundled])
+        if "Developer ID Application: Node.js Foundation" not in subprocess.run(
+                ["codesign", "-dv", "--verbose=2", str(bundled)], capture_output=True, text=True).stderr:
+            sys.exit(f"{bundled} does not carry Node.js's own signature, so the firewall would keep phones out.")
         # Adding files changed the bundle, so seal it again (ad hoc — see desktop/README.md).
         run(["codesign", "--force", "--sign", "-", "--timestamp=none", out])
         run(["codesign", "--verify", "--deep", "--strict", out])

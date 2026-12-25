@@ -70,6 +70,14 @@ function isLoopback(req) {
   return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 }
 
+let otherDeviceAt = 0;
+
+/** Not from this machine, which may also call itself at its own network address (the desktop app does). */
+function fromOtherDevice(req) {
+  const a = ((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+  return !!a && !isLoopback(req) && !Object.values(os.networkInterfaces()).flat().some((i) => i.address === a);
+}
+
 /** Is the browser talking TLS to us, directly or through a proxy on this machine? */
 function isSecure(req) {
   if (req.socket && req.socket.encrypted) return true;
@@ -143,6 +151,7 @@ function swapLaunchSecret(req, res, info) {
 
 function middleware(req, res, next) {
   launch.ensure();   // first request makes the secret and its file, so the launcher can read it once /api/ping answers
+  if (fromOtherDevice(req)) otherDeviceAt = Date.now();
   const info = inspect(req);
   if (info.status) return res.status(info.status).json({ success: false, error: info.error });
   if (swapLaunchSecret(req, res, info)) return undefined;
@@ -191,4 +200,8 @@ function clearCookie(req) {
   return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${req && isSecure(req) ? '; Secure' : ''}`;
 }
 
-module.exports = { middleware, upgradeDenied, inspect, hostOk, originOk, isLoopback, tokenFrom, cookieFor, clearCookie, allowedHosts, requireLogin, requireLocalAuth, COOKIE };
+module.exports = {
+  /** When another device last asked for something, 0 for never: Settings → Phone shows whether a phone gets through. */
+  otherDeviceAt: () => otherDeviceAt,
+  middleware, upgradeDenied, inspect, hostOk, originOk, isLoopback, tokenFrom, cookieFor, clearCookie, allowedHosts, requireLogin, requireLocalAuth, COOKIE,
+};

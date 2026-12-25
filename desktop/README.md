@@ -83,15 +83,17 @@ next signed-in account by itself.
 send tasks to this computer, with the Swarm Dispatch app
 ([mobile/README.md](../mobile/README.md)) or a phone's browser.
 
-- Turning it on restarts the server listening on every network interface, on a fixed port
-  (3000, or the one used before), so a paired phone keeps working across launches.
-  Turning it on or off ends open terminals and running agent turns.
-- The page shows the address and a QR code for it.
+- Turning it on restarts the server listening on every network interface, on the port it
+  always uses, so a paired phone keeps working across launches and the window comes back as
+  it was. Turning it on or off ends open terminals and running agent turns.
+- The page shows the address and a QR code for it, and says when a phone has got through.
 - Phones have to sign in, and accounts are made on this computer: the page offers to
   create one if there is none.
-- If a phone cannot connect, a firewall is blocking the server; the page says where to
-  allow it. macOS asks once whether "node" may accept incoming connections: choose
-  **Allow**.
+- If none gets through, a firewall is usually in the way, and the page says where to allow
+  the server. On a Mac it can tell for sure, and says so. The Mac's firewall lets signed
+  programs in by default, and the app's Node.js keeps its publisher's signature for that.
+  Windows asks the first time: allow **Node.js JavaScript Runtime** for private *and* public
+  networks, because Windows counts a new Wi-Fi as public.
 - Updating from 1.x: turn phone access on again once; the setting moved with the new
   window.
 
@@ -147,8 +149,10 @@ desktop/.venv/bin/python desktop/tests/packaged.py [--app PATH]
 
 Both run the app in its self-test mode: it opens the workbench in the system web view,
 visits every page, checks each one drew, that the page can reach the desktop bridge and
-that nothing threw, then quits and writes its results. The workbench itself is tested in
-depth by `npm run ui:check`.
+that nothing threw. It turns phone access on, checks that the page shows the address and a
+QR code and that a phone could get in, but not without signing in, and turns it off again.
+Then it quits and writes its results. The workbench itself is tested in depth by
+`npm run ui:check`.
 
 `smoke.py` runs the app from source. Without `--server` it starts its own server on a
 throwaway data folder, exactly as the installed app does.

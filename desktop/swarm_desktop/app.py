@@ -16,6 +16,7 @@ and opening the data folder or the server log.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import platform
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import webview
@@ -123,6 +125,9 @@ class Api:
 
     def phone_status(self) -> dict:
         return phone.status(self._app.server)
+
+    def phone_blocked(self) -> bool:
+        return phone.blocked(self._app.server)
 
     def set_phone_access(self, on: bool) -> dict:
         """Turn phone access on or off. Restarts the server (on the network, or loopback
@@ -253,9 +258,55 @@ class DesktopApp:
             check("the page can call the app and gets an answer", answer == __version__, str(answer))
             errs = self.js("JSON.stringify(window.__selfTestErrors || [])") or "[]"
             check("no page errors", errs == "[]", errs)
+            if not self.server.external:
+                self._check_phone_access(check)
         check("server running", self.server.running() or self.server.external)
         self._finish({"ok": all(c["ok"] for c in checks), "checks": checks, "server": self.server.base_url,
                       "version": __version__})
+
+    def _check_phone_access(self, check) -> None:
+        """Turn phone access on as a user does, ask the server what a phone asks, turn it off again."""
+        def wait(probe, seconds: float):
+            deadline = time.monotonic() + seconds
+            while not (got := probe()) and time.monotonic() < deadline:
+                time.sleep(0.4)
+            return got
+
+        def switch(on: bool):
+            self.js(f"window.pywebview.api.set_phone_access({json.dumps(on)}); true")
+            return wait(lambda: self.server.lan is on and self.js("window.__swarmReady === true") is True, 90)
+
+        def ask(path: str) -> tuple[int, str]:
+            at = urllib.parse.urlsplit(address)
+            c = http.client.HTTPConnection(at.hostname, at.port, timeout=5)
+            try:
+                c.request("GET", path)
+                r = c.getresponse()
+                return r.status, r.read().decode("utf-8", "replace")
+            except OSError as e:
+                return 0, str(e)
+            finally:
+                c.close()
+
+        self.js("window.swarmDesktop.settings('phone'); true")
+        check("phone access turns on", switch(True))
+        address = wait(lambda: self.js("document.querySelector('.phone-card .qr svg') && document.querySelector('.phone-addr').textContent"), 10)
+        if phone.lan_addresses():
+            check("the page comes back to Settings → Phone with an address and a QR code", address, str(address))
+        else:
+            check("not tried from a phone's side: this computer is on no network", True)
+        if address and bundle_root() is None and phone.blocked(self.server):
+            check("not tried from a phone's side: a firewall blocks the Node.js of this checkout", True)
+        elif address:
+            status, text = ask("/api/ping")
+            check("a phone reaches the server there", status == 200, f"{status} {text[:80]}")
+            status, text = ask("/mobile/")
+            check("and gets the phone page", status == 200 and "Swarm Dispatch" in text, str(status))
+            status, text = ask("/api/models")
+            check("and has to sign in", status == 401 and "AUTH_REQUIRED" in text, f"{status} {text[:80]}")
+        check("phone access turns off", switch(False))
+        if address:
+            check("and then nothing answers there", ask("/api/ping")[0] == 0)
 
     def _finish(self, result: dict) -> None:
         self.self_test.mkdir(parents=True, exist_ok=True)

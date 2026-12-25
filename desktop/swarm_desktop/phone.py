@@ -1,7 +1,7 @@
 """Connect a phone: let phones on this network reach the embedded server, and give the
 page an address and a QR code for the Swarm Dispatch app or a phone's browser.
 
-With phone access on, the server listens on every interface at a remembered port
+With phone access on, the server listens on every interface, at the port it always uses
 (server.pick_port), so a paired phone keeps working across launches. The server makes
 every request from a phone sign in, and accounts can only be created on this computer.
 The page (Settings → Phone) draws the controls; this module only answers questions.
@@ -9,6 +9,7 @@ The page (Settings → Phone) draws the controls; this module only answers quest
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import socket
 import sys
@@ -16,10 +17,11 @@ import sys
 import segno
 
 FIREWALL_HELP = {
-    "darwin": "If the phone cannot connect: System Settings → Network → Firewall → Options, and allow "
-              "incoming connections for Swarm IDE's server (\"node\").",
-    "win32": "If the phone cannot connect: Windows Security → Firewall & network protection → Allow an "
-             "app through firewall, and allow Node.js on private networks.",
+    "darwin": "In System Settings → Network → Firewall → Options, allow incoming connections for \"node\", "
+              "which is Swarm IDE's server.",
+    "win32": "In Windows Security → Firewall & network protection → Allow an app through firewall, tick "
+             "\"Node.js JavaScript Runtime\" for private and for public networks: Windows counts a new "
+             "Wi-Fi as public.",
 }
 
 
@@ -49,9 +51,27 @@ def lan_addresses() -> list[str]:
 
 def qr_svg(text: str) -> str:
     """A QR code phone cameras read: black on white whatever the theme, with the four-module
-    quiet zone the standard asks for. Always a full QR code (segno would otherwise pick a
-    Micro QR for short text, which phone cameras do not read)."""
-    return segno.make_qr(text, error="m", micro=False).svg_inline(scale=5, border=4, dark="#000000", light="#ffffff")
+    quiet zone the standard asks for. Always a full QR code: segno.make() would pick a Micro QR
+    for short text, which phone cameras do not read."""
+    return segno.make_qr(text, error="m").svg_inline(scale=5, border=4, dark="#000000", light="#ffffff")
+
+
+def blocked(server) -> bool:
+    """Does a firewall on this computer keep phones out? The one of macOS also stops what the Mac
+    sends to its own network address, so asking the server there tells. The one of Windows lets
+    that through, so there the answer is always no."""
+    addrs = lan_addresses() if server.lan and sys.platform == "darwin" else []
+    if not addrs:
+        return False
+    ask = http.client.HTTPConnection(addrs[0], server.port, timeout=2)
+    try:
+        ask.request("GET", "/api/ping")
+        ask.getresponse()
+        return False
+    except (OSError, http.client.HTTPException):
+        return True
+    finally:
+        ask.close()
 
 
 def status(server) -> dict:

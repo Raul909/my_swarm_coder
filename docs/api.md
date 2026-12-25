@@ -56,7 +56,7 @@ Errors: none of its own.
 ### GET /api/auth/status
 
 Who: public. Request: none.
-Success: `200 { success: true, hasUsers: boolean, user: { id, username } | null, loopback: boolean, requireLogin: boolean, canRegister: boolean }`. `canRegister` is true only from this computer.
+Success: `200 { success: true, hasUsers: boolean, user: { id, username } | null, loopback: boolean, requireLogin: boolean, canRegister: boolean, otherDeviceAt: number }`. `canRegister` is true only from this computer. `otherDeviceAt`, only in an answer to this computer, is when a request last came from another device (milliseconds since 1970), or 0 when none has since the server started.
 Errors: none of its own.
 
 ## Accounts

@@ -28,7 +28,6 @@ from pathlib import Path
 
 APP_NAME = "Swarm IDE"
 ORG_NAME = "LaunchPixel"
-PHONE_PORT = 3000
 
 
 # ── where things are ─────────────────────────────────────────────────────────
@@ -139,17 +138,15 @@ def free_port() -> int:
 
 
 def pick_port(lan: bool) -> int:
-    """The port used last time if it is free, else (for phones) 3000, else any free one."""
-    key = "phonePort" if lan else "port"
-    saved = int(store_get(key, 0) or 0)
+    """The port used last time if it is free, else any free one. It is the same with phone access on
+    and off: a browser keeps what a page remembers by address, so with another port the page that
+    turned phone access on would come back empty and somewhere else."""
     host = "0.0.0.0" if lan else "127.0.0.1"
-    for p in ([saved, PHONE_PORT] if lan else [saved]):
-        if p and _bindable(p, host):
-            break
-    else:
-        p = free_port()
-    store_set(key, p)
-    return p
+    # Up to 1.4 phones had a port of their own. A phone that was paired then still looks there.
+    saved = [int(store_get(k, 0) or 0) for k in (("phonePort", "port") if lan else ("port",))]
+    port = next((p for p in saved if p and _bindable(p, host)), 0) or free_port()
+    store_set("port", port)
+    return port
 
 
 def phone_access() -> bool:

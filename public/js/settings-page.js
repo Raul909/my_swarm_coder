@@ -5,7 +5,7 @@
 // account menu. The search box above the sections finds a setting by what it is called.
 
 import { api, state, on } from './api.js';
-import { $, h, icon, toast, confirmDialog, storage } from './ui.js';
+import { $, h, icon, toast, confirmDialog, storage, copyText, fmtAgo } from './ui.js';
 import { openToolView, setPage } from './layout.js';
 import { paintKeys } from './keys.js';
 import { chooseFolder } from './folders.js';
@@ -439,19 +439,19 @@ export function openTool(t) {
 }
 
 async function renderPhone(host) {
-  const api = await whenDesktop();
-  if (!api) {
+  const app = await whenDesktop();
+  if (!app) {
     host.append(h('div', { class: 'card' },
       h('h3', {}, 'Phone access is set up in the desktop app'),
       h('p', { class: 'sub', style: { marginBottom: 0 } }, 'In Swarm IDE for Mac or Windows, turn it on here and scan the code with your phone. Running from source? Start the server with npm run dev:lan, then open this computer\'s address followed by /mobile/ on your phone.')));
     return;
   }
-  const st = await api.phone_status();
+  const st = await app.phone_status();
   const toggle = h('input', { type: 'checkbox', checked: st.enabled || undefined, disabled: st.external || undefined });
   toggle.addEventListener('change', async () => {
     toggle.disabled = true;
     toast(toggle.checked ? 'Restarting the server so phones can reach it…' : 'Restarting the server for this computer only…');
-    await api.set_phone_access(toggle.checked);
+    await app.set_phone_access(toggle.checked);
   });
   const rows = [
     h('label', { class: 'switch' }, toggle, h('span', { class: 'track' }), 'Let phones on this network connect'),
@@ -468,15 +468,36 @@ async function renderPhone(host) {
     h('div', { class: 'grow' },
       h('span', { class: 'label' }, 'Address'),
       h('div', { class: 'phone-addr mono' }, addr || 'No network address found. Is this computer on Wi-Fi or Ethernet?'),
-      addr ? h('button', { class: 'btn sm', onclick: () => navigator.clipboard.writeText(addr).then(() => toast('Address copied', 'good')) }, icon('copy', 'sm'), 'Copy address') : null,
+      addr ? h('button', { class: 'btn sm', onclick: () => copyText(addr).then(() => toast('Address copied', 'good')) }, icon('copy', 'sm'), 'Copy address') : null,
       st.addresses.length > 1 ? h('p', { class: 'hint' }, `Also reachable at ${st.addresses.slice(1).join(', ')}`) : null,
       h('ol', { class: 'steps' },
-        h('li', {}, 'Get the app. Android: Swarm Dispatch, the .apk on the latest release. iPhone: open the address in Safari, then Share → Add to Home Screen.'),
+        h('li', {}, 'Get the app. Android: Swarm Dispatch, the .apk of the ', h('a', { href: 'https://github.com/Raul909/my_swarm_coder/releases/latest', target: '_blank', rel: 'noopener' }, 'latest release'),
+          '. iPhone: open the address in Safari, then Share → Add to Home Screen.'),
         h('li', {}, 'In the app, scan this code or type the address.'),
         h('li', {}, 'Sign in with your Swarm account.')),
       !state.auth.hasUsers ? h('div', { class: 'notice warn', style: { margin: '10px 0 0' } }, icon('alert'), h('div', { class: 'grow' }, 'Phones have to sign in, and there is no account yet.'),
         h('button', { class: 'btn sm', onclick: createAccount }, 'Create account')) : null,
-      st.firewallHelp ? h('p', { class: 'hint' }, st.firewallHelp) : null)));
+      addr ? phoneArrival(app, st.firewallHelp) : null)));
+}
+
+/** Whether a phone gets through to this computer, kept up to date: "it can't connect" has several causes. */
+function phoneArrival(app, help) {
+  const el = h('div', { class: 'notice', role: 'status', style: { margin: '10px 0 0' } });
+  let shown = '';
+  const look = async () => {
+    const at = (await api('/api/auth/status')).otherDeviceAt;
+    const [kind, ic, text] = at ? ['good', 'check', `A phone reached this computer ${fmtAgo(at)}.`]
+      : await app.phone_blocked() ? ['warn', 'alert', `The firewall on this Mac is keeping phones out. ${help}`]
+        : ['', 'clock', `Waiting for a phone. If yours can't connect, check that it is on the same Wi-Fi as this computer. If it is, a firewall is in the way. ${help}`];
+    if (text !== shown) { el.className = `notice ${kind}`; el.replaceChildren(icon(ic), h('div', { class: 'grow' }, text)); }
+    shown = text;
+  };
+  const again = async () => {
+    await look().catch(() => {});   // the server is restarting
+    if (el.offsetParent) setTimeout(again, 3000);   // only while it is on screen; the page is drawn again when it comes back
+  };
+  setTimeout(again);   // once it is on the page
+  return el;
 }
 
 function renderResources(host) {
