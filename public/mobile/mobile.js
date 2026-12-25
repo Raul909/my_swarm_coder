@@ -1,570 +1,358 @@
-// ═══ Swarm IDE Mobile Dispatch ═══
-// From another device every API call must be signed in. Any 401 AUTH_REQUIRED shows a
-// sign-in sheet; the session cookie it sets covers every later request.
-const _fetch = window.fetch.bind(window);
-window.fetch = async (...args) => {
-  const res = await _fetch(...args);
-  if (res.status === 401) {
-    res.clone().json().then((j) => { if (j && j.code === 'AUTH_REQUIRED') showSignIn(j.error); }).catch(() => {});
-  }
-  return res;
-};
+// ─── Swarm Dispatch: the phone's page ────────────────────────────────────────
+// Swarm IDE on the computer, from a phone. The conversations are the computer's own, drawn and
+// followed by the same code (js/conversation.js), with three tabs around them. The work belongs to
+// the computer: it goes on while the phone is locked or out of reach, and the page finds it again.
+// Keys, coding agents and project folders are set up on the computer.
 
-function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+import { api, state, on } from '../js/api.js';
+import { $, $$, h, icon, toast, dialog, autosize, copyText, storage, fmtAgo, fmtInt, fmtNum, fmtUsd } from '../js/ui.js';
+import { Conversation, titleOf, pastedKey } from '../js/conversation.js';
+import { MODEL_CHOICES, isAgent, modelOptions, agentModelOptions, permissionOptions, fillSelect, examples, confirmFullAccess } from '../js/choices.js';
+
+const VIEWS = { chat: '#m-messages', tasks: '#m-tasks-panel', settings: '#m-settings-panel' };
+const OUTCOMES = { running: ['refresh', 'Working'], done: ['check', 'Done'], failed: ['alert', 'Failed'], stopped: ['stop', 'Stopped'] };
+
+const within = (ms) => ({ signal: AbortSignal.timeout(ms) });   // a computer that is asleep does not refuse, it says nothing
+
+const input = $('#m-input');
+let talk;                 // the conversation on screen
+let tab = 'chat';
+let connected = null;     // does the computer answer? null until it is known
+let agents = [];          // every coding agent, also those that cannot work yet
+let known = false;        // it is known who can answer
+let tasks = [];           // every conversation, newest first
+let agent = storage.get('phone.agent', 'auto');   // who was chosen to answer; who() is who can
+let own = null;           // what the open conversation uses: { agent, model, permission }
+let backTo = storage.get('phone.conversation', null);   // the one to open again, until that is done
+
+const agentInfo = (id) => agents.find((a) => a.id === id) || {};
+const agentName = (id) => (MODEL_CHOICES[id] || agentInfo(id)).name || id;
+const canWork = (a) => a.installed && a.ready;
+const who = () => $('#m-agent').value || 'auto';
+
+// ── Tabs ─────────────────────────────────────────────────────────────────────
+function show(name) {
+  tab = name;
+  for (const [view, sel] of Object.entries(VIEWS)) $(sel).classList.toggle('visible', view === name);
+  for (const b of $$('.m-nav-btn')) {
+    b.classList.toggle('on', b.dataset.tab === name);
+    b.setAttribute('aria-current', String(b.dataset.tab === name));
+  }
+  $('#m-input-bar').hidden = name !== 'chat';
+  paintHead();
+  if (name === 'chat') talk.pin.follow();
+  if (name === 'tasks') refresh();
+  if (name === 'settings') paintSettings();
 }
 
-let signInShown = false;
-function showSignIn(message) {
-  if (signInShown) return;
-  signInShown = true;
-  const sheet = document.createElement('div');
-  sheet.style.cssText = 'position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:20px;background:#111110;color:#f3f2ee;font-family:-apple-system,system-ui,sans-serif';
-  sheet.innerHTML = `<form style="width:100%;max-width:340px">
-    <h2 style="margin:0 0 6px;font-size:20px">Sign in to Swarm</h2>
-    <p style="margin:0 0 18px;color:#c3c2b7;font-size:14px">${esc(message || 'Sign in with the account you created on your computer.')}</p>
-    <input name="u" autocomplete="username" autocapitalize="off" placeholder="Username" style="width:100%;height:44px;margin-bottom:10px;padding:0 12px;border-radius:10px;border:1px solid #444;background:#1a1a19;color:inherit;font-size:16px">
-    <input name="p" type="password" autocomplete="current-password" placeholder="Password" style="width:100%;height:44px;margin-bottom:12px;padding:0 12px;border-radius:10px;border:1px solid #444;background:#1a1a19;color:inherit;font-size:16px">
-    <p data-err style="color:#e05252;font-size:14px;min-height:18px;margin:0 0 8px"></p>
-    <button style="width:100%;height:46px;border:0;border-radius:10px;background:#8ccf2e;color:#0b0d06;font-weight:600;font-size:16px">Sign in</button>
-  </form>`;
-  document.body.append(sheet);
-  sheet.querySelector('form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = e.currentTarget;
-    const r = await _fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: f.u.value.trim(), password: f.p.value, remember: true }) });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.success) location.reload();
-    else sheet.querySelector('[data-err]').textContent = j.error || 'Sign-in failed';
+/** The phone's Back button leads to the chat from the other tabs, and out of the app only from there. */
+function go(name) {
+  if (name === tab) return;
+  if (name === 'chat' && history.state) { history.back(); return; }   // popstate shows it
+  if (tab === 'chat') history.pushState({ tab: name }, ''); else history.replaceState({ tab: name }, '');
+  show(name);
+}
+
+function paintHead() {
+  const s = talk.session;
+  $('#m-title').textContent = { tasks: 'Tasks', settings: 'Settings' }[tab] || (s ? s.title : 'New conversation');
+  const [kind, text] = connected === null ? ['warn', 'Connecting…']
+    : !connected ? ['crit', 'Can\'t reach your computer']
+      : talk.lost ? ['warn', 'Reconnecting…'] : ['good', 'Connected'];
+  $('#conn-dot').className = `dot ${kind}`;
+  $('#conn-label').textContent = text;
+}
+
+// ── Who answers, where and how ───────────────────────────────────────────────
+/** What the open conversation already uses with this answerer, else what was chosen last on this phone. */
+const inUse = (what, key, fallback) => (own && own.agent === who() && own[what]) || storage.get(key, fallback);
+
+function paintChoices() {
+  const s = talk.session;
+  const able = agents.filter(canWork);
+  fillSelect($('#m-agent'), [
+    ...Object.entries(MODEL_CHOICES).map(([id, c]) => h('option', { value: id }, c.name)),
+    ...(able.length ? [h('optgroup', { label: 'Coding agents' }, able.map((a) => h('option', { value: a.id }, a.name)))] : []),
+  ], agent, 'auto');
+
+  // A conversation stays in its folder. One that has none can be given one.
+  const folder = $('#m-folder');
+  const inFolder = s && s.cwd && !s.projectId ? s.cwd.split(/[\\/]/).pop() : null;
+  fillSelect(folder, [h('option', { value: '' }, inFolder || 'No folder'), ...state.projects.map((p) => h('option', { value: p.id }, p.name))],
+    s ? s.projectId || '' : storage.get('phone.folder', ''), '');
+  folder.disabled = !!(s && s.cwd);
+  folder.hidden = !inFolder && !state.projects.length;
+
+  const id = who();
+  const model = $('#m-model');
+  if (isAgent(id)) {
+    const keep = inUse('model', `phone.model.${id}`, '');
+    fillSelect(model, agentModelOptions(agentInfo(id), keep), keep, '');
+    fillSelect($('#m-permission'), permissionOptions(), inUse('permission', 'phone.permission', 'edit'), 'edit');
+  } else fillSelect(model, modelOptions(state.models), inUse('model', 'phone.model', 'auto'), 'auto');
+  $('#m-permission').hidden = !isAgent(id);
+  input.placeholder = isAgent(id) ? `Tell ${agentName(id)} what to do…` : 'Ask anything…';
+}
+
+/** What the next message is sent with: all that the choices above the message box show. */
+function composer() {
+  const id = who();
+  const model = $('#m-model').value;
+  return {
+    agent: id, model: isAgent(id) ? model || agentInfo(id).defaultModel || '' : model,
+    permission: isAgent(id) ? $('#m-permission').value : undefined,
+    skills: (talk.session && talk.session.skills) || [],
+  };
+}
+
+/** Who can answer, and in which folders. Asked again whenever the page is looked at: it changes on the computer. */
+async function loadChoices() {
+  const get = async (path, key, ms = 8000) => { try { return (await api(path, within(ms)))[key] || []; } catch { return null; } };
+  const [models, projects, all] = await Promise.all([get('/api/models', 'providers'), get('/api/projects', 'projects'), get('/api/agents?quick=1', 'agents')]);
+  if (models) state.models = models;
+  if (projects) state.projects = projects;
+  if (all) agents = all;
+  known = !!(models && all);
+  paintChoices();
+  paintTasks();
+  talk.repaint();
+  // Which models an agent has takes longer: each program is asked.
+  if (all && all.some(canWork)) get('/api/agents', 'agents', 60000).then((more) => { if (more) { agents = more; paintChoices(); } });
+}
+
+function welcome() {
+  const nobody = known && !state.models.some((p) => !p.agent) && !agents.some(canWork);
+  const what = nobody ? 'Nobody can answer yet. In Swarm IDE on the computer, add an API key or set up a coding agent.'
+    : isAgent(who()) ? `${agentName(who())} works in a folder on your computer. You see every step here.` : MODEL_CHOICES[who()].hint;
+  return h('div', { class: 'welcome column' }, h('h1', {}, 'What should your computer do?'), h('p', {}, what),
+    nobody ? null : examples(!!$('#m-folder').value, (text) => { fill(text); input.focus(); }));
+}
+
+// ── Sending ──────────────────────────────────────────────────────────────────
+function fill(text) {
+  input.value = text;
+  input.dispatchEvent(new Event('input'));
+}
+
+function paintSend() {
+  const send = $('#m-send');
+  const busy = talk.busy && !talk.lost;   // without a connection there is nothing to stop, and nowhere to send
+  send.classList.toggle('stop', busy);
+  send.replaceChildren(icon(busy ? 'stop' : 'send'));
+  send.setAttribute('aria-label', busy ? 'Stop' : 'Send');
+  send.disabled = talk.lost || (!busy && !input.value.trim());
+}
+
+/** A coding agent works in a folder: ask which of the ones that were opened on the computer. */
+async function askFolder(id) {
+  const chosen = await dialog({
+    title: `${agentName(id)} works in a folder`,
+    body: h('div', { class: 'm-folders' },
+      h('p', { class: 'modal-desc' }, state.projects.length ? 'It reads and changes the files there. Choose the one for this task.' : 'Open a project folder in Swarm IDE on the computer. Then you can choose it here.'),
+      state.projects.map((p) => h('button', { class: 'btn', type: 'button', dataset: { id: p.id } }, icon('folder-open', 'sm'), h('span', {}, p.name)))),
+    actions: [{ label: 'Cancel', value: null }],
+    onMount: (modal, close) => { for (const b of $$('[data-id]', modal)) b.addEventListener('click', () => close(b.dataset.id)); },
   });
+  if (chosen) await useFolder(chosen);
+  return !!chosen;
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  // Register Service Worker
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/mobile/sw.js').catch(() => {});
-  }
+/** The folder for the next conversation, or for the open one when it has none. */
+async function useFolder(id) {
+  if (talk.session) await talk.patch({ projectId: id });
+  storage.set('phone.folder', id);
+  paintChoices();
+  talk.repaint();
+}
 
-  // Markdown setup
-  if (typeof marked !== 'undefined' && marked.setOptions) {
-    marked.setOptions({
-      highlight: (code, lang) => {
-        if (lang && hljs.getLanguage(lang)) try { return hljs.highlight(code, { language: lang }).value; } catch (e) {}
-        try { return hljs.highlightAuto(code).value; } catch (e) {}
-        return code;
-      },
-      breaks: true,
-    });
-  }
-
-  // Model output is untrusted: sanitise before it touches innerHTML.
-  function md(text) {
-    if (!text) return '';
-    let html = '';
-    try { if (typeof marked !== 'undefined') html = marked.parse(text); } catch (e) {}
-    if (!html) return esc(text).replace(/\n/g, '<br>');
-    return window.DOMPurify ? DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form', 'input'], FORBID_ATTR: ['style'] }) : esc(text);
-  }
-
-  // DOM
-  const $ = (id) => document.getElementById(id);
-  const messages = $('m-messages');
-  const input = $('m-input');
-  const sendBtn = $('m-send');
-  const modelSelect = $('m-model');
-  const connDot = $('conn-dot');
-  const connLabel = $('conn-label');
-  const tasksPanel = $('m-tasks-panel');
-  const settingsPanel = $('m-settings-panel');
-
-  // State
-  let mode = 'simple';
-  let generating = false;
-  // A damaged value in localStorage must not stop the page from starting.
-  let dispatched = [];
+let preparing = false;
+async function send(text = input.value.trim()) {
+  if (!text || talk.busy || preparing) return;
+  preparing = true;
+  const choice = composer();
   try {
-    const saved = JSON.parse(localStorage.getItem('swarm_dispatched') || '[]');
-    if (Array.isArray(saved)) dispatched = saved.filter((t) => t && typeof t === 'object');
-  } catch (e) { /* start with an empty list */ }
-
-  // ═══ Navigation ═══
-  const navBtns = document.querySelectorAll('.m-nav-btn');
-  navBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-      navBtns.forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      const tab = btn.dataset.tab;
-      messages.style.display = tab === 'chat' ? 'flex' : 'none';
-      $('m-input-bar')?.style && ($('m-input-bar').style.display = tab === 'chat' ? 'block' : 'none');
-      tasksPanel.classList.toggle('visible', tab === 'tasks');
-      settingsPanel.classList.toggle('visible', tab === 'settings');
-      if (tab === 'tasks') renderTasks();
-      if (tab === 'settings') loadSettings();
-    });
-  });
-
-  // ═══ Mode Toggle ═══
-  document.querySelectorAll('.m-mode-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.m-mode-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      mode = btn.dataset.mode;
-    });
-  });
-
-  // ═══ Connection Check ═══
-  let serverOk = false;
-  async function checkConnection() {
-    try {
-      const res = await fetch('/api/tokens/stats', { signal: AbortSignal.timeout(5000) });
-      if (res.status === 401) { serverOk = false; connDot.className = 'm-conn-dot fail'; connLabel.textContent = 'Sign in required'; return; }
-      const data = await res.json();
-      serverOk = !!data.success;
-      connDot.className = `m-conn-dot ${serverOk ? 'ok' : 'fail'}`;
-      connLabel.textContent = serverOk ? 'Connected' : 'Server error';
-    } catch (e) {
-      serverOk = false;
-      connDot.className = 'm-conn-dot fail';
-      connLabel.textContent = 'Offline';
-    }
-  }
-  checkConnection();
-  setInterval(checkConnection, 15000);
-
-  // ═══ Model List (dynamic, mirrors desktop's /api/providers-driven picker) ═══
-  async function loadModels() {
-    try {
-      // Real model ids per provider (provider::model). The old list offered provider
-      // names as if they were models, which every provider rejected.
-      const res = await fetch('/api/models');
-      const data = await res.json();
-      if (!data.success) return;
-      const currentVal = modelSelect.value;
-      let html = `<optgroup label="Auto"><option value="auto">Auto — best available</option></optgroup>`;
-      for (const p of data.providers || []) {
-        html += `<optgroup label="${esc(p.name)}">${p.models.map((m) => `<option value="${esc(m.value)}"${m.locked ? ' disabled' : ''}>${esc(m.id)}</option>`).join('')}</optgroup>`;
-      }
-      modelSelect.innerHTML = html;
-      modelSelect.value = Array.from(modelSelect.options).some(o => o.value === currentVal) ? currentVal : 'auto';
-    } catch (e) {}
-  }
-  loadModels();
-
-  // ═══ Send Message ═══
-  async function send() {
-    const text = input.value.trim();
-    if (!text || generating) return;
-
-    generating = true;
-    sendBtn.disabled = true;
-    input.value = '';
-    input.style.height = 'auto';
-
-    // Remove welcome
-    const welcome = messages.querySelector('.m-welcome');
-    if (welcome) welcome.remove();
-
-    // User message
-    addMsg('user', text);
-
-    // Track dispatch
-    const taskId = Date.now().toString(36);
-    dispatched.unshift({ id: taskId, prompt: text, status: 'running', startedAt: Date.now(), result: '' });
-    localStorage.setItem('swarm_dispatched', JSON.stringify(dispatched.slice(0, 50)));
-
-    if (mode === 'moa') {
-      await streamMoA(text, taskId);
-    } else {
-      await streamSimple(text, taskId);
-    }
-
-    generating = false;
-    sendBtn.disabled = false;
-    input.focus();
-  }
-
-  // ═══ Simple Stream ═══
-  async function streamSimple(message, taskId) {
-    const el = addMsg('assistant', '', true);
-    const body = el.querySelector('.m-msg-body');
-    let metaEl = el.querySelector('.m-msg-meta');
-    let fullText = '';
-    let thinkingText = '';
-    let thinkingEl = null;
-
-    try {
-      const res = await fetch('/api/chat/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, mode: 'simple', model: modelSelect.value }),
+    if (await pastedKey(text)) {
+      await dialog({
+        title: 'This looks like an API key', actions: [{ label: 'Edit message', value: true, primary: true }],
+        body: 'Your message contains an API key, so it was not sent. Add the key in Swarm IDE on the computer instead, under Settings → API keys. There no model gets to read it.',
       });
-      if (!res.ok) throw new Error(await errorText(res));
-
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop();
-
-        for (const line of lines) {
-          if (!line.trim().startsWith('data: ')) continue;
-          try {
-            const ev = JSON.parse(line.trim().substring(6));
-            if (ev.type === 'meta') {
-              if (metaEl) {
-                metaEl.innerHTML = `<span class="m-provider-tag">${esc(ev.provider)}</span> <span>${esc(ev.model)}</span>`;
-              }
-            } else if (ev.type === 'reasoning_start') {
-              thinkingEl = document.createElement('div');
-              thinkingEl.className = 'm-thinking-block thinking-active';
-              thinkingEl.innerHTML = `
-                <div class="m-thinking-label"><i class="fa-solid fa-brain m-brain-icon"></i> Thinking...</div>
-                <div class="m-thinking-content"></div>
-              `;
-              body.appendChild(thinkingEl);
-            } else if (ev.type === 'reasoning_token') {
-              thinkingText += ev.content;
-              if (thinkingEl) {
-                const tc = thinkingEl.querySelector('.m-thinking-content');
-                if (tc) tc.textContent = thinkingText;
-              }
-            } else if (ev.type === 'reasoning_end') {
-              if (thinkingEl) {
-                thinkingEl.classList.remove('thinking-active');
-                const label = thinkingEl.querySelector('.m-thinking-label');
-                if (label) label.innerHTML = `<i class="fa-solid fa-brain"></i> Thought for ${ev.totalReasoningTokens || Math.ceil(thinkingText.length / 4)} tokens`;
-                const tc = thinkingEl.querySelector('.m-thinking-content');
-                if (tc && thinkingText.length > 200) {
-                  tc.style.maxHeight = '60px';
-                  tc.style.cursor = 'pointer';
-                  tc.title = 'Click to expand';
-                  tc.addEventListener('click', () => {
-                    tc.style.maxHeight = tc.style.maxHeight === '60px' ? '300px' : '60px';
-                  });
-                }
-              }
-            } else if (ev.type === 'chunk') {
-              fullText += ev.content;
-              renderMobileContent(body, fullText, thinkingEl);
-              scrollBottom();
-            } else if (ev.type === 'done') {
-              finishTask(taskId, fullText);
-              if (metaEl && ev.stats) {
-                const parts = [];
-                if (ev.stats.ttftMs !== undefined) parts.push(`${ev.stats.ttftMs}ms TTFT`);
-                if (ev.stats.tps) parts.push(`${ev.stats.tps} t/s`);
-                if (parts.length > 0) {
-                  const latSpan = document.createElement('span');
-                  latSpan.className = 'm-latency-tag';
-                  latSpan.innerHTML = `<i class="fa-solid fa-bolt"></i> ${parts.join(' · ')}`;
-                  metaEl.appendChild(latSpan);
-                }
-              }
-            } else if (ev.error) {
-              body.innerHTML = `<span style="color:var(--red);">${esc(ev.error)}</span>`;
-              finishTask(taskId, '', 'error');
-            }
-          } catch (e) {}
-        }
-      }
-    } catch (err) {
-      body.innerHTML = `<span style="color:var(--red);">Error: ${esc(err.message)}</span>`;
-      finishTask(taskId, '', 'error');
-    }
-
-    if (fullText) {
-      renderMobileContent(body, fullText, thinkingEl);
-      addCopyButtons(body);
-    } else if (body.querySelector('.m-typing')) {
-      body.innerHTML = '<span style="color:var(--text-3);">No answer came back.</span>';
-    }
-    finishTask(taskId, fullText, fullText ? 'done' : 'error');    // no-op if already settled
-    scrollBottom();
-  }
-
-  function renderMobileContent(bodyEl, text, thinkingEl) {
-    if (thinkingEl && thinkingEl.parentNode === bodyEl) {
-      const children = Array.from(bodyEl.childNodes);
-      children.forEach(c => { if (c !== thinkingEl) c.remove(); });
-      const mdDiv = document.createElement('div');
-      mdDiv.innerHTML = md(text);
-      bodyEl.appendChild(mdDiv);
-    } else {
-      bodyEl.innerHTML = md(text);
-    }
-  }
-
-  // ═══ MoA Stream ═══
-  async function streamMoA(message, taskId) {
-    let el = null, body = null, fullText = '';
-
-    try {
-      const res = await fetch('/api/moa/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, model: modelSelect.value, speed: 'quality' }),
-      });
-      if (!res.ok) throw new Error(await errorText(res));
-
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop();
-
-        for (const line of lines) {
-          if (!line.trim().startsWith('data: ')) continue;
-          try {
-            const ev = JSON.parse(line.trim().substring(6));
-            if (ev.type === 'moa_status') {
-              addStatus(ev.stage, ev.message);
-            } else if (ev.type === 'moa_final_chunk') {
-              if (!el) {
-                el = addMsg('assistant', '', true);
-                body = el.querySelector('.m-msg-body');
-                const meta = el.querySelector('.m-msg-meta');
-                if (meta) meta.innerHTML = '<span class="m-provider-tag">MoA</span> Pipeline';
-              }
-              fullText += ev.content;
-              body.innerHTML = md(fullText);
-              scrollBottom();
-            } else if (ev.type === 'moa_done') {
-              if (ev.finalResult && !el) {
-                el = addMsg('assistant', '', false);
-                body = el.querySelector('.m-msg-body');
-                fullText = ev.finalResult;
-                body.innerHTML = md(fullText);
-              }
-              finishTask(taskId, fullText);
-            } else if (ev.type === 'moa_error') {
-              addStatus('error', ev.error);
-              finishTask(taskId, '', 'error');
-            }
-          } catch (e) {}
-        }
-      }
-    } catch (err) {
-      addStatus('error', err.message);
-      finishTask(taskId, '', 'error');
-    }
-
-    if (body && fullText) addCopyButtons(body);
-    finishTask(taskId, fullText, fullText ? 'done' : 'error');    // no-op if already settled
-    scrollBottom();
-  }
-
-  // ═══ Helpers ═══
-  // The server's own words for a failed request (401 also opens the sign-in sheet).
-  async function errorText(res) {
-    const j = await res.clone().json().catch(() => null);
-    return (j && j.error) || `The server answered ${res.status}.`;
-  }
-
-  function addMsg(role, content, streaming = false) {
-    const el = document.createElement('div');
-    el.className = `m-msg ${role}`;
-    if (role === 'user') {
-      el.innerHTML = `<div class="m-msg-body">${esc(content)}</div>`;
-    } else {
-      el.innerHTML = `
-        <div class="m-msg-meta"></div>
-        <div class="m-msg-body">${content ? md(content) : '<div class="m-typing"><span class="m-typing-dot"></span><span class="m-typing-dot"></span><span class="m-typing-dot"></span></div>'}</div>
-      `;
-    }
-    messages.appendChild(el);
-    scrollBottom();
-    return el;
-  }
-
-  function addStatus(stage, message) {
-    const el = document.createElement('div');
-    el.className = 'm-status-card';
-    const isErr = stage === 'error';
-    if (isErr) { el.style.borderColor = 'rgba(248,113,113,0.2)'; el.style.color = 'var(--red)'; }
-    el.innerHTML = `<i class="fa-solid fa-${isErr ? 'circle-exclamation' : 'circle-info'}"></i> <b>${esc(stage)}</b> ${esc(message || '')}`;
-    messages.appendChild(el);
-    scrollBottom();
-  }
-
-  function addCopyButtons(container) {
-    container.querySelectorAll('pre code').forEach(block => {
-      try { hljs.highlightElement(block); } catch (e) {}
-    });
-  }
-
-  // Settles a task once: the first outcome (done event, error, end of stream) wins.
-  function finishTask(taskId, result, status = 'done') {
-    const task = dispatched.find(t => t.id === taskId);
-    if (!task || task.status !== 'running') return;
-    task.status = status;
-    task.result = (result || '').slice(0, 500);
-    task.finishedAt = Date.now();
-    localStorage.setItem('swarm_dispatched', JSON.stringify(dispatched.slice(0, 50)));
-  }
-
-  function scrollBottom() {
-    requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight; });
-  }
-
-  // ═══ Tasks Panel ═══
-  async function renderTasks() {
-    let serverTasks = [];
-    try {
-      const res = await fetch('/api/dispatch/history');
-      const data = await res.json();
-      if (data.success && Array.isArray(data.tasks)) {
-        serverTasks = data.tasks;
-      }
-    } catch (e) {}
-
-    // Merge server tasks and local tasks
-    const map = new Map();
-    dispatched.forEach(t => map.set(t.id, { ...t, source: 'client' }));
-    serverTasks.forEach(st => {
-      const existing = map.get(st.id);
-      map.set(st.id, {
-        id: st.id,
-        prompt: st.prompt || existing?.prompt || 'Dispatched Task',
-        status: st.status,
-        startedAt: st.createdAt,
-        finishedAt: st.finishedAt,
-        durationMs: st.durationMs,
-        ttftMs: st.ttftMs,
-        tps: st.tps,
-        provider: st.provider,
-        model: st.model,
-        hasReasoning: st.hasReasoning,
-        result: existing?.result || st.result || null,
-        source: 'server',
-      });
-    });
-
-    const allTasks = Array.from(map.values()).sort((a, b) => b.startedAt - a.startedAt);
-
-    if (!allTasks.length) {
-      tasksPanel.innerHTML = '<div style="color:var(--text-3);text-align:center;padding:40px 0;font-size:0.85rem;">No dispatched tasks yet.</div>';
       return;
     }
-
-    tasksPanel.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding:0 2px;">
-        <span style="font-size:0.75rem;font-weight:600;color:var(--text-3);text-transform:uppercase;">Dispatched Queue (${allTasks.length})</span>
-        <button id="m-btn-refresh-tasks" style="background:transparent;border:none;color:var(--accent);font-size:0.78rem;cursor:pointer;display:flex;align-items:center;gap:4px;">
-          <i class="fa-solid fa-arrows-rotate"></i> Refresh
-        </button>
-      </div>
-      <div class="m-tasks-list"></div>
-    `;
-
-    const listEl = tasksPanel.querySelector('.m-tasks-list');
-    $('m-btn-refresh-tasks')?.addEventListener('click', () => renderTasks());
-
-    allTasks.forEach(t => {
-      const el = document.createElement('div');
-      el.className = 'm-task-item';
-      const dur = t.durationMs ? (t.durationMs / 1000).toFixed(1) + 's' : (t.finishedAt ? ((t.finishedAt - t.startedAt) / 1000).toFixed(1) + 's' : 'running...');
-      const latBadge = t.ttftMs ? ` · ${t.ttftMs}ms` : '';
-      const provBadge = t.provider ? `<span class="m-provider-tag">${esc(t.provider)}</span>` : '';
-
-      el.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span class="m-task-status ${t.status}">${t.status}</span>
-            ${provBadge}
-          </div>
-          <span style="font-size:0.72rem;color:var(--text-3);">${dur}${latBadge}</span>
-        </div>
-        <div style="font-size:0.82rem;color:var(--text);margin-bottom:4px;font-weight:500;">${esc(t.prompt)}</div>
-        <div class="m-task-detail" id="task-detail-${t.id}" style="display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:0.78rem;color:var(--text-2);">
-          <div class="m-task-detail-content">Loading result...</div>
-        </div>
-      `;
-
-      el.addEventListener('click', async () => {
-        const detailEl = el.querySelector(`#task-detail-${t.id}`);
-        if (!detailEl) return;
-        const isShown = detailEl.style.display !== 'none';
-        detailEl.style.display = isShown ? 'none' : 'block';
-        if (!isShown) {
-          const contentEl = detailEl.querySelector('.m-task-detail-content');
-          try {
-            const res = await fetch(`/api/dispatch/${t.id}`);
-            const data = await res.json();
-            if (data.success && data.task) {
-              const taskObj = data.task;
-              let html = '';
-              if (taskObj.reasoning) {
-                html += `<div style="font-size:0.72rem;color:var(--blue);margin-bottom:4px;"><i class="fa-solid fa-brain"></i> <b>Reasoning:</b></div><div style="white-space:pre-wrap;background:rgba(0,0,0,0.3);padding:6px;border-radius:4px;margin-bottom:6px;max-height:120px;overflow-y:auto;">${esc(taskObj.reasoning)}</div>`;
-              }
-              if (taskObj.result) {
-                html += `<div style="font-size:0.72rem;color:var(--emerald);margin-bottom:4px;"><i class="fa-solid fa-check"></i> <b>Result:</b></div><div style="white-space:pre-wrap;background:rgba(0,0,0,0.3);padding:6px;border-radius:4px;max-height:200px;overflow-y:auto;">${esc(taskObj.result)}</div>`;
-              }
-              contentEl.innerHTML = html || 'No result output available.';
-            } else {
-              contentEl.textContent = t.result || 'No details stored.';
-            }
-          } catch (e) {
-            contentEl.textContent = t.result || 'Failed to load task details.';
-          }
-        }
-      });
-
-      listEl.appendChild(el);
+    if (isAgent(choice.agent) && !(talk.session ? talk.session.cwd : $('#m-folder').value) && !(await askFolder(choice.agent))) return;
+    fill('');
+    const turn = talk.send(text, choice, async () => {
+      return (await api('/api/agents/sessions', { method: 'POST', body: { ...choice, projectId: $('#m-folder').value || null, title: titleOf(text) } })).session;
     });
+    preparing = false;
+    await turn;
+  } catch (e) {
+    fill([text, input.value].filter(Boolean).join('\n\n'));   // with what was typed meanwhile
+    toast(e.message, 'crit');
+    refresh();   // the line at the top says whether the computer is there
+  } finally { preparing = false; }
+}
+
+async function openConversation(id = null) {
+  try { await talk.open(id); } catch (e) {
+    toast(e.message, 'crit');
+    if (!talk.session) await talk.open(null);
   }
+}
 
-  // ═══ Settings Panel ═══
-  async function loadSettings() {
-    $('m-server-url').textContent = window.location.origin;
-    $('m-server-status').textContent = serverOk ? 'Connected' : 'Offline';
-    $('m-server-status').style.color = serverOk ? 'var(--emerald)' : 'var(--red)';
+// ── Tasks: every conversation, from this phone or the computer ───────────────
+let timer;
+/** Ask what is going on: often while something is at work, seldom otherwise, never while nobody looks. */
+async function refresh() {
+  clearTimeout(timer);
+  let all = null;
+  const before = connected;
+  try {
+    all = (await api('/api/agents/sessions', within(8000))).sessions;
+    connected = true;
+  } catch (e) { connected = !!e.status; }
+  if ($('.auth-screen')) return;   // signing in starts the page again
+  if (connected && before === false) loadChoices();
+  if (all) tasks = all;
+  paintHead();
+  paintTasks();
+  const last = backTo;
+  if (all) backTo = null;
+  // Open the last conversation again, or show what someone went on with on the computer.
+  const s = talk.busy ? null : all && all.find((x) => x.id === (talk.session ? talk.session.id : last));
+  if (s && (!talk.session || s.status === 'running' || s.turns > talk.session.turns)) openConversation(s.id);
+  clearTimeout(timer);
+  if (!document.hidden) timer = setTimeout(refresh, !connected || tasks.some((s) => s.status === 'running') ? 4000 : 15000);
+}
 
+let painted = '';
+function paintTasks() {
+  const working = tasks.filter((s) => s.status === 'running').length;
+  $('#m-count').hidden = !working;
+  $('#m-count').textContent = working;
+  const rows = tasks.map((s) => ({
+    id: s.id, title: s.title, how: s.status === 'running' ? 'running' : s.outcome || 'done',
+    facts: [agentName(s.agent), (state.projects.find((p) => p.id === s.projectId) || {}).name, fmtAgo(s.updatedAt)].filter(Boolean).join(' · '),
+  }));
+  const now = JSON.stringify(rows);
+  if (now === painted) return;   // a row that is being tapped stays where it is
+  painted = now;
+  $(VIEWS.tasks).replaceChildren(...(rows.length ? rows.map((r) => h('button', { class: 'm-task', onclick: async () => { await openConversation(r.id); go('chat'); } },
+    h('b', {}, r.title),
+    h('span', { class: 'm-task-sub' },
+      h('span', { class: `m-task-status ${r.how}` }, icon(OUTCOMES[r.how][0], `sm ${r.how === 'running' ? 'spin' : ''}`), OUTCOMES[r.how][1]),
+      h('span', { class: 'm-task-facts' }, r.facts))))
+    : [h('p', { class: 'm-empty' }, 'No tasks yet. What you ask on this phone and on the computer is listed here.')]));
+}
+
+// ── Settings ─────────────────────────────────────────────────────────────────
+async function paintSettings() {
+  const row = (name, value, id) => h('div', { class: 'm-row' }, h('span', {}, name), h('span', { class: 'm-val', id }, value));
+  const card = (title, ...rows) => h('section', { class: 'm-card' }, h('h2', {}, title), rows);
+  const get = (path) => api(path, within(8000)).catch(() => ({}));
+  const [ping, { user }, { stats }] = await Promise.all([get('/api/ping'), get('/api/auth/status'), get('/api/tokens/stats')]);
+  const answerers = [
+    ...state.models.filter((p) => !p.agent).map((p) => row(p.name, p.usable ? 'Ready' : 'Cooling down')),
+    ...agents.filter(canWork).map((a) => row(a.name, 'Coding agent')),
+  ];
+  $(VIEWS.settings).replaceChildren(
+    card('Computer', row('Address', location.origin, 'm-server-url'), row('Swarm IDE', ping.version || 'No answer')),
+    user ? card('Account', row('Signed in as', user.username), h('button', { class: 'btn', onclick: signOut }, icon('logout', 'sm'), 'Sign out')) : '',
+    card('Who can answer', ...(answerers.length ? answerers : [row('Nobody yet', '')])),
+    stats ? card('Last 90 days', row('Tokens', fmtNum(stats.totalTokens)), row('Answers', fmtInt(stats.totalRequests)), stats.costUsd ? row('Claude Code cost', fmtUsd(stats.costUsd)) : null) : '',
+    h('p', { class: 'hint' }, 'API keys, coding agents and project folders are added in Swarm IDE on the computer.'));
+}
+
+// ── Sign-in ──────────────────────────────────────────────────────────────────
+async function signOut() {
+  try { await api('/api/auth/logout', { method: 'POST', body: {} }); location.reload(); } catch (e) { toast(e.message, 'crit'); }
+}
+
+function signIn({ error: message }) {
+  if ($('.auth-screen')) return;
+  const field = (name, label, attrs) => h('input', { class: 'field', name, placeholder: label, 'aria-label': label, required: true, ...attrs });
+  const error = h('p', { class: 'form-error', role: 'alert' });
+  const form = h('form', { class: 'auth-card' },
+    h('h2', {}, 'Sign in to Swarm'),
+    h('p', { class: 'auth-sub' }, message || 'Use the account you made in Swarm IDE on the computer.'),
+    field('u', 'Username', { autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false' }),
+    field('p', 'Password', { type: 'password', autocomplete: 'current-password' }),
+    error, h('button', { class: 'btn primary' }, 'Sign in'));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    error.textContent = '';
     try {
-      const [tokRes, provRes] = await Promise.all([
-        fetch('/api/tokens/stats').then(r => r.json()),
-        fetch('/api/providers').then(r => r.json()),
-      ]);
-      const s = tokRes.stats || {};
-      $('m-stat-tokens').textContent = s.totalTokens || 0;
-      $('m-stat-requests').textContent = s.totalRequests || 0;
-      $('m-stat-saved').textContent = '$' + (s.costUsd || 0).toFixed(s.costUsd && s.costUsd < 1 ? 4 : 2);
-
-      const provList = $('m-providers-list');
-      const providers = provRes.providers?.providers || {};
-      provList.innerHTML = Object.entries(providers).map(([n, p]) =>
-        `<div style="display:flex;justify-content:space-between;padding:4px 0;">
-          <span>${n}</span>
-          <span style="color:${p.status === 'healthy' ? 'var(--emerald)' : p.status === 'degraded' ? 'var(--amber)' : 'var(--red)'};">${p.status}</span>
-        </div>`
-      ).join('');
-    } catch (e) {}
-  }
-
-  // ═══ Quick Prompts ═══
-  document.querySelectorAll('.m-chip[data-prompt]').forEach(chip => {
-    chip.addEventListener('click', () => {
-      input.value = chip.dataset.prompt;
-      send();
-    });
+      await api('/api/auth/login', { method: 'POST', body: { username: form.u.value.trim(), password: form.p.value, remember: true } });
+      location.reload();
+    } catch (err) { error.textContent = err.message; }
   });
+  $('.phone').inert = true;   // the page behind it: not reachable, for a screen reader either
+  document.body.append(h('div', { class: 'auth-screen' }, form));
+}
 
-  // ═══ Input ═══
-  sendBtn.addEventListener('click', send);
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+// ── Inside the Swarm Dispatch app ────────────────────────────────────────────
+// The app shows this computer's page and nothing else, so a link out of it has nowhere to open.
+if (/; wv\)/.test(navigator.userAgent)) {
+  const copyLink = (url) => copyText(String(url)).then(() => toast('Link copied. Paste it into your browser.', 'good'), () => toast(String(url), 'info', 12000));
+  window.open = (url) => { copyLink(url); return null; };
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('a[target=_blank]');
+    if (link) { e.preventDefault(); copyLink(link.href); }
   });
-  input.addEventListener('input', () => {
-    input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 100) + 'px';
-  });
+}
+
+// ── Start ────────────────────────────────────────────────────────────────────
+const paint = () => { paintHead(); paintChoices(); paintSend(); };
+
+talk = new Conversation($('#m-messages'), {
+  turns: {
+    who: (id) => ({ name: agentName(id), icon: (MODEL_CHOICES[id] || { icon: 'bot' }).icon }),
+    account: (dir) => String(dir || 'Claude Code').split(/[\\/]/).pop(),
+    on: {
+      retry: (prompt) => send(prompt),
+      continueOn: async (dir) => { await talk.patch({ claudeAccountDir: dir }); send('Continue where you left off.'); },
+    },
+  },
+  empty: welcome,
+  shown() {
+    const s = talk.session;
+    if (s || !backTo) storage.set('phone.conversation', s ? s.id : null);
+    own = s && { agent: s.agent, model: s.model, permission: s.permission };
+    if (s) agent = s.agent;
+    paint();
+  },
+  changed: paint,
+  event(ev) { if (ev.type === 'user_prompt') refresh(); },
+  over: refresh,
 });
+
+on('auth-required', signIn);
+$('#m-nav').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); });
+$('#m-new').addEventListener('click', () => { backTo = null; go('chat'); openConversation(null); });
+$('#m-send').addEventListener('click', () => (talk.busy ? Promise.resolve(talk.stop()).catch((e) => toast(e.message, 'crit')) : send()));
+input.addEventListener('input', paintSend);
+autosize(input, 140);
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+});
+
+$('#m-agent').addEventListener('change', (e) => { agent = e.target.value; storage.set('phone.agent', agent); paintChoices(); talk.repaint(); });
+$('#m-folder').addEventListener('change', (e) => useFolder(e.target.value).catch((err) => { toast(err.message, 'crit'); paintChoices(); }));
+$('#m-model').addEventListener('change', (e) => {
+  if (own && own.agent === who()) own.model = e.target.value;
+  storage.set(isAgent(who()) ? `phone.model.${who()}` : 'phone.model', e.target.value);
+});
+$('#m-permission').addEventListener('change', async (e) => {
+  if (e.target.value === 'full' && !(await confirmFullAccess())) { paintChoices(); return; }
+  if (own && own.agent === who()) own.permission = e.target.value;
+  storage.set('phone.permission', e.target.value);
+});
+
+window.addEventListener('popstate', (e) => show(e.state ? e.state.tab : 'chat'));
+window.addEventListener('resize', () => talk.pin.follow());   // the keyboard opened or closed
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); loadChoices(); } });
+
+paintChoices();
+talk.open(null);
+show(history.state ? history.state.tab : 'chat');
+refresh();
+loadChoices();

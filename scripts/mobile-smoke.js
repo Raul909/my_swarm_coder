@@ -4,9 +4,9 @@
 // ─── Mobile dispatch smoke test ──────────────────────────────────────────────
 // Drives /mobile/ the way a phone does: in a phone-sized browser, over this machine's
 // LAN address (not localhost, so the server treats it as another device), against a
-// server it starts itself with throwaway data. Checks sign-in, sending in both modes,
-// and the Tasks and Settings tabs. Every send must settle: the page once threw on the
-// first line of send and stayed "generating" forever, and nothing noticed for weeks.
+// server it starts itself with throwaway data. Checks sign-in, sending with Auto and
+// Multi-agent, and the Tasks and Settings tabs. Every send must settle: the page once threw
+// on the first line of send and stayed "generating" forever, and nothing noticed for weeks.
 //
 // With no API keys in the throwaway data, a send ends in the server's "no provider"
 // error, which is enough: the point is that the page handles it. Point SWARM_DATA_DIR at
@@ -125,25 +125,27 @@ async function main() {
     const models = await page.locator('#m-model option').count();
     check('the model list loads', models >= 1, `${models} option(s)`);
 
-    // A send has settled when the send button is enabled again.
+    // A send has settled when there is an answer or an error, and the button is Send again and not Stop.
+    const replies = page.locator('.msg.assistant .body, .notice.crit');
     async function send(text) {
-      const before = await page.locator('.m-msg.assistant, .m-status-card').count();
+      const before = await replies.count();
       await page.fill('#m-input', text);
       await page.click('#m-send');
-      const settled = await page.waitForFunction(() => !document.getElementById('m-send').disabled, null, { timeout: 120000 })
+      await until(async () => (await replies.count()) > before, 120000);
+      const settled = await page.waitForFunction(() => !document.getElementById('m-send').classList.contains('stop'), null, { timeout: 120000 })
         .then(() => true, () => false);
-      const replies = page.locator('.m-msg.assistant, .m-status-card');
       const added = (await replies.count()) - before;
       const last = added > 0 ? (await replies.last().innerText()).trim().replace(/\s+/g, ' ').slice(0, 90) : '';
-      const stuck = await page.locator('.m-typing').count();
+      const stuck = await page.locator('.typing').count();
       return { settled, added, last, stuck };
     }
 
     const simple = await send('Reply with exactly one word: pong');
-    check('a Simple send settles', simple.settled && simple.added > 0 && !simple.stuck, simple.last || 'no reply rendered');
-    await page.screenshot({ path: path.join(SHOTS, '02-simple.png') });
+    check('a send with Auto settles', simple.settled && simple.added > 0 && !simple.stuck, simple.last || 'no reply rendered');
+    await page.screenshot({ path: path.join(SHOTS, '02-auto.png') });
 
-    await page.click('#m-mode-moa');
+    await page.click('#m-new');
+    await page.selectOption('#m-agent', 'moa');
     const moa = await send('Reply with exactly one word: pong');
     check('a Multi-agent send settles', moa.settled && moa.added > 0 && !moa.stuck, moa.last || 'no reply rendered');
     await page.screenshot({ path: path.join(SHOTS, '03-moa.png') });
@@ -151,12 +153,12 @@ async function main() {
     await page.click('.m-nav-btn[data-tab=tasks]');
     await page.waitForSelector('.m-task-status', { timeout: 10000 }).catch(() => {});
     const statuses = await page.locator('.m-task-status').allTextContents();
-    check('Tasks lists both sends, none stuck "running"', statuses.length >= 2 && !statuses.includes('running'), statuses.join(', ') || 'none');
+    check('Tasks lists both sends, none stuck "Working"', statuses.length >= 2 && !statuses.includes('Working'), statuses.join(', ') || 'none');
     check('the input bar hides on other tabs', !(await page.locator('#m-input-bar').isVisible()));
     await page.screenshot({ path: path.join(SHOTS, '04-tasks.png') });
 
     await page.click('.m-nav-btn[data-tab=settings]');
-    await page.waitForTimeout(800);
+    await page.waitForSelector('#m-server-url', { timeout: 10000 });
     check('Settings shows this server', (await page.textContent('#m-server-url')) === BASE, await page.textContent('#m-server-url'));
     await page.screenshot({ path: path.join(SHOTS, '05-settings.png') });
 

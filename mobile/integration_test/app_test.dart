@@ -89,20 +89,26 @@ void main() {
       what: '"Connected" after signing in',
     );
 
+    // An answer, or with no key on the server the message that says so; then the button is Send
+    // again and no longer Stop.
     await web.runJavaScript(
-      "document.getElementById('m-input').value = 'Reply with exactly one word: pong'; "
+      "const i = document.getElementById('m-input'); "
+      "i.value = 'Reply with exactly one word: pong'; "
+      "i.dispatchEvent(new Event('input')); "
       "document.getElementById('m-send').click();",
     );
     await until(
       tester,
       () async =>
-          await js("document.querySelectorAll('.m-msg.assistant').length") ==
-              '1' &&
-          await js("document.getElementById('m-send').disabled") == 'false',
+          await js(
+                "!!document.querySelector('.msg.assistant .body, .notice.crit')",
+              ) ==
+              'true' &&
+          await js("!!document.querySelector('#m-send.stop')") == 'false',
       what: 'the dispatched task to settle',
     );
     expect(
-      await js("document.querySelectorAll('.m-typing').length"),
+      await js("document.querySelectorAll('.typing').length"),
       '0',
       reason: 'no reply left spinning',
     );

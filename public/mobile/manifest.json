@@ -1,17 +1,16 @@
 {
-  "name": "Swarm IDE Dispatch",
+  "name": "Swarm Dispatch",
   "short_name": "Swarm",
-  "description": "Dispatch AI coding tasks to your Swarm IDE from anywhere",
+  "description": "Send tasks to Swarm IDE on your computer",
   "start_url": "/mobile/",
   "scope": "/mobile/",
   "display": "standalone",
-  "background_color": "#080c14",
-  "theme_color": "#76b900",
-  "orientation": "portrait",
+  "background_color": "#111110",
+  "theme_color": "#111110",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect fill='%23080c14' width='192' height='192' rx='32'/%3E%3Ctext x='96' y='120' text-anchor='middle' font-size='96' fill='%2376b900'%3E⚡%3C/text%3E%3C/svg%3E",
-      "sizes": "192x192",
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%238ccf2e'/%3E%3Cpath d='M18 5 8 18h7l-1 9 10-13h-7l1-9z' fill='%230b0d06'/%3E%3C/svg%3E",
+      "sizes": "any",
       "type": "image/svg+xml"
     }
   ]
