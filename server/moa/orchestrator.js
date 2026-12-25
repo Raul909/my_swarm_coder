@@ -2,6 +2,7 @@ const planner = require('./planner-agent');
 const research = require('./research-agent');
 const coding = require('./coding-agent');
 const math = require('./math-agent');
+const writing = require('./writing-agent');
 const critic = require('./critic-agent');
 const aggregator = require('./aggregator-agent');
 const knowledge = require('./knowledge-retrieval');
@@ -9,18 +10,18 @@ const moeRouter = require('./moe-router');
 const projectManager = require('../projects');
 const logger = require('../logger');
 const macRuntime = require('../runtime/mac-runtime');
+const { fit } = require('./prompt');
 
 const PIPELINE_TIMEOUT = parseInt(process.env.MOA_PIPELINE_TIMEOUT, 10) || 180000;
 const MAX_PIPELINE_RECORDS = 50;
-const UPSTREAM_CHARS = 3000;   // how much of each dependency's output a dependent task sees
+const MAX_TASKS = 8;                // a planner that runs wild must not start dozens of agents
+const KEPT_OUTPUT = 12000;          // how much of one agent's output the record of a run keeps
+const RETRIEVAL_WAIT_MS = 3000;     // the search model may still be downloading; the run does not wait for it
+// How similar a piece of project code must be to the request. Measured with the embedding
+// model: questions about the code score 0.54 to 0.76, unrelated ones 0.36 to 0.47.
+const CODE_RELEVANT = 0.5;
 
-// What an agent returns when it gave up. Agents catch their own errors and hand back a
-// message in one of these exact shapes, so the check is anchored to the start of the
-// text: an answer that merely mentions "Tests failed: 2" is not a failure.
-const AGENT_FAILED = /^(Coding failed for task "|Math\/Reasoning failed for task "|Research for ".*" failed: )/s;
-const isFailure = (text) => !text || AGENT_FAILED.test(String(text));
-
-const AGENTS = { research, coding, math };
+const AGENTS = { research, coding, math, writing };
 
 class MoAOrchestrator {
   constructor() {
@@ -42,14 +43,20 @@ class MoAOrchestrator {
    * Run the multi-agent pipeline.
    *   options.signal  aborts the run (the client went away): in-flight calls are cancelled
    *                   and the pipeline unwinds to whatever it has.
+   *   options.skills  instructions the person turned on for this conversation, as text.
+   *
+   * Resolves with the answer (`finalResult`) and `run`: the plan and what became of each task,
+   * for showing the run again later.
    */
   async execute(query, history = [], onEvent, modelPref, options = {}) {
-    const { projectId = null, memoryContext = '', speed = 'quality', signal: outerSignal = null } = options || {};
+    const { projectId = null, memoryContext = '', skills = '', speed = 'quality', signal: outerSignal = null } = options || {};
     const emit = (e) => { if (onEvent) { try { onEvent(e); } catch (err) { /* a broken listener must not break the run */ } } };
     const fast = speed === 'fast';
     // Carry the speed flag on modelPref so every agent's selectExpert routes accordingly,
-    // even though agents receive modelPref (not options).
-    const effModelPref = (modelPref && typeof modelPref === 'object') ? { ...modelPref, speed } : { speed };
+    // even though agents receive modelPref (not options). The same goes for the models that are
+    // in use in this run, and for what the run has used so far.
+    const tally = { calls: 0, promptTokens: 0, completionTokens: 0, exact: true };
+    const effModelPref = { ...(modelPref && typeof modelPref === 'object' ? modelPref : {}), speed, avoid: new Set(), tally };
     const pipelineId = `pipeline_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const startTime = Date.now();
     this._setStatus(pipelineId, { status: 'running', startTime });
@@ -81,14 +88,16 @@ class MoAOrchestrator {
     let finalStatus = 'failed';
     try {
       const out = await this._run({
-        query, history, emit, effModelPref, fast, projectId, memoryContext, signal, pipelineId,
+        query, history, emit, effModelPref, fast, projectId, memoryContext, skills, signal, pipelineId,
         isStopped: () => timedOut || cancelled, wasTimedOut: () => timedOut,
       });
+      out.run.ms = Date.now() - startTime;
+      out.run.stopped = cancelled || undefined;
       finalStatus = cancelled ? 'cancelled' : timedOut ? 'timeout' : 'done';
       this._setStatus(pipelineId, {
         status: finalStatus, startTime, endTime: Date.now(), duration: Date.now() - startTime, tasks: out.taskCount,
       });
-      return { pipelineId, ...out };
+      return { pipelineId, usage: tally, ...out };
     } finally {
       clearTimeout(timeout);
       if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
@@ -98,15 +107,8 @@ class MoAOrchestrator {
     }
   }
 
-  async _run({ query, history, emit, effModelPref, fast, projectId, memoryContext, signal, pipelineId, isStopped, wasTimedOut }) {
+  async _run({ query, history, emit, effModelPref, fast, projectId, memoryContext, skills, signal, pipelineId, isStopped, wasTimedOut }) {
     emit({ type: 'pipeline_start', pipelineId, query });
-
-    try {
-      await knowledge.init();
-      await knowledge.seedDefault();
-    } catch (e) {
-      logger.warn('Knowledge init failed', { error: e.message });
-    }
 
     // ── Planner ∥ Knowledge Retrieval (run concurrently to cut latency) ────────
     // The RAG search keys off the raw query (not the plan), so it can run in parallel
@@ -114,164 +116,164 @@ class MoAOrchestrator {
     emit({ type: 'knowledge_start' });
 
     const retrieveContext = async () => {
-      const sources = [];
-      try {
-        const kbHits = await knowledge.search(query, 4);
-        for (const h of kbHits) {
-          // Skip prior raw-query rows — they'd just echo the question back.
-          if (h.metadata?.source === 'query') continue;
-          sources.push({ scope: 'kb', label: h.metadata?.category || h.metadata?.source || 'kb', text: h.text, score: h.score });
-        }
-      } catch (e) { logger.warn('KB retrieval failed', { error: e.message }); }
-      if (projectId) {
-        try {
-          const projHits = await projectManager.searchProject(projectId, query, 6);
-          for (const h of projHits) {
-            sources.push({ scope: 'code', label: h.metadata?.file || 'code', text: h.text, score: h.score });
-          }
-        } catch (e) { logger.warn('Project retrieval failed', { error: e.message }); }
-      }
-      return sources;
+      const code = projectId ? projectManager.searchProject(projectId, query, 6) : [];
+      const notes = knowledge.init().then(() => knowledge.search(query, 4, { projectId }));
+      const [codeHits, noteHits] = await Promise.all([
+        Promise.resolve(code).catch((e) => { logger.warn('Project retrieval failed', { error: e.message }); return []; }),
+        notes.catch((e) => { logger.warn('KB retrieval failed', { error: e.message }); return []; }),
+      ]);
+      return [
+        ...codeHits.filter((h) => h.score >= CODE_RELEVANT).map((h) => ({ scope: 'code', label: h.metadata?.file || 'code', text: h.text, score: h.score })),
+        ...noteHits.map((h) => ({ scope: 'kb', label: h.metadata?.category || h.metadata?.source || 'kb', text: h.text, score: h.score })),
+      ];
     };
-
-    const fallbackPlan = (why) => ({
-      tasks: [{ id: 'task-1', agent: 'coding', description: `Handle: ${query.substring(0, 200)}`, dependencies: [], priority: 1 }],
-      original_query: query,
-      thinking: `Fallback: single task (${why})`,
-    });
-
-    const [planResult, sourcesResult] = await Promise.allSettled([
-      planner.plan(query, history, emit, signal, effModelPref, memoryContext),
-      retrieveContext(),
+    let waited;
+    const [planResult, retrievedSources] = await Promise.all([
+      planner.plan(query, history, emit, signal, effModelPref, memoryContext).then((plan) => ({ plan }), (error) => ({ error })),
+      Promise.race([
+        retrieveContext().catch(() => []),
+        new Promise((resolve) => { waited = setTimeout(() => resolve([]), RETRIEVAL_WAIT_MS); }),
+      ]).finally(() => clearTimeout(waited)),
     ]);
-    let plan = planResult.status === 'fulfilled' ? planResult.value : null;
-    if (!plan) logger.error('Planner failed', { error: planResult.reason?.message });
-    const retrievedSources = sourcesResult.status === 'fulfilled' ? sourcesResult.value : [];
+    let { plan } = planResult;
+    if (!plan) logger.error('Planner failed', { error: planResult.error?.message });
 
-    const tasks = sanitizeTasks(plan && plan.tasks);
-    if (!plan || !tasks.length) {
-      plan = fallbackPlan(plan ? 'planner returned no tasks' : 'planner failed');
-      tasks.push(...plan.tasks);
+    const planned = sanitizeTasks(plan && plan.tasks);
+    const tasks = planned.slice(0, MAX_TASKS);
+    if (!tasks.length) {
+      plan = planner.singleTask(query, plan ? 'The planner returned no tasks, so one agent took the whole request.' : 'The planner failed, so one agent took the whole request.');
+      tasks.push(...sanitizeTasks(plan.tasks));
     }
+    plan = { ...plan, tasks };
+    emit({ type: 'plan_ready', tasks, thinking: plan.thinking });
 
-    // Add the query to the KB *after* retrieval so it never self-matches this run.
-    knowledge.addDocument(query, {
-      source: 'query', pipelineId, plan: (plan.thinking || '').substring(0, 500),
-    }).catch(() => {});
+    const retrieved = retrievedSources.map((s, i) => `(${i + 1}) [${s.scope}:${s.label}]\n${String(s.text).slice(0, 800)}`).join('\n\n');
+    const sources = retrievedSources.map((s) => ({ scope: s.scope, label: s.label, score: s.score }));
+    emit({ type: 'knowledge_done', count: sources.length, sources });
 
-    let retrievedContext = '';
-    if (retrievedSources.length) {
-      retrievedContext = '[RETRIEVED CONTEXT — indexed codebase & knowledge base (RAG)]\n' +
-        retrievedSources.map((s, i) => `(${i + 1}) [${s.scope}:${s.label}]\n${String(s.text).slice(0, 800)}`).join('\n\n');
-    }
-    emit({
-      type: 'knowledge_done',
-      count: retrievedSources.length,
-      sources: retrievedSources.map(s => ({ scope: s.scope, label: s.label, score: s.score })),
-    });
-
-    const baseContext = [
-      retrievedContext,
-      memoryContext ? `[MEMORY & CONVENTIONS]\n${memoryContext}` : '',
-    ].filter(Boolean).join('\n\n');
+    // What every agent of this run is given.
+    const shared = { history, memory: memoryContext, skills, retrieved, projectId };
 
     // ── Run the tasks ─────────────────────────────────────────────────────────
+    // With a single task its agent writes the answer itself, so it goes out as it is written.
+    const solo = tasks.length === 1;
     const agentOutputs = await this._schedule(tasks, {
-      query, emit, effModelPref, signal, baseContext, isStopped,
+      query, effModelPref, signal, shared, isStopped,
+      emit: solo ? (e) => {
+        emit(e);
+        if (e.type === 'agent_chunk') emit({ type: 'aggregator_chunk', content: e.content, promoted: true });
+        else if (e.type === 'agent_restart') emit({ type: 'aggregator_restart' });
+      } : emit,
     });
 
-    try {
-      await knowledge.addDocument(
-        agentOutputs.filter(o => o.ok).map(o => `[${o.agent}] ${(o.result || '').substring(0, 500)}`).join('\n'),
-        { source: 'agent_outputs', pipelineId }
-      );
-    } catch (e) {}
-
-    const succeeded = agentOutputs.filter(o => o.ok);
+    const succeeded = agentOutputs.filter((o) => o.ok);
+    const report = (reviews, text) => ({
+      thinking: plan.thinking || '', sources,
+      tasks: agentOutputs.map((o) => {
+        const { review } = reviews.find((r) => r.taskId === o.taskId) || {};
+        return {
+          id: o.taskId, agent: o.agent, description: o.description, dependencies: (tasks.find((t) => t.id === o.taskId) || {}).dependencies || [],
+          status: o.ok ? 'done' : isStopped() ? 'stopped' : 'failed', error: o.ok ? undefined : o.error,
+          provider: o.provider, model: o.model, ms: o.ms, truncated: o.truncated || undefined, revised: o.revised || undefined,
+          verdict: review ? review.verdict : undefined, summary: review ? review.summary : undefined, issues: review ? review.issues : undefined,
+          // Not twice: a single agent's output is the answer itself.
+          output: o.ok && !text.startsWith(o.result) ? fit(o.result, KEPT_OUTPUT) : undefined,
+        };
+      }),
+    });
 
     // Nothing worked: say so plainly instead of "aggregating" a pile of error messages.
     if (!succeeded.length) {
       // One cause for all of them (no internet, no key) is said once.
-      const causes = [...new Set(agentOutputs.map(o => String(o.error || o.result || '')))];
-      const reasons = causes.length === 1 && causes[0] ? causes[0].slice(0, 400) : agentOutputs.map(o => `- ${o.agent} (${o.taskId}): ${String(o.error || o.result || 'no output').slice(0, 200)}`).join('\n');
+      const causes = [...new Set(agentOutputs.map((o) => String(o.error || '')))];
+      const reasons = causes.length === 1 && causes[0] ? causes[0].slice(0, 400) : agentOutputs.map((o) => `- ${o.agent} (${o.taskId}): ${String(o.error || 'no output').slice(0, 200)}`).join('\n');
       const finalResult = isStopped()
         ? 'The run stopped before any agent finished.'
         : `Every agent in this run failed, so there is no answer to show.\n\n${reasons}`;
       emit({ type: 'pipeline_error', error: 'All agents failed', partial: true });
       emit({ type: 'pipeline_done', pipelineId, taskCount: tasks.length });
-      return { plan, agentOutputs, reviews: [], finalResult, taskCount: tasks.length, failedTasks: agentOutputs.length };
+      return { plan, agentOutputs, reviews: [], finalResult, taskCount: tasks.length, failedTasks: agentOutputs.length, run: report([], '') };
     }
+
+    // Kept for later runs in the same project. The answer does not wait for it.
+    knowledge.addDocument(
+      succeeded.map((o) => `[${o.agent}] ${o.result.substring(0, 500)}`).join('\n'),
+      { source: 'agent_outputs', pipelineId }, { projectId },
+    ).catch(() => {});
 
     // A single successful specialist task is the answer: its output already streamed
     // live and is promoted verbatim below, so the critic round-trip buys nothing.
-    const singleTaskFastPath = agentOutputs.length === 1 && succeeded.length === 1;
-    const skipCritic = isStopped() || singleTaskFastPath || fast;
+    const skipCritic = isStopped() || solo || fast;
     let reviews = [];
     if (!skipCritic) {
       try {
-        reviews = await critic.review(succeeded, query, tasks, emit, signal, effModelPref);
+        reviews = await critic.review(succeeded, query, tasks, emit, signal, effModelPref, history);
       } catch (e) {
         logger.warn('Critic failed — continuing without review', { error: e.message });
       }
     }
 
-    const rejected = isStopped() ? [] : reviews.filter(r => r.review?.verdict === 'rejected');
+    // ── Rejected work goes back to its author, once ──────────────────────────
+    const rejected = isStopped() ? [] : reviews.filter((r) => r.review?.verdict === 'rejected');
     if (rejected.length) {
-      emit({ type: 'pipeline_revision', message: 'Revising rejected agent tasks...' });
-      await Promise.all(rejected.map(async (review) => {
-        const task = tasks.find(t => t.id === review.taskId);
-        if (!task) return;
+      emit({ type: 'pipeline_revision', message: `Correcting ${rejected.length} part${rejected.length === 1 ? '' : 's'} the review rejected` });
+      await Promise.all(rejected.map(async (r) => {
+        const task = tasks.find((t) => t.id === r.taskId);
+        const o = agentOutputs.find((x) => x.taskId === r.taskId);
+        if (!task || !o) return;
         try {
-          const expert = moeRouter.selectExpert(task.agent, task.description, effModelPref);
-          const { callLLM } = require('./llm-call');
-          const revised = await callLLM({
-            provider: expert.provider,
-            model: expert.model,
-            fallbackModels: expert.fallbackModels,
-            timeoutMs: expert.timeoutMs,
-            signal,
-            messages: [
-              { role: 'system', content: `Revise your output for the ${task.agent} task addressing: ${(review.review.issues || []).join(', ')}` },
-              { role: 'user', content: `Query: ${query}\nTask: ${task.description}\nPrevious:\n${(review.result || '').substring(0, 4000)}\n\nCritic: ${review.review.summary}\n\nRevised version:` },
-            ],
-            temperature: 0.15,
-            maxTokens: 4096,
-          });
-          const idx = agentOutputs.findIndex(o => o.taskId === review.taskId);
-          if (idx >= 0 && revised) agentOutputs[idx].result = revised;
-          emit({ type: 'pipeline_revised', taskId: review.taskId });
+          const issues = [r.review.summary, ...(r.review.issues || [])].filter(Boolean).map((x) => `- ${x}`).join('\n');
+          const out = await AGENTS[task.agent].execute(task, query, { ...shared, upstream: this._upstream(task, agentOutputs), revise: { previous: o.result, issues } }, emit, signal, effModelPref);
+          if (!out || !String(out.text || '').trim()) throw new Error('The agent returned nothing.');
+          Object.assign(o, { result: out.text, provider: out.provider, model: out.model, truncated: out.truncated, revised: true });
+          r.review = { ...r.review, verdict: 'revised' };
+          emit({ type: 'agent_done', taskId: o.taskId, agent: o.agent, provider: o.provider, model: o.model, ms: o.ms, truncated: o.truncated, revised: true });
         } catch (e) {
           // The original output stands; a failed revision must not lose it.
-          logger.warn('Revision failed', { taskId: review.taskId, error: e.message });
+          logger.warn('Revision failed', { taskId: r.taskId, error: e.message });
+          emit({ type: 'agent_done', taskId: o.taskId, agent: o.agent, provider: o.provider, model: o.model, ms: o.ms, truncated: o.truncated, result: o.result });
         }
       }));
     }
 
     // For a single successful task the aggregator is pure overhead (and can lossily
     // rewrite code) — promote the agent output directly.
-    const usable = agentOutputs.filter(o => o.ok);
     let finalResult;
-    if (usable.length === 1) {
-      finalResult = usable[0].result;
-      emit({ type: 'aggregator_start' });
-      emit({ type: 'aggregator_done', tokens: finalResult.length, promoted: true });
+    if (succeeded.length === 1) {
+      finalResult = succeeded[0].result;
+      if (!solo) emit({ type: 'aggregator_chunk', content: finalResult, promoted: true });
+      emit({ type: 'aggregator_done', promoted: true });
     } else {
-      try {
-        finalResult = await aggregator.aggregate(usable, reviews, query, plan, emit, signal, effModelPref, retrievedContext);
-      } catch (e) {
-        logger.error('Aggregator failed', { error: e.message });
-        finalResult = usable.map(o => o.result).join('\n\n---\n\n');
-      }
+      finalResult = await aggregator.aggregate(succeeded, reviews, query, plan, emit, signal, effModelPref, shared);
     }
 
-    const failedTasks = agentOutputs.length - usable.length;
-    if (failedTasks) {
-      finalResult += `\n\n> ${failedTasks} of ${agentOutputs.length} sub-tasks failed and are not reflected above.`;
+    // ── What the person should know about this answer ────────────────────────
+    const notes = [];
+    const failed = agentOutputs.filter((o) => !o.ok);
+    if (failed.length) notes.push(`${failed.length} of ${agentOutputs.length} sub-tasks ${isStopped() ? 'did not finish' : 'failed'}, so the answer is missing: ${failed.map((o) => `${o.description} (${String(o.error).slice(0, 160)})`).join('; ')}.`);
+    if (planned.length > MAX_TASKS) notes.push(`The plan had ${planned.length} steps. These were left out: ${planned.slice(MAX_TASKS).map((t) => t.description).join('; ')}.`);
+    for (const o of succeeded.filter((x) => x.truncated)) notes.push(`"${o.description}" stopped at the model's length limit and may be incomplete. Ask to continue it.`);
+    if (notes.length) {
+      const text = `\n\n${notes.map((n) => `> ${n}`).join('\n>\n')}`;
+      finalResult += text;
+      emit({ type: 'aggregator_chunk', content: text, promoted: true });
     }
     if (wasTimedOut()) emit({ type: 'pipeline_partial', message: 'Returned a best-effort partial result (time budget reached).' });
     emit({ type: 'pipeline_done', pipelineId, taskCount: tasks.length });
 
-    return { plan, agentOutputs, reviews, finalResult, taskCount: tasks.length, failedTasks };
+    return { plan, agentOutputs, reviews, finalResult, taskCount: tasks.length, failedTasks: failed.length, run: report(reviews, finalResult) };
+  }
+
+  /** The results a task builds on: those it depends on, and research, which helps every task. */
+  _upstream(task, outputs) {
+    const deps = (task.dependencies || []).filter((d) => d !== task.id);
+    const done = outputs.filter((o) => o.taskId !== task.id);
+    const results = done.filter((o) => deps.includes(o.taskId));
+    const research = done.filter((o) => o.ok && o.agent === 'research' && !deps.includes(o.taskId)).slice(0, 2);
+    return [...results, ...research].map((o) => ({
+      taskId: o.taskId, agent: o.agent, description: o.description,
+      result: o.ok ? o.result : 'This task failed, so there is no result. Do your task as well as you can without it.',
+    }));
   }
 
   /**
@@ -279,51 +281,44 @@ class MoAOrchestrator {
    * every task it depends on has finished (successfully or not), rather than waiting for
    * a whole batch; at most `budget` run at once, re-read from the Mac runtime governor on
    * every start so a machine under pressure throttles mid-run. Each dependent receives
-   * the outputs of the tasks it depends on. A dependency cycle is broken by starting the
+   * the outputs of the tasks it depends on, in full. A dependency cycle is broken by starting the
    * highest-priority waiting task, so the run cannot deadlock.
    */
-  async _schedule(tasks, { query, emit, effModelPref, signal, baseContext, isStopped }) {
+  async _schedule(tasks, { query, emit, effModelPref, signal, shared, isStopped }) {
     const byId = new Map(tasks.map(t => [t.id, t]));
-    const outputs = new Map();      // id → { taskId, agent, result, ok, error }
+    const outputs = new Map();      // id → { taskId, agent, description, result, ok, error, provider, model, ms, truncated }
     const running = new Map();      // id → promise
     const waiting = [...tasks].sort((a, b) => (a.priority || 99) - (b.priority || 99));
 
     const depsOf = (t) => (t.dependencies || []).filter(d => byId.has(d) && d !== t.id);
     const ready = (t) => depsOf(t).every(d => outputs.has(d));
 
-    const contextFor = (t) => {
-      const upstream = depsOf(t)
-        .map(d => outputs.get(d))
-        .filter(o => o && o.ok)
-        .map(o => `[OUTPUT OF ${o.agent.toUpperCase()} TASK ${o.taskId}]\n${String(o.result).slice(0, UPSTREAM_CHARS)}`);
-      // Research findings help every task, as before, even without a declared dependency.
-      const research = [...outputs.values()]
-        .filter(o => o.ok && o.agent === 'research' && !depsOf(t).includes(o.taskId))
-        .slice(0, 2)
-        .map(o => o.result);
-      return [baseContext, ...upstream, ...research].filter(Boolean).join('\n\n');
-    };
-
     const runOne = async (t) => {
-      const agent = AGENTS[t.agent] || research;
-      let rec;
+      const rec = { taskId: t.id, agent: t.agent, description: t.description };
+      const started = Date.now();
       try {
-        const result = await agent.execute(t, query, contextFor(t), emit, signal, effModelPref);
-        rec = isFailure(result)
-          ? { taskId: t.id, agent: t.agent, result, ok: false, error: String(result || 'empty output').slice(0, 300) }
-          : { taskId: t.id, agent: t.agent, result, ok: true };
+        const out = await AGENTS[t.agent].execute(t, query, { ...shared, upstream: this._upstream(t, [...outputs.values()]) }, emit, signal, effModelPref);
+        if (!out || !String(out.text || '').trim()) throw new Error('The agent returned nothing.');
+        Object.assign(rec, { ok: true, result: out.text, provider: out.provider, model: out.model, truncated: !!out.truncated, ms: Date.now() - started });
+        emit({ type: 'agent_done', taskId: t.id, agent: t.agent, provider: rec.provider, model: rec.model, ms: rec.ms, truncated: rec.truncated });
       } catch (err) {
-        logger.warn('Agent task threw', { taskId: t.id, agent: t.agent, error: err.message });
-        rec = { taskId: t.id, agent: t.agent, result: '', ok: false, error: err.message };
+        Object.assign(rec, { ok: false, result: '', error: isStopped() ? 'stopped before it finished' : err.message, ms: Date.now() - started });
+        if (!isStopped()) {
+          logger.warn('Agent task failed', { taskId: t.id, agent: t.agent, error: err.message });
+          moeRouter.recordFailure(t.agent);
+        }
+        emit({ type: 'agent_failed', taskId: t.id, agent: t.agent, error: rec.error, stopped: isStopped() });
       }
-      if (!rec.ok) moeRouter.recordFailure(t.agent);
       outputs.set(t.id, rec);
     };
 
     while (waiting.length || running.size) {
       if (isStopped()) {
         // Record what never ran, so the caller can say so.
-        for (const t of waiting.splice(0)) outputs.set(t.id, { taskId: t.id, agent: t.agent, result: '', ok: false, error: 'not started: run stopped' });
+        for (const t of waiting.splice(0)) {
+          outputs.set(t.id, { taskId: t.id, agent: t.agent, description: t.description, result: '', ok: false, error: 'not started: run stopped' });
+          emit({ type: 'agent_failed', taskId: t.id, agent: t.agent, error: 'not started: run stopped', stopped: true });
+        }
         if (running.size) await Promise.allSettled([...running.values()]);
         break;
       }
@@ -373,7 +368,7 @@ function sanitizeTasks(raw) {
     out.push({
       ...t,
       id,
-      agent: AGENTS[t.agent] ? t.agent : 'research',
+      agent: Object.hasOwn(AGENTS, t.agent) ? t.agent : planner.agentFor(t.description),   // it may name one that does not exist
       dependencies: Array.isArray(t.dependencies) ? t.dependencies.map(String) : [],
     });
   }
@@ -382,5 +377,4 @@ function sanitizeTasks(raw) {
 
 module.exports = new MoAOrchestrator();
 module.exports.MoAOrchestrator = MoAOrchestrator;
-module.exports.isFailure = isFailure;
 module.exports.sanitizeTasks = sanitizeTasks;

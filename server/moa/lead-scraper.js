@@ -266,7 +266,7 @@ class LeadScraper {
     });
   }
 
-  async search(query, sources = ['web', 'knowledge']) {
+  async search(query, sources = ['web', 'knowledge'], scope = {}) {
     const results = [];
 
     if (sources.includes('web')) {
@@ -282,7 +282,7 @@ class LeadScraper {
     if (sources.includes('knowledge')) {
       try {
         const kb = require('./knowledge-retrieval');
-        const kbResults = await kb.search(query, 5);
+        const kbResults = await kb.search(query, 5, scope);
         if (kbResults.length > 0) results.push({ source: 'knowledge_base', results: kbResults });
       } catch (e) {}
     }

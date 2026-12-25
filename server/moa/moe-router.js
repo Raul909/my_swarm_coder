@@ -15,7 +15,7 @@ const lockout = require('../routing/model-lockout');
 
 // What each role needs from a model.
 const ROLE_NEEDS = {
-  planner: 'general', research: 'general', critic: 'general',
+  planner: 'general', research: 'general', critic: 'general', writing: 'general',
   coding: 'coder', math: 'reasoning', aggregator: 'orchestrator',
 };
 
@@ -26,12 +26,18 @@ const PROVIDER_ORDER = ['groq', 'gemini', 'nvidia', 'deepseek', 'moonshot', 'mis
 // The kind of work each role does (task-profile categories), and the least difficulty
 // it is treated as: the planner, critic and aggregator steer the whole run.
 const ROLE_CATEGORY = {
-  planner: 'plan', research: 'general', critic: 'reasoning',
+  planner: 'plan', research: 'general', critic: 'reasoning', writing: 'writing',
   coding: 'code', math: 'reasoning', aggregator: 'plan',
 };
 const ROLE_FLOOR = { planner: 1, critic: 1, aggregator: 1, math: 1, coding: 1 };
 
-const TIMEOUTS = { planner: 20000, research: 25000, coding: 45000, math: 50000, critic: 18000, aggregator: 45000 };
+const TIMEOUTS = { planner: 20000, research: 25000, coding: 45000, math: 50000, writing: 30000, critic: 18000, aggregator: 45000 };
+
+// Several agents on one model give one opinion, and a critic on the author's model shares its
+// blind spots. A model that is not in use yet is taken when it is about as good for the job:
+// this close to the best score (0 to 1), and not below the quality bar the best one meets.
+const ABOUT_AS_GOOD = 0.06;
+const modelKey = (provider, model) => `${provider}::${model}`;
 
 function reachable(provider) {
   if (!registry.usableCount(provider)) return false;
@@ -57,9 +63,10 @@ class MoERouter {
   }
 
   /**
-   * @param agentName role key (planner, research, coding, math, critic, aggregator)
+   * @param agentName role key (planner, research, coding, math, writing, critic, aggregator)
    * @param taskContext task text (hook for task-aware routing)
-   * @param override { provider, model, speed } — the user's model choice and speed flag
+   * @param override { provider, model, speed, avoid } — the user's model choice and speed flag,
+   *   and the models other agents of the run are on (a Set of modelKey values)
    */
   selectExpert(agentName, taskContext, override = {}) {
     if (this.expertUsage[agentName]) this.expertUsage[agentName].calls++;
@@ -79,7 +86,7 @@ class MoERouter {
     //    a capable model (a bad plan or a lax review spoils the whole run); a worker's
     //    bar follows its task description. Fast mode treats every role as easy.
     try {
-      const pick = this._rankedPick(agentName, taskContext, fast);
+      const pick = this._rankedPick(agentName, taskContext, fast, override && override.avoid);
       if (pick) {
         return {
           provider: pick.provider, model: pick.model, fallbackModels: pick.fallbackModels,
@@ -108,7 +115,7 @@ class MoERouter {
   }
 
   /** The best-fitting reachable model for a role, with same-provider fallbacks. */
-  _rankedPick(agentName, taskContext, fast) {
+  _rankedPick(agentName, taskContext, fast, avoid) {
     const router = require('../provider-router');
     const { difficultyOf } = require('../routing/task-profile');
     const modelFit = require('../routing/model-fit');
@@ -118,7 +125,9 @@ class MoERouter {
     const task = { category, difficulty, difficultyName: ['easy', 'medium', 'hard'][difficulty], role: ROLE_NEEDS[agentName] || 'general', label: `moa-${agentName}` };
     const ranked = router.rankForTask(task).filter((r) => reachable(r.provider));
     if (!ranked.length) return null;
-    const top = ranked[0];
+    const best = ranked[0];
+    const free = (r) => !avoid || !avoid.has(modelKey(r.provider, r.model));
+    const top = ranked.find((r) => free(r) && r.meetsBar === best.meetsBar && best.total - r.total <= ABOUT_AS_GOOD) || best;
     return {
       provider: top.provider,
       model: top.model,
@@ -152,3 +161,4 @@ class MoERouter {
 
 module.exports = new MoERouter();
 module.exports.ROLE_NEEDS = ROLE_NEEDS;
+module.exports.modelKey = modelKey;

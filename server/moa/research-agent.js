@@ -1,8 +1,6 @@
-const { callLLM } = require('./llm-call');
-const moeRouter = require('./moe-router');
+const { runWorker } = require('./worker');
 const leadScraper = require('./lead-scraper');
 const knowledge = require('./knowledge-retrieval');
-const logger = require('../logger');
 
 const RESEARCH_PROMPT = `You are the MoA Research Agent. Gather information, analyze data, and provide structured research findings.
 
@@ -21,65 +19,26 @@ RULES:
 - Do NOT write code — output research findings only`;
 
 class ResearchAgent {
-  async execute(task, query, contextFromOtherTasks, onEvent, signal, modelPref) {
-    const expert = moeRouter.selectExpert('research', task.description, modelPref);
-    if (onEvent) onEvent({ type: 'research_start', taskId: task.id, description: task.description, model: expert.model, provider: expert.provider });
-
+  async execute(task, query, context, onEvent, signal, modelPref) {
     const fast = modelPref && modelPref.speed === 'fast';
-    const allResearch = await this._gatherIntel(task.description, query, onEvent, task.id, fast);
-
-    const otherContext = contextFromOtherTasks && contextFromOtherTasks.length > 0
-      ? '\n\nAdditional context (retrieved knowledge & related findings):\n' +
-        (Array.isArray(contextFromOtherTasks) ? contextFromOtherTasks.join('\n---\n') : contextFromOtherTasks)
-      : '';
-
-    const messages = [
-      { role: 'system', content: RESEARCH_PROMPT },
-      { role: 'user', content: `Original Query: ${query}\n\nResearch Task: ${task.description}\n\n${allResearch}${otherContext}` },
-    ];
-
-    try {
-      let fullText = '';
-      const result = await callLLM({
-        provider: expert.provider,
-        model: expert.model,
-        fallbackModels: expert.fallbackModels,
-        timeoutMs: expert.timeoutMs,
-        signal,
-        messages,
-        temperature: 0.2,
-        maxTokens: 8192,
-        onChunk: onEvent ? (chunk) => {
-          fullText += chunk;
-          onEvent({ type: 'research_chunk', taskId: task.id, content: chunk });
-        } : undefined,
-        onReasoning: onEvent ? (r) => onEvent({ type: 'agent_reasoning', taskId: task.id, agent: 'research', content: r }) : undefined,
-      });
-
-      const finalText = result || fullText;
-
-      try {
-        await knowledge.addDocument(finalText.substring(0, 3000), {
-          source: 'research', taskId: task.id, category: task.description.substring(0, 200),
-        });
-      } catch (e) {}
-
-      if (onEvent) onEvent({ type: 'research_done', taskId: task.id, result: finalText });
-      return finalText;
-    } catch (err) {
-      moeRouter.recordFailure('research');
-      logger.error('Research agent failed', { taskId: task.id, error: err.message });
-      if (onEvent) onEvent({ type: 'research_error', taskId: task.id, error: err.message });
-      return `Research for "${task.description}" failed: ${err.message}`;
-    }
+    const scope = { projectId: (context && context.projectId) || null };
+    const out = await runWorker({
+      agent: 'research', system: RESEARCH_PROMPT, temperature: 0.2, maxTokens: 8192,
+      gather: () => this._gatherIntel(task.description, onEvent, task.id, fast, scope),
+    }, task, query, context, onEvent, signal, modelPref);
+    // Kept for later runs in the same project. The answer does not wait for it.
+    knowledge.addDocument(out.text.substring(0, 3000), {
+      source: 'research', taskId: task.id, category: task.description.substring(0, 200),
+    }, scope).catch(() => {});
+    return out;
   }
 
-  async _gatherIntel(description, query, onEvent, taskId = null, fast = false) {
+  async _gatherIntel(description, onEvent, taskId, fast, scope) {
     const sections = [];
 
     // Fast mode: skip the slow web search + page scraping (10-20s) and rely on the
     // already-retrieved RAG context + knowledge base only.
-    const searchResults = await leadScraper.search(description, fast ? ['knowledge'] : ['web', 'knowledge']);
+    const searchResults = await leadScraper.search(description, fast ? ['knowledge'] : ['web', 'knowledge'], scope);
 
     for (const result of searchResults) {
       if (result.source === 'google' || result.source === 'duckduckgo') {
@@ -95,7 +54,7 @@ class ResearchAgent {
             .filter(Boolean);
 
           if (topUrls.length > 0) {
-            if (onEvent) onEvent({ type: 'research_web', taskId, urls: topUrls });
+            onEvent({ type: 'research_web', taskId, urls: topUrls });
             const pages = await leadScraper.scrapeMultiple(topUrls, { timeout: 6000 });
             for (const page of pages) {
               if (page.success && page.text) {
@@ -113,8 +72,6 @@ class ResearchAgent {
         sections.push(`[KNOWLEDGE BASE]\n${kbItems}`);
       }
     }
-
-    sections.push(`[ORIGINAL QUERY]\n${query}\nTask: ${description}`);
 
     return sections.join('\n\n');
   }

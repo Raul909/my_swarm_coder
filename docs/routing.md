@@ -49,6 +49,26 @@ figures would be inventing precision — and a wrong price silently steers every
 cost-optimized decision. Supply real numbers with `ROUTING_PRICES` if you have them.
 Flat-rate providers read as free to the `cost` strategy while staying quota-managed.
 
+## Multi-agent
+
+**Multi-agent** answers one message with several models (`server/moa/`):
+
+1. **Plan.** A model splits the request into parts and says which part needs which. A
+   request with one part goes to one agent, and its text is the answer. At the same time
+   the project's code and earlier results are searched for what is relevant.
+2. **Work.** Coding, research, math, writing and lead-list agents do the parts, side by side
+   where they can. Each agent gets the request, the plan, the code that was found, the
+   conversation, the chosen skills, and the results of the parts it depends on. Each part is
+   routed on its own, as above; when a model fails half-way, another starts that part again.
+3. **Review.** A model checks the results. A rejected part goes back once, with what was
+   wrong. **Fast** skips this step.
+4. **Answer.** A model writes what holds the parts together and marks where each part goes.
+   Swarm puts the agents' own text there, so code reaches the answer as it was written.
+
+A part that fails does not end the run: the parts that work are still answered, and the
+answer says what is missing. Stop keeps what is finished. The conversation keeps a record
+of every run: who did what, with which model, how long it took and what the review said.
+
 ## Prompt Compression
 
 Only engines that cannot change meaning, because this app sends code:

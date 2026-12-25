@@ -276,8 +276,25 @@ Errors: none of its own.
 ### POST /api/moa/stream
 
 Who: session or loopback. Response: SSE (Mixture of Agents pipeline).
-Body: `message` string, required. `history` array, default `[]`, used when there is no project chat, not validated. `model` string, optional; `"auto"` or empty lets the pipeline choose. `provider` string, optional; used when `model` is given, defaults to `nvidia`; `ollama` models are detected by an `ollama/` prefix. `speed` string, default `"quality"`; `"fast"` is the other value the code documents, nothing checks it. Project and chat selection works as in `POST /api/chat/stream`.
-Success: `200` SSE. Frame types: `moa_start`, `moa_status` (`stage`, `message`), `moa_plan`, `moa_knowledge`, `moa_chunk`, `moa_task_done`, `moa_reasoning`, `moa_critic_review`, `moa_final_chunk`, `moa_notice`, `moa_heartbeat` (every 2.5 s), `moa_done` (`finalResult`, `taskCount`, `stats`), `moa_error`.
+Body: `message` string, required. `history` array, default `[]`, used only when there is no project chat or session, not validated. `skills` array of skill ids, default `[]`; only the first 20 are used. `model` string, optional; `"auto"` or empty lets the pipeline choose. `provider` string, optional; used when `model` is given, defaults to `nvidia`; `ollama` models are detected by an `ollama/` prefix. `speed` string, default `"quality"`; `"fast"` is the other value the code documents, nothing checks it. Project and chat selection works as in `POST /api/chat/stream`.
+Success: `200` SSE. Frames that are about one part of the work carry its `taskId` and `agent`:
+
+| Frame | Says |
+|---|---|
+| `moa_status` | `stage`, `message`: what is being done now |
+| `moa_plan` | `tasks` (`id`, `agent`, `description`, `dependencies`), `thinking` |
+| `moa_knowledge` | `count`, `sources` (`scope` `code` or `kb`, `label`, `score`): what the models were given to read |
+| `moa_chunk`, `moa_reasoning` | `content`: text, or thinking, of one part |
+| `moa_task_restart` | Another model does this part now: drop the text it had |
+| `moa_task_done`, `moa_task_failed` | `provider`, `model`, `ms`, `truncated`, `revised`; or `error`, `stopped` |
+| `moa_critic_review` | `verdict`, `summary`, `issues` |
+| `moa_final_chunk` | `content`: text of the answer |
+| `moa_final_restart` | The answer starts again: drop the text it had |
+| `moa_notice` | `level`, `stage`, `message` |
+| `moa_heartbeat` | Every 2.5 s |
+| `moa_done` | `finalResult`, `taskCount`, `stats` (`exact` is true when providers reported every token count) and `run`, the record a conversation keeps: `{ thinking, sources, tasks, ms, stopped }`, each task with its `status`, `provider`, `model`, `ms`, `verdict`, `issues` and `output` |
+| `moa_error` | `error`, `code` |
+
 Errors: `400 { error: "Message is required" }` (no `success` field). `400 { success: false, code: "KEY_IN_MESSAGE", provider, error }` when the text holds an API key; it is not stored or sent. Later failures arrive as `moa_error` (`error`, `code` as in `POST /api/chat/stream`) inside a `200`.
 
 ### GET /api/moa/stats

@@ -1,4 +1,5 @@
 const { callLLM } = require('./llm-call');
+const { share, fit, conversation, sections } = require('./prompt');
 const moeRouter = require('./moe-router');
 const logger = require('../logger');
 
@@ -21,30 +22,30 @@ Return ONLY this JSON (no prose, no markdown fences):
     }
   ]
 }
-Include exactly one review object per output id. "approved" = no changes, "changes_requested" = minor, "rejected" = major problems.`;
+Include exactly one review object per output id. "approved" = no changes, "changes_requested" = minor, "rejected" = major problems.
+A long output may be shown to you shortened, with a note where text was left out. That is not a fault of the output: judge what you can see.`;
 
-const DEFAULT_REVIEW = (summary) => ({
-  scores: { correctness: 7, completeness: 7, consistency: 7, quality: 7, security: 8 },
-  issues: [], suggestions: [], verdict: 'changes_requested',
-  summary: (summary || 'Could not parse structured review').substring(0, 200),
-});
+const VERDICTS = ['approved', 'changes_requested', 'rejected'];
+
+/** One review per output. An output the critic said nothing about has none: a missing review is not an opinion. */
+function matchReviews(parsed, outputs) {
+  const rows = (Array.isArray(parsed && parsed.reviews) ? parsed.reviews : []).filter((r) => r && VERDICTS.includes(r.verdict));
+  const idOf = (r) => String(r.id).replace(/^\s*id\s*=\s*/i, '').trim();
+  const named = outputs.map((o) => rows.find((r) => idOf(r) === String(o.taskId)) || null);
+  // The right number of reviews but not one known id: they are in the order of the outputs.
+  return named.some(Boolean) || rows.length !== outputs.length ? named : rows;
+}
 
 class CriticAgent {
-  async review(agentOutputs, originalQuery, tasks, onEvent, signal, modelPref) {
-    if (onEvent) onEvent({ type: 'critic_start' });
-    if (!agentOutputs.length) {
-      if (onEvent) onEvent({ type: 'critic_done', reviews: [] });
-      return [];
-    }
+  /** Resolves one { taskId, agent, review, result } per output; `review` is null when the critic gave none. */
+  async review(agentOutputs, originalQuery, tasks, onEvent, signal, modelPref, history = []) {
+    onEvent({ type: 'critic_start' });
 
-    const expert = moeRouter.selectExpert('critic', originalQuery, modelPref);
+    // Not a model that wrote one of the outputs, when another one is about as good.
+    const avoid = new Set(agentOutputs.filter((o) => o.model).map((o) => moeRouter.modelKey(o.provider, o.model)));
+    const expert = moeRouter.selectExpert('critic', originalQuery, { ...modelPref, avoid });
 
-    const outputsText = agentOutputs.map((o) => {
-      const task = tasks.find(t => t.id === o.taskId);
-      return `### Output id=${o.taskId} (agent=${o.agent})\nTask: ${task ? task.description : o.taskId}\n${(o.result || '').substring(0, 3500)}`;
-    }).join('\n\n');
-
-    let reviewsById = {};
+    let reviews = agentOutputs.map(() => null);
     try {
       const result = await callLLM({
         provider: expert.provider,
@@ -53,12 +54,20 @@ class CriticAgent {
         timeoutMs: expert.timeoutMs,
         retries: 1,
         signal,
-        messages: [
-          { role: 'system', content: CRITIC_PROMPT },
-          { role: 'user', content: `Original Query: ${originalQuery}\n\n${outputsText}\n\nReturn the JSON with one review per output id.` },
-        ],
+        tally: modelPref && modelPref.tally,
+        messages: (room) => {
+          const ask = `[THE USER'S REQUEST]\n${fit(originalQuery, room * 0.2)}\n\nReturn the JSON with one review per output id.`;
+          const before = sections(room * 0.15, [{ title: 'CONVERSATION SO FAR', text: conversation(history), head: 0.3 }]);
+          const heads = agentOutputs.map((o) => `### Output id=${o.taskId} (agent=${o.agent})\nTask: ${fit((tasks.find((t) => t.id === o.taskId) || {}).description || o.taskId, 400)}\n`);
+          const left = room - CRITIC_PROMPT.length - ask.length - before.length - heads.join('').length - 20;
+          const shown = share(left, agentOutputs.map((o) => ({ text: o.result || '' })));
+          return [
+            { role: 'system', content: CRITIC_PROMPT },
+            { role: 'user', content: [before, ...heads.map((h, i) => h + shown[i]), ask].filter(Boolean).join('\n\n') },
+          ];
+        },
         temperature: 0.2,
-        maxTokens: 1400,
+        maxTokens: 2500,       // a reasoning model spends part of this before it writes the reviews
         responseFormat: 'json_object',
       });
 
@@ -69,23 +78,20 @@ class CriticAgent {
         const match = result.match(/\{[\s\S]*"reviews"[\s\S]*\}/);
         if (match) parsed = JSON.parse(match[0]);
       }
-      for (const r of (parsed && parsed.reviews) || []) {
-        if (r && r.id != null) reviewsById[String(r.id)] = r;
-      }
+      reviews = matchReviews(parsed, agentOutputs);
+      if (!reviews.some(Boolean)) onEvent({ type: 'critic_error', error: 'The reviewer gave no usable review.' });
     } catch (err) {
       moeRouter.recordFailure('critic');
       logger.error('Critic agent failed', { error: err.message });
+      onEvent({ type: 'critic_error', error: err.message });
     }
 
-    const reviewItems = agentOutputs.map((o) => {
-      const review = reviewsById[String(o.taskId)] || DEFAULT_REVIEW();
-      if (onEvent) onEvent({ type: 'critic_review', taskId: o.taskId, agent: o.agent, review });
-      return { taskId: o.taskId, agent: o.agent, review, result: o.result };
-    });
-
-    if (onEvent) onEvent({ type: 'critic_done', reviews: reviewItems.map(r => ({ taskId: r.taskId, agent: r.agent, verdict: r.review?.verdict || 'unknown' })) });
-    return reviewItems;
+    const items = agentOutputs.map((o, i) => ({ taskId: o.taskId, agent: o.agent, review: reviews[i], result: o.result }));
+    for (const r of items) if (r.review) onEvent({ type: 'critic_review', taskId: r.taskId, agent: r.agent, review: r.review });
+    onEvent({ type: 'critic_done', reviewed: items.filter((r) => r.review).length });
+    return items;
   }
 }
 
 module.exports = new CriticAgent();
+module.exports.matchReviews = matchReviews;

@@ -1,6 +1,4 @@
-const { callLLM } = require('./llm-call');
-const moeRouter = require('./moe-router');
-const logger = require('../logger');
+const { runWorker } = require('./worker');
 
 // "detailed thinking on" enables nemotron-super's chain-of-thought (<think>…</think>),
 // which llm-call routes to the reasoning track for real think-out-loud.
@@ -19,45 +17,8 @@ Guidelines:
 - For code, provide the algorithm/pseudocode`;
 
 class MathAgent {
-  async execute(task, query, researchContext, onEvent, signal, modelPref) {
-    const expert = moeRouter.selectExpert('math', task.description, modelPref);
-    if (onEvent) onEvent({ type: 'math_start', taskId: task.id, description: task.description, model: expert.model, provider: expert.provider });
-
-    const messages = [
-      { role: 'system', content: MATH_PROMPT },
-      { role: 'user', content: [
-        `Query: ${query}`,
-        `Task: ${task.description}`,
-        researchContext ? `Context:\n${researchContext.substring(0, 4000)}` : null,
-      ].filter(Boolean).join('\n\n') },
-    ];
-
-    try {
-      let fullText = '';
-      const result = await callLLM({
-        provider: expert.provider,
-        model: expert.model,
-        fallbackModels: expert.fallbackModels,
-        timeoutMs: expert.timeoutMs,
-        signal,
-        messages,
-        temperature: 0.2,
-        maxTokens: 3072,
-        onChunk: onEvent ? (chunk) => {
-          fullText += chunk;
-          onEvent({ type: 'math_chunk', taskId: task.id, content: chunk });
-        } : undefined,
-        onReasoning: onEvent ? (r) => onEvent({ type: 'agent_reasoning', taskId: task.id, agent: 'math', content: r }) : undefined,
-      });
-
-      if (onEvent) onEvent({ type: 'math_done', taskId: task.id, result: result || fullText, tokens: (result || fullText).length });
-      return result || fullText;
-    } catch (err) {
-      moeRouter.recordFailure('math');
-      logger.error('Math agent failed', { taskId: task.id, error: err.message });
-      if (onEvent) onEvent({ type: 'math_error', taskId: task.id, error: err.message });
-      return `Math/Reasoning failed for task "${task.description}": ${err.message}`;
-    }
+  execute(task, query, context, onEvent, signal, modelPref) {
+    return runWorker({ agent: 'math', system: MATH_PROMPT, temperature: 0.2, maxTokens: 4096 }, task, query, context, onEvent, signal, modelPref);
   }
 }
 

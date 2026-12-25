@@ -227,6 +227,13 @@ function resolveConvo(req, mode, rawModel) {
   };
 }
 
+/** The skills chosen for this conversation (Settings → Skills), as instructions a model can follow. */
+function skillsText(ids, convo) {
+  if (!Array.isArray(ids) || !ids.length) return '';
+  const project = convo.projectId ? projectManager.get(convo.projectId) : null;
+  return require('./server/agents/skills').instructions(ids.map(String).slice(0, 20), project ? project.folderPath : null);
+}
+
 const RETRIEVAL_WAIT_MS = 3000;
 
 // RAG: retrieve relevant context from a project's indexed codebase + the global knowledge
@@ -241,7 +248,7 @@ async function gatherRetrievedContext(projectId, message, { code = 6, kb = 3 } =
     : Promise.resolve([]);
 
   const kbSearch = moa.knowledge.init()
-    .then(() => moa.knowledge.search(message, kb))
+    .then(() => moa.knowledge.search(message, kb, { projectId }))
     .catch(() => []);
 
   // The embedding model loads in the background, and the first start downloads it. The answer
@@ -665,20 +672,53 @@ app.post('/api/chat/stream', refuseKeyIn('message'), async (req, res) => {
 
 // ─── MoA Pipeline Streaming Endpoint ─────────────────────────────────────────
 app.post('/api/moa/stream', refuseKeyIn('message'), async (req, res) => {
-  const { message, history = [], model, provider, speed = 'quality' } = req.body;
+  const { message, history = [], model, provider, speed = 'quality', skills: skillIds = [] } = req.body;
 
   if (!message) {
     return res.status(400).json({ error: 'Message is required' });
   }
 
-  // Conversation (project chat or stateless). Project chats supply their own history and
-  // an indexed codebase for the pipeline's Knowledge Retrieval stage.
   const convo = resolveConvo(req, 'moa', model);
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+
+  const startedAt = Date.now();
+  const send = (data) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+    if (res.flush) res.flush();
+  };
+  // Keep-alive heartbeat: during a long silent stage (e.g. the critic waiting on the
+  // 70B endpoint) this proves the pipeline is alive and drives the client's "thinking"
+  // animation / elapsed clock, and stops proxies from dropping an idle SSE connection.
+  const heartbeat = setInterval(() => send({ type: 'moa_heartbeat', elapsedMs: Date.now() - startedAt }), 2500);
+  // NOTE: detect a real client disconnect via the RESPONSE stream. `req`'s 'close'
+  // fires as soon as the (buffered) request body is consumed, which would gag the
+  // whole SSE stream after the first event.
+  // A closed tab or a Stop click aborts the pipeline, so it stops spending tokens on an
+  // answer nobody will read.
+  const abort = new AbortController();
+  res.on('close', () => { clearInterval(heartbeat); if (!res.writableEnded) abort.abort(); });
+  try {
+    await answerMoa({ convo, message, history, model, provider, speed, skills: skillsText(skillIds, convo), memOwner: memoryOwner(req), owner: req.owner, signal: abort.signal }, send);
+  } finally {
+    clearInterval(heartbeat);
+    res.end();
+  }
+});
+
+/** Multi-agent's answer to one message. `writeEvent` gets the frames POST /api/moa/stream sends (docs/api.md). */
+async function answerMoa({ convo, message, history = [], model, provider, speed = 'quality', skills = '', memOwner = null, owner = null, signal }, writeEvent) {
+  // The conversation so far comes from where it is kept; a client without one sends its own.
+  // A project also supplies an indexed codebase for the pipeline's Knowledge Retrieval stage.
+  const convoHistory = (convo.kind === 'none' ? (Array.isArray(history) ? history : []) : convo.getHistory())
+    .filter((h) => h && (h.role === 'user' || h.role === 'assistant'))
+    .slice(-8).map((h) => ({ role: h.role, content: hideKeys(h.content) }));
   convo.append('user', message, { mode: 'moa' });
-  const convoHistory = convo.kind === 'project'
-    ? convo.getHistory().filter(h => h.role === 'user' || h.role === 'assistant').slice(-8, -1)
-    : history;
-  const memoryContext = memoryPipeline.getContextHeader('simple', memoryOwner(req), { project: convo.projectId ? projectManager.outline(convo.projectId) : '' });
+  const memoryContext = memoryPipeline.getContextHeader('simple', memOwner, { project: convo.projectId ? projectManager.outline(convo.projectId) : '' });
 
   // User model preference — lets MoA run on a chosen model (incl. a local Ollama model).
   // Always carries the speed flag ('quality' | 'fast') so agents route accordingly.
@@ -695,45 +735,15 @@ app.post('/api/moa/stream', refuseKeyIn('message'), async (req, res) => {
   const projIndexVer = convo.projectId ? (projectManager.get(convo.projectId)?.index?.finishedAt || 0) : 0;
   const histSig = (convoHistory || []).slice(-4).map(h => `${(h.role || '')[0] || ''}:${String(h.content || '').slice(0, 80)}`).join('|');
   const moaCacheMsgs = [
-    { role: 'system', content: `moa|${speed}|proj:${convo.projectId || 'none'}|ver:${projIndexVer}|${histSig}` },
+    { role: 'system', content: `moa|${speed}|proj:${convo.projectId || 'none'}|ver:${projIndexVer}|skills:${skills}|${histSig}` },
     { role: 'user', content: message },
   ];
   const moaCacheModel = model || 'auto';
 
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders();
-
   const startedAt = Date.now();
-  let clientGone = false;
-  const writeEvent = (data) => {
-    if (clientGone || res.writableEnded) return;
-    res.write(`data: ${JSON.stringify(data)}\n\n`);
-    if (res.flush) res.flush();
-  };
-
-  // ── Live token / latency accounting so the HUD counts MoA runs too ──────────
   let firstTokenAt = 0;
-  let genChars = 0;       // visible agent + final output
-  let reasoningChars = 0; // chain-of-thought tokens
-  const countGen = (s) => { if (s) { if (!firstTokenAt) firstTokenAt = Date.now(); genChars += s.length; } };
-
-  // Keep-alive heartbeat: during a long silent stage (e.g. the critic waiting on the
-  // 70B endpoint) this proves the pipeline is alive and drives the client's "thinking"
-  // animation / elapsed clock, and stops proxies from dropping an idle SSE connection.
-  const heartbeat = setInterval(() => {
-    writeEvent({ type: 'moa_heartbeat', elapsedMs: Date.now() - startedAt });
-  }, 2500);
-
-  // NOTE: detect a real client disconnect via the RESPONSE stream. `req`'s 'close'
-  // fires as soon as the (buffered) request body is consumed, which would gag the
-  // whole SSE stream after the first event.
-  // A closed tab or a Stop click aborts the pipeline, so it stops spending tokens on an
-  // answer nobody will read.
-  const moaAbort = new AbortController();
-  res.on('close', () => { clientGone = true; clearInterval(heartbeat); if (!res.writableEnded) moaAbort.abort(); });
+  const markFirst = () => { if (!firstTokenAt) firstTokenAt = Date.now(); };
+  let shown = '';         // the answer as the page has it so far
 
   try {
     writeEvent({ type: 'moa_start', message: 'MoA pipeline initialized' });
@@ -742,131 +752,107 @@ app.post('/api/moa/stream', refuseKeyIn('message'), async (req, res) => {
     // ── Instant replay on an identical repeat request ────────────────────────
     const cachedMoa = await responseCache.get(moaCacheMsgs, moaCacheModel, 'moa', 0);
     if (cachedMoa && cachedMoa.fullText) {
-      clearInterval(heartbeat);
-      ledger.record({ kind: 'moa', provider: 'cache', model: moaCacheModel, mode: 'moa', owner: req.owner, ok: true, cached: true });
+      ledger.record({ kind: 'moa', provider: 'cache', model: moaCacheModel, mode: 'moa', owner, ok: true, cached: true });
       const finalText = cachedMoa.fullText;
-      writeEvent({ type: 'moa_status', stage: 'cache', message: '⚡ Instant replay — identical request served from cache' });
-      writeEvent({ type: 'moa_plan', tasks: cachedMoa.tasks || [], thinking: 'Served from cache (identical request).' });
+      writeEvent({ type: 'moa_status', stage: 'cache', message: 'The same request was answered before: showing that answer' });
+      writeEvent({ type: 'moa_plan', tasks: cachedMoa.tasks || [], thinking: '' });
       const chunkSize = Math.max(24, Math.floor(finalText.length / 24));
       for (let i = 0; i < finalText.length; i += chunkSize) {
         writeEvent({ type: 'moa_final_chunk', content: finalText.slice(i, i + chunkSize) });
       }
-      convo.append('assistant', finalText, { mode: 'moa', cached: true });
+      convo.append('assistant', finalText, { mode: 'moa', cached: true, run: cachedMoa.run });
       writeEvent({
-        type: 'moa_done', cached: true, taskCount: cachedMoa.taskCount || 0,
+        type: 'moa_done', cached: true, taskCount: cachedMoa.taskCount || 0, run: cachedMoa.run,
         finalResult: finalText, elapsedMs: Date.now() - startedAt,
         stats: { totalTokens: 0, completionTokens: 0, ttftMs: 0, tps: 0, cached: true },
       });
-      res.end();
       return;
     }
 
+    const WORK = { research: 'Researching', coding: 'Coding', math: 'Reasoning', writing: 'Writing' };
     const result = await moa.orchestrator.execute(message, convoHistory, (event) => {
-      if (event.type === 'pipeline_start') {
-        writeEvent({ type: 'moa_status', stage: 'planning', message: 'Decomposing query into tasks...' });
-      } else if (event.type === 'planner_start') {
-        writeEvent({ type: 'moa_status', stage: 'planning', message: `Planning with ${event.model}`, model: event.model, provider: event.provider });
-      } else if (event.type === 'planner_done') {
-        writeEvent({ type: 'moa_plan', tasks: event.tasks, thinking: event.thinking });
-      } else if (event.type === 'knowledge_start') {
-        writeEvent({ type: 'moa_status', stage: 'knowledge', message: 'Retrieving codebase & knowledge context (RAG)...' });
-      } else if (event.type === 'knowledge_done') {
-        writeEvent({ type: 'moa_knowledge', count: event.count, sources: event.sources });
-        writeEvent({ type: 'moa_status', stage: 'knowledge', message: event.count ? `Retrieved ${event.count} relevant snippet${event.count === 1 ? '' : 's'}` : 'No indexed context matched' });
-      } else if (event.type === 'research_start') {
-        writeEvent({ type: 'moa_status', stage: 'research', taskId: event.taskId, message: `Researching: ${event.description}`, model: event.model, provider: event.provider });
-      } else if (event.type === 'research_web') {
-        // Surface the (otherwise silent) web-scraping phase so the UI keeps narrating.
-        const hosts = (event.urls || []).map(u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } });
-        writeEvent({ type: 'moa_status', stage: 'research', taskId: event.taskId, message: `Reading web sources: ${hosts.join(', ')}` });
-      } else if (event.type === 'research_chunk') {
-        countGen(event.content);
-        writeEvent({ type: 'moa_chunk', stage: 'research', taskId: event.taskId, content: event.content });
-      } else if (event.type === 'research_done') {
-        writeEvent({ type: 'moa_task_done', stage: 'research', taskId: event.taskId });
-      } else if (event.type === 'coding_start') {
-        writeEvent({ type: 'moa_status', stage: 'coding', taskId: event.taskId, message: `Coding: ${event.description}`, model: event.model, provider: event.provider });
-      } else if (event.type === 'coding_chunk') {
-        countGen(event.content);
-        writeEvent({ type: 'moa_chunk', stage: 'coding', taskId: event.taskId, content: event.content });
-      } else if (event.type === 'coding_done') {
-        writeEvent({ type: 'moa_task_done', stage: 'coding', taskId: event.taskId });
-      } else if (event.type === 'math_start') {
-        writeEvent({ type: 'moa_status', stage: 'math', taskId: event.taskId, message: `Reasoning: ${event.description}`, model: event.model, provider: event.provider });
-      } else if (event.type === 'math_chunk') {
-        countGen(event.content);
-        writeEvent({ type: 'moa_chunk', stage: 'math', taskId: event.taskId, content: event.content });
-      } else if (event.type === 'math_done') {
-        writeEvent({ type: 'moa_task_done', stage: 'math', taskId: event.taskId });
-      } else if (event.type === 'agent_reasoning') {
-        // Chain-of-thought (deepseek-r1) → stream as a distinct thinking track.
-        reasoningChars += (event.content || '').length;
-        if (!firstTokenAt) firstTokenAt = Date.now();
-        writeEvent({ type: 'moa_reasoning', taskId: event.taskId, agent: event.agent, content: event.content });
-      } else if (event.type === 'critic_start') {
-        writeEvent({ type: 'moa_status', stage: 'critic', message: 'Reviewing agent outputs...' });
-      } else if (event.type === 'critic_review') {
-        writeEvent({ type: 'moa_critic_review', taskId: event.taskId, agent: event.agent, verdict: event.review?.verdict });
-      } else if (event.type === 'critic_done') {
-        writeEvent({ type: 'moa_status', stage: 'critic', message: 'All reviews complete' });
-      } else if (event.type === 'aggregator_start') {
-        writeEvent({ type: 'moa_status', stage: 'aggregating', message: 'Synthesizing final response...' });
-      } else if (event.type === 'aggregator_chunk') {
-        countGen(event.content);
-        writeEvent({ type: 'moa_final_chunk', content: event.content });
-      } else if (event.type === 'aggregator_done') {
-        writeEvent({ type: 'moa_status', stage: 'aggregating', message: 'Aggregation complete' });
-      } else if (event.type === 'pipeline_revision') {
-        writeEvent({ type: 'moa_status', stage: 'revision', message: event.message });
-      } else if (event.type === 'pipeline_error') {
-        // Non-fatal: time budget reached. Surface a warning; a partial result still follows.
-        writeEvent({ type: 'moa_notice', level: 'warn', stage: 'timeout', message: event.error || 'Time budget reached — finishing up with a partial result…' });
-      } else if (event.type === 'pipeline_partial') {
-        writeEvent({ type: 'moa_notice', level: 'info', stage: 'partial', message: event.message });
+      const at = { stage: event.agent, taskId: event.taskId };
+      const by = { provider: event.provider, model: event.model };
+      switch (event.type) {
+        case 'pipeline_start': writeEvent({ type: 'moa_status', stage: 'planning', message: 'Planning the work' }); break;
+        case 'planner_start': if (event.provider !== 'local') writeEvent({ type: 'moa_status', stage: 'planning', message: `Planning with ${event.model}`, ...by }); break;
+        case 'plan_ready': writeEvent({ type: 'moa_plan', tasks: event.tasks, thinking: event.thinking }); break;
+        case 'knowledge_start': writeEvent({ type: 'moa_status', stage: 'knowledge', message: 'Looking for matching code and earlier results' }); break;
+        case 'knowledge_done':
+          writeEvent({ type: 'moa_knowledge', count: event.count, sources: event.sources });
+          writeEvent({ type: 'moa_status', stage: 'knowledge', message: event.count ? `Found ${event.count} relevant snippet${event.count === 1 ? '' : 's'}` : 'Nothing relevant in the project or earlier results' });
+          break;
+        case 'agent_start': writeEvent({ type: 'moa_status', ...at, ...by, revision: event.revision, message: `${event.revision ? 'Correcting' : WORK[event.agent]}: ${event.description}` }); break;
+        case 'research_web': {
+          // Surface the (otherwise silent) web-scraping phase so the UI keeps narrating.
+          const hosts = (event.urls || []).map((u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } });
+          writeEvent({ type: 'moa_status', stage: 'research', taskId: event.taskId, message: `Reading ${hosts.join(', ')}` });
+          break;
+        }
+        case 'agent_chunk': markFirst(); writeEvent({ type: 'moa_chunk', ...at, content: event.content }); break;
+        case 'agent_reasoning': markFirst(); writeEvent({ type: 'moa_reasoning', taskId: event.taskId, agent: event.agent, content: event.content }); break;
+        case 'agent_restart': writeEvent({ type: 'moa_task_restart', ...at }); break;
+        case 'agent_done': writeEvent({ type: 'moa_task_done', ...at, ...by, ms: event.ms, truncated: event.truncated, revised: event.revised }); break;
+        case 'agent_failed': writeEvent({ type: 'moa_task_failed', ...at, error: event.error, stopped: event.stopped }); break;
+        case 'critic_start': writeEvent({ type: 'moa_status', stage: 'critic', message: 'Reviewing the results' }); break;
+        case 'critic_review': {
+          const r = event.review || {};
+          writeEvent({ type: 'moa_critic_review', taskId: event.taskId, agent: event.agent, verdict: r.verdict, summary: r.summary, issues: r.issues });
+          break;
+        }
+        case 'critic_error': writeEvent({ type: 'moa_notice', level: 'warn', stage: 'critic', message: `The results were not reviewed: ${event.error}` }); break;
+        case 'pipeline_revision': writeEvent({ type: 'moa_status', stage: 'revision', message: event.message }); break;
+        case 'aggregator_start': writeEvent({ type: 'moa_status', stage: 'aggregating', message: 'Writing the answer', ...by }); break;
+        case 'aggregator_chunk': markFirst(); shown += event.content; writeEvent({ type: 'moa_final_chunk', content: event.content }); break;
+        case 'aggregator_restart': shown = ''; writeEvent({ type: 'moa_final_restart' }); break;
+        // Neither ends the run: a partial result still follows.
+        case 'pipeline_error': writeEvent({ type: 'moa_notice', level: 'warn', stage: 'timeout', message: event.error }); break;
+        case 'pipeline_partial': writeEvent({ type: 'moa_notice', level: 'info', stage: 'partial', message: event.message }); break;
+        default: break;
       }
-    }, modelPref, { projectId: convo.projectId, memoryContext, speed, signal: moaAbort.signal });
+    }, modelPref, { projectId: convo.projectId, memoryContext, skills, speed, signal });
 
-    // Persist the final answer into the conversation + project vector memory.
-    convo.append('assistant', result.finalResult || '', { mode: 'moa' });
-    if (convo.projectId && result.finalResult) {
-      projectManager.remember(convo.projectId, `Q: ${message}\nA: ${String(result.finalResult).slice(0, 1500)}`, { chatId: convo.chatId });
+    const nowMs = Date.now();
+    // Counted per call by llm-call, exact where the provider reports it.
+    const { promptTokens, completionTokens, exact } = result.usage;
+    const totalTokens = promptTokens + completionTokens;
+
+    // Persist the final answer into the conversation + project vector memory. Stopped before any
+    // agent finished: what the page already showed is the answer.
+    const stopped = signal.aborted;
+    const answer = stopped && shown.trim() && !result.agentOutputs.some((o) => o.ok) ? shown : result.finalResult || '';
+    convo.append('assistant', answer, { mode: 'moa', tokens: totalTokens, partial: stopped || undefined, run: result.run });
+    if (convo.projectId && !stopped && result.agentOutputs.some((o) => o.ok)) {
+      projectManager.remember(convo.projectId, `Q: ${message}\nA: ${String(answer).slice(0, 1500)}`, { chatId: convo.chatId });
     }
 
     // Cache a good final result so an identical repeat replays instantly.
-    const finalOk = result.finalResult && result.finalResult.length > 12 && !/^\s*(coding|research|math\/reasoning) failed/i.test(result.finalResult);
-    if (finalOk) {
+    if (!stopped && !result.failedTasks && result.finalResult.length > 12) {
       responseCache.set(moaCacheMsgs, moaCacheModel, 'moa', 0, {
         fullText: result.finalResult,
         taskCount: result.taskCount,
-        tasks: (result.plan && result.plan.tasks) || [],
+        tasks: result.plan.tasks,
+        run: result.run,
       }).catch(() => {});
     }
 
-    // Per-agent calls are recorded in the usage ledger by llm-call (exact counts where the
-    // provider reports them). These figures only drive the run's own summary line.
-    const nowMs = Date.now();
-    const completionTokens = Math.ceil((genChars + reasoningChars) / 4);
-    const totalTokens = Math.ceil(JSON.stringify({ message, history }).length / 4) + completionTokens;
     const ttftMs = firstTokenAt ? firstTokenAt - startedAt : 0;
     const tps = Math.round(completionTokens / Math.max(0.1, (nowMs - (firstTokenAt || startedAt)) / 1000));
 
     writeEvent({
       type: 'moa_done',
       taskCount: result.taskCount,
-      finalResult: result.finalResult,
+      finalResult: answer,
+      run: result.run,
       elapsedMs: nowMs - startedAt,
-      stats: { totalTokens, completionTokens, ttftMs, tps },
+      stats: { totalTokens, promptTokens, completionTokens, exact, ttftMs, tps },
     });
 
   } catch (err) {
     logger.error('MoA pipeline error', { error: err.message });
     writeEvent({ type: 'moa_error', error: err.message, code: err.code });
-  } finally {
-    clearInterval(heartbeat);
   }
-
-  res.end();
-});
+}
 
 // MoA Pipeline Stats
 app.get('/api/moa/stats', (req, res) => {

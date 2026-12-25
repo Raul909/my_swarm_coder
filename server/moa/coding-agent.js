@@ -1,5 +1,5 @@
 const { callLLM } = require('./llm-call');
-const moeRouter = require('./moe-router');
+const { runWorker } = require('./worker');
 const codeExecutor = require('../code-executor');
 const logger = require('../logger');
 
@@ -10,10 +10,11 @@ const RUNNABLE = { python: 'python', py: 'python', javascript: 'javascript', js:
 
 const CODING_PROMPT = `You are the MoA Coding Agent. Your role is to write production-ready code.
 
-Given a task description and any research context, implement the requested code.
+Given a task and what is already known about it, implement the requested code.
 
 Guidelines:
 - Output complete, working code with standard Markdown code blocks
+- When there is more than one file, put its path on the line above its code block
 - Include all necessary imports and dependencies
 - Handle errors appropriately
 - Follow the project's existing conventions
@@ -21,52 +22,14 @@ Guidelines:
 - Output ONLY code and essential comments`;
 
 class CodingAgent {
-  async execute(task, query, researchContext, onEvent, signal, modelPref) {
-    const expert = moeRouter.selectExpert('coding', task.description, modelPref);
-    if (onEvent) onEvent({ type: 'coding_start', taskId: task.id, description: task.description, model: expert.model, provider: expert.provider });
-
-    const messages = [
-      { role: 'system', content: CODING_PROMPT },
-      { role: 'user', content: [
-        `Query: ${query}`,
-        `Task: ${task.description}`,
-        researchContext ? `Research Context:\n${researchContext.substring(0, 6000)}` : null,
-      ].filter(Boolean).join('\n\n') },
-    ];
-
-    try {
-      let fullText = '';
-      const result = await callLLM({
-        provider: expert.provider,
-        model: expert.model,
-        fallbackModels: expert.fallbackModels,
-        timeoutMs: expert.timeoutMs,
-        signal,
-        messages,
-        temperature: 0.1,
-        maxTokens: 8192,
-        onChunk: onEvent ? (chunk) => {
-          fullText += chunk;
-          onEvent({ type: 'coding_chunk', taskId: task.id, content: chunk });
-        } : undefined,
-        onReasoning: onEvent ? (r) => onEvent({ type: 'agent_reasoning', taskId: task.id, agent: 'coding', content: r }) : undefined,
-      });
-
-      let finalText = result || fullText;
-      // Execute→observe→repair: run the snippet, and on a runtime error do ONE repair
-      // pass that feeds the error back. Gated + skipped in fast mode (adds a run + a call).
-      if (EXEC_REPAIR_ON && !(modelPref && modelPref.speed === 'fast')) {
-        finalText = await this._verifyAndRepair(finalText, task, query, expert, signal, onEvent);
-      }
-
-      if (onEvent) onEvent({ type: 'coding_done', taskId: task.id, result: finalText, tokens: finalText.length });
-      return finalText;
-    } catch (err) {
-      moeRouter.recordFailure('coding');
-      logger.error('Coding agent failed', { taskId: task.id, error: err.message });
-      if (onEvent) onEvent({ type: 'coding_error', taskId: task.id, error: err.message });
-      return `Coding failed for task "${task.description}": ${err.message}`;
+  async execute(task, query, context, onEvent, signal, modelPref) {
+    const out = await runWorker({ agent: 'coding', system: CODING_PROMPT, temperature: 0.1, maxTokens: 8192 }, task, query, context, onEvent, signal, modelPref);
+    // Execute→observe→repair: run the snippet, and on a runtime error do ONE repair
+    // pass that feeds the error back. Gated + skipped in fast mode (adds a run + a call).
+    if (EXEC_REPAIR_ON && !(modelPref && modelPref.speed === 'fast')) {
+      out.text = await this._verifyAndRepair(out.text, task, query, out, signal, onEvent);
     }
+    return out;
   }
 
   // Pull the first fenced code block + its language tag.
@@ -84,7 +47,7 @@ class CodingAgent {
     return false;
   }
 
-  async _verifyAndRepair(text, task, query, expert, signal, onEvent) {
+  async _verifyAndRepair(text, task, query, author, signal, onEvent) {
     try {
       const block = this._extractBlock(text);
       if (!block) return text;
@@ -105,10 +68,8 @@ class CodingAgent {
       emit(` ✗ runtime error:\n${errText.slice(0, 400)}\n↻ Repairing…`);
 
       const revised = await callLLM({
-        provider: expert.provider,
-        model: expert.model,
-        fallbackModels: expert.fallbackModels,
-        timeoutMs: expert.timeoutMs,
+        provider: author.provider,
+        model: author.model,
         signal,
         temperature: 0.1,
         maxTokens: 8192,
