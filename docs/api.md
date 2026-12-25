@@ -1,6 +1,6 @@
 # HTTP API
 
-Part of [Swarm IDE](../README.md). Every HTTP route and WebSocket endpoint of the server at v1.4.0, taken from `server.js` and `server/routes/*.js`. This page describes what the code does today, including where it does not check its input.
+Part of [Swarm IDE](../README.md). Every HTTP route and WebSocket endpoint of the server at v1.5.0, taken from `server.js` and `server/routes/*.js`. This page describes what the code does today, including where it does not check its input.
 
 Count the routes with the command in [Counting the routes](#counting-the-routes).
 

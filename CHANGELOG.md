@@ -10,6 +10,8 @@ next release (see [Releases and versioning](docs/development.md#releases-and-ver
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-26
+
 ### Added
 
 - **Extensions from almost anywhere.** **Add…** on the Extensions page takes a repository
@@ -340,7 +342,8 @@ The first release, and the first with desktop apps to download.
 - There is no build for Intel Macs.
 - Accounts live on one computer; they do not sync.
 
-[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Raul909/my_swarm_coder/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Raul909/my_swarm_coder/compare/v1.1.0...v1.2.0
